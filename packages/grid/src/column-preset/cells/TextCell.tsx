@@ -1,5 +1,5 @@
 import type { CellRenderProps } from "../../grid/types/schema";
-import { cn } from "@/ui/utils/cn";
+import { cn } from "@sapporta/ui";
 import type { ColumnPreset } from "../preset";
 import type { ColumnPresetCellRenderRuntime } from "../runtime";
 import styles from "../sapporta-preset.module.css";

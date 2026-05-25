@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CellEditorProps } from "../../grid/types/schema";
-import { ComboboxList } from "@/ui/composite/combobox";
-import type { RowId } from "@sapporta/shared/row-id";
+import { ComboboxList } from "@sapporta/ui";
 import { lookupCapabilities, presetRuntime } from "../preset";
+
+type RowId = string;
 
 const SEARCH_LIMIT = 50;
 

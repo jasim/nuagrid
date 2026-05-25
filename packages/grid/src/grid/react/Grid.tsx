@@ -8,7 +8,7 @@ import { CellEditorOverlay } from "./cells/CellEditorOverlay";
 import { EffectRunner } from "./EffectRunner";
 import { useGridRuntime } from "./GridRuntimeProvider";
 import styles from "./grid.module.css";
-import { cn } from "@/ui/utils/cn";
+import { cn } from "@sapporta/ui";
 
 export type GridChromeContext = {
   path: GridPath;

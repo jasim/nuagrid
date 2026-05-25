@@ -3,7 +3,7 @@ import type { ColId } from "../grid/types/identity";
 import type { ColumnSchema } from "../grid/types/schema";
 import type { ColumnWidth } from "./types";
 import { column } from "./columns";
-import { Checkbox } from "@/ui/primitives/checkbox";
+import { Checkbox } from "@sapporta/ui";
 import { useGridRuntime } from "../grid/react/GridRuntimeProvider";
 import { useCurrentRowInteractionStatus } from "../grid/react/cells/GridRow";
 import styles from "./sapporta-preset.module.css";

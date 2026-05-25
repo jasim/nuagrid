@@ -29,7 +29,7 @@
 //   import {
 //     createGridRuntime, GridRuntimeProvider, GridLevel, rootPath,
 //     inMemoryGridDataSource,
-//   } from "@/grid";
+//   } from "../grid";
 //
 //   const runtime = createGridRuntime({
 //     schema,
@@ -394,6 +394,7 @@ export {
   useSelectedRows,
   useRowInteractionSnapshot,
   GridLevel,
+  ExpandCell,
   type GridLevelChrome,
 } from "./react";
 

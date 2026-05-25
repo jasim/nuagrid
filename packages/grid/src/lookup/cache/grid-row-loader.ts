@@ -1,4 +1,4 @@
-import type { ColId, GridPath, GridRuntime } from "@/grid";
+import type { ColId, GridPath, GridRuntime } from "../../grid";
 import type { ValueLookup } from "./value-lookup";
 
 export type GridValueLookupColumn = {
