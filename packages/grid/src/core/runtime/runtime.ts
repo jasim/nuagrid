@@ -725,7 +725,7 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
   function onSourceSnapshotChanged(refresh: SourceRefresh): void {
     const { handle, state, statusChanged } = refresh;
     const path = handle.path;
-    applyAuthoritativeRemovalCleanup(path, state.snapshot.nodes);
+    releaseRowsThatLeft(path, state.snapshot.nodes);
     if (shutdownRequested) return;
     phantomLifecycle.reconcileBlankAppendPhantoms(path);
     phantomLifecycle.ensureBlankForEmptyPath(path);
@@ -2201,44 +2201,31 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
       sourceRegistry.state(path).snapshot,
       rowKey,
     );
-    const pending = sourceRegistry.pendingRemovals(path);
-    if (!pending) throw new Error("Grid level is no longer registered.");
-    pending.add(rowKey);
-
-    try {
-      await write.removeNode(rowKey);
-      // A conforming source publishes before the promise settles. Read once
-      // more for custom sources that settled synchronously without notifying.
-      if (
-        sourceRegistry
-          .state(path)
-          .snapshot.nodes.some((candidate) => candidate.rowKey === rowKey)
-      ) {
-        receiveSourceNotification(path);
-      }
-      const stillPresent = sourceRegistry
+    await write.removeNode(rowKey);
+    // A conforming source publishes before the promise settles. Read once
+    // more for custom sources that settled synchronously without notifying.
+    if (
+      sourceRegistry
         .state(path)
-        .snapshot.nodes.some((candidate) => candidate.rowKey === rowKey);
-      if (stillPresent) {
-        throw new Error(
-          `GridRuntime.removeRow: source settled without publishing removal of rowKey '${rowKey}'.`,
-        );
-      }
-      applyAuthoritativeRemovalCleanup(
-        path,
-        sourceRegistry.state(path).snapshot.nodes,
+        .snapshot.nodes.some((candidate) => candidate.rowKey === rowKey)
+    ) {
+      receiveSourceNotification(path);
+    }
+    const stillPresent = sourceRegistry
+      .state(path)
+      .snapshot.nodes.some((candidate) => candidate.rowKey === rowKey);
+    if (stillPresent) {
+      throw new Error(
+        `GridRuntime.removeRow: source settled without publishing removal of rowKey '${rowKey}'.`,
       );
-      if (!shutdownRequested) {
-        emitter.emit("mutationCommitted", {
-          kind: "remove",
-          path,
-          node,
-          atIndex: index,
-        });
-      }
-    } catch (error) {
-      pending.delete(rowKey);
-      throw error;
+    }
+    if (!shutdownRequested) {
+      emitter.emit("mutationCommitted", {
+        kind: "remove",
+        path,
+        node,
+        atIndex: index,
+      });
     }
   }
 
@@ -2341,21 +2328,28 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     return displayedRowFor(cursor.path, cursor.rowId)?.rowSelectable === true;
   }
 
-  function applyAuthoritativeRemovalCleanup(
+  // A row that left the snapshot, such as on a page change or a removal,
+  // loses its expansion toggle and releases its child levels; they are
+  // fetched again if the row returns. The coordinator moves a cursor out of
+  // the child levels first, while the row is still displayed.
+  function releaseRowsThatLeft(
     path: GridPath,
     nodes: readonly TreeNode[],
   ): void {
-    const pending = sourceRegistry.pendingRemovals(path);
-    if (!pending) return;
     const present = new Set(nodes.map((node) => node.rowKey));
+    const leftRowKeys = new Set<RowKey>();
+    for (const registered of sourceRegistry.paths()) {
+      const edge = trailingEdge(registered);
+      if (edge?.parentPath !== path) continue;
+      if (!present.has(edge.parentRowKey)) leftRowKeys.add(edge.parentRowKey);
+    }
+    coordinator.releaseRows(
+      path,
+      Array.from(leftRowKeys, (rowKey) => makeRowId(path, rowKey)),
+      (rowId) => present.has(rowKeyOfRowId(rowId)),
+    );
     let registryChanged = false;
-    for (const rowKey of Array.from(pending)) {
-      if (present.has(rowKey)) continue;
-      pending.delete(rowKey);
-      const rowId = makeRowId(path, rowKey);
-      if (isRowExpanded(coordinator.expansionAt(path), rowId)) {
-        coordinator.collapse(path, rowId);
-      }
+    for (const rowKey of leftRowKeys) {
       registryChanged =
         unregisterDescendantsOfRow(path, rowKey) || registryChanged;
     }

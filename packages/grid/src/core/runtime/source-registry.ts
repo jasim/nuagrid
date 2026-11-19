@@ -53,7 +53,6 @@ type SourceEntry = {
   /** Current and historical membership for stale-target detection. */
   readonly membership: Map<RowKey, RowMembership>;
   /** Removals awaiting an authoritative source snapshot without the row. */
-  readonly pendingRemovals: Set<RowKey>;
   /** Source, reconcile, level, and view cleanup tied to this registration. */
   readonly registrationCleanup: Set<() => void>;
   /** Subscribers of the readonly `level.data` view. */
@@ -248,7 +247,6 @@ export function createSourceRegistry(args: {
       path,
       source,
       membership: new Map(),
-      pendingRemovals: new Set(),
       registrationCleanup: new Set(),
       viewListeners: createObserverList(args.onObserverError),
       reconcileListeners: createObserverList(args.onObserverError),
@@ -339,7 +337,6 @@ export function createSourceRegistry(args: {
     entry.disposed = true;
     cleanupSafely(() => entry.source.dispose());
     entry.membership.clear();
-    entry.pendingRemovals.clear();
     entry.view = undefined;
   }
 
@@ -471,10 +468,6 @@ export function createSourceRegistry(args: {
     return !!entry?.source.write && !entry.hasIdentityError;
   }
 
-  function pendingRemovals(path: GridPath): Set<RowKey> | undefined {
-    return entries.get(path)?.pendingRemovals;
-  }
-
   function cleanupSafely(cleanup: () => void): void {
     try {
       cleanup();
@@ -506,7 +499,6 @@ export function createSourceRegistry(args: {
     notifyView,
     membershipGenerationFor,
     isWritable,
-    pendingRemovals,
   };
 }
 

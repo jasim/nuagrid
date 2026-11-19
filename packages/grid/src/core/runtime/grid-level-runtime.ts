@@ -68,7 +68,11 @@ export type GridLevelChildLevels = {
    * Calling this for an already expanded row is a no-op.
    */
   expand(rowId: RowId): void;
-  /** Hides child levels while retaining their registered resources. */
+  /**
+   * Hides child levels while retaining their registered resources. A row that
+   * leaves the loaded rows, such as on a page change, is collapsed and its
+   * child levels are released; they are fetched again if the row returns.
+   */
   collapse(rowId: RowId): void;
   /** Applies `expand` or `collapse` from the row's current state. */
   toggle(rowId: RowId): void;

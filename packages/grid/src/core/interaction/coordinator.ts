@@ -82,6 +82,7 @@ import { firstFocusableRow } from "../types/level-row-traversal";
 import {
   initialExpansion,
   isRowExpanded,
+  pruneExpansionView,
   withAllRowsExpanded,
   withRowExpanded,
   type ExpansionView,
@@ -131,6 +132,14 @@ export type GridCoordinatorStore = StoreApi<CoordinatorState> &
     setCellCursor: (cursor: CellCursor | null) => void;
     setRowCursor: (cursor: RowCursor | null) => void;
     setRowSelectionLead: (lead: RowCursor | null) => void;
+    // Internal: rows left the loaded rows of `path`. Moves a cursor out of
+    // the child levels of `leftRowIds` while those rows are still displayed,
+    // and drops the toggles of rows that `isPresent` rejects.
+    releaseRows: (
+      path: GridPath,
+      leftRowIds: readonly RowId[],
+      isPresent: (rowId: RowId) => boolean,
+    ) => void;
   };
 
 export type CreateCoordinatorArgs = {
@@ -226,6 +235,17 @@ export function createGridCoordinator(
 
   store.toggleExpand = (path, rowId) => {
     setExpanded(path, rowId, !isRowExpanded(expansionAt(path), rowId));
+  };
+
+  store.releaseRows = (path, leftRowIds, isPresent) => {
+    const cur = store.getState();
+    for (const rowId of leftRowIds) {
+      moveCursorsOutOfCollapsedRow(cur, path, rowId);
+    }
+    const current = store.getState().expansion.get(path);
+    if (!current) return;
+    const next = pruneExpansionView(current, isPresent);
+    if (next !== current) writeExpansion(path, next);
   };
 
   store.expandAll = (path) => setAllExpanded(path, true);

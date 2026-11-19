@@ -102,8 +102,8 @@ order:
    source error state and disables writes for that path.
 3. The registry updates row membership generations. Row operation targets use
    these generations to reject stale targets.
-4. Completed row removals collapse the removed row and unregister its
-   descendants.
+4. A row that left the snapshot, by a removal, a page change or a refetch,
+   loses its expansion toggle and its child levels are unregistered.
 5. The draft lifecycle removes blank append drafts that are no longer eligible
    and creates the blank first-row draft when an empty writable level allows
    one.

@@ -8,6 +8,7 @@ import type {
 } from "../data-sources/types";
 import { childPath, makeRowId, rootPath } from "../types/identity";
 import type { TreeNode } from "../types/level-row";
+import { ROW_PRIMARY_MASTER_DETAIL } from "../types/interaction";
 import type { GridSchema, LevelSchema } from "../types/schema";
 
 const nameColumn = {
@@ -166,5 +167,75 @@ describe("child-level expansion", () => {
     }
     rig.publish([journal("J1"), journal("J4")]);
     expect(rt.root.childLevels!.isExpanded(makeRowId(root, "J4"))).toBe(false);
+  });
+
+  it("a row that leaves the page is collapsed and its child levels are released", () => {
+    const rig = journalsRig([journal("J1"), journal("J2")]);
+    const rt = createGridRuntime({
+      schema: journalSchema(),
+      dataSource: rig.dataSource,
+    });
+    rt.root.childLevels!.expand(makeRowId(root, "J1"));
+    expect(rt.registeredLevels().map((level) => level.path)).toEqual([
+      root,
+      linesOf("J1"),
+    ]);
+
+    rig.publish([journal("J3")]);
+    expect(rt.registeredLevels().map((level) => level.path)).toEqual([root]);
+
+    rig.publish([journal("J1"), journal("J3")]);
+    expect(rt.root.childLevels!.isExpanded(makeRowId(root, "J1"))).toBe(false);
+    expect(rt.registeredLevels().map((level) => level.path)).toEqual([root]);
+  });
+
+  it("rows that leave the page change the expansion once", () => {
+    const rig = journalsRig([journal("J1"), journal("J2")]);
+    const rt = createGridRuntime({
+      schema: journalSchema(),
+      dataSource: rig.dataSource,
+    });
+    rt.root.childLevels!.expand(makeRowId(root, "J1"));
+    rt.root.childLevels!.expand(makeRowId(root, "J2"));
+    let notifications = 0;
+    rt.root.childLevels!.subscribe(() => notifications++);
+
+    rig.publish([journal("J3")]);
+    expect(notifications).toBe(1);
+    expect(rt.registeredLevels().map((level) => level.path)).toEqual([root]);
+  });
+
+  it("with defaultExpanded, a row that returns to the page fetches its child levels again", () => {
+    const rig = journalsRig([journal("J1")]);
+    const rt = createGridRuntime({
+      schema: journalSchema(true),
+      dataSource: rig.dataSource,
+    });
+    rig.publish([journal("J2")]);
+    expect(rt.registeredLevels().map((level) => level.path)).toEqual([
+      root,
+      linesOf("J2"),
+    ]);
+    rig.publish([journal("J1")]);
+    expect(rt.registeredLevels().map((level) => level.path)).toEqual([
+      root,
+      linesOf("J1"),
+    ]);
+    expect(rig.resolveChild).toHaveBeenCalledTimes(3);
+  });
+
+  it("moves a row cursor out of a child level whose parent row left the page", () => {
+    const rig = journalsRig([journal("J1"), journal("J2")]);
+    const rt = createGridRuntime({
+      schema: journalSchema(true),
+      dataSource: rig.dataSource,
+      interaction: ROW_PRIMARY_MASTER_DETAIL,
+    });
+    const lines = rt.level(linesOf("J1"));
+    expect(lines.focusRow("J1-1")).toBe(true);
+    expect(rt.activeRow()?.level.path).toBe(linesOf("J1"));
+
+    rig.publish([journal("J2")]);
+    expect(rt.activeRow()?.level.path ?? null).not.toBe(linesOf("J1"));
   });
 });
