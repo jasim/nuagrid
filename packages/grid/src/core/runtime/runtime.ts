@@ -366,10 +366,14 @@ export type RuntimeKernel = {
   // cached, and the caller (render or visible-order traversal) is
   // responsible for filtering by expansion.
   materializedChildren: (parentPath: GridPath, rowId: RowId) => GridPath[];
+  // Whether `row` can expand into child levels: its level declares child
+  // levels and its kind `canExpand`. Every child-level expansion check reads
+  // this.
+  rowExpandsIntoChildLevels: (path: GridPath, row: LevelRow) => boolean;
   // Returns the read view for the source registered for `path`, or throws
   // if `path` has not yet been resolved (root is always resolved on first
   // use; child paths are resolved by `coordinator.toggleExpand` via
-  // `onExpand`). Write verbs are intentionally absent from this view.
+  // `beforeExpand`). Write verbs are intentionally absent from this view.
   sourceFor: (path: GridPath) => RuntimeLevelDataSource;
 
   // Single seam for cell writes. Resolves the source for `path`, reads the
@@ -865,9 +869,8 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     after: ExpansionView,
   ): unknown[] {
     const errors: unknown[] = [];
-    if (schemaForPath(path).childLevels.length === 0) return errors;
     for (const row of displayedRowsFor(path).rows) {
-      if (!capabilitiesFor(row.kind).canExpand) continue;
+      if (!rowExpandsIntoChildLevels(path, row)) continue;
       if (!isRowExpanded(after, row.id)) continue;
       if (isRowExpanded(before, row.id)) continue;
       try {
@@ -877,6 +880,13 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
       }
     }
     return errors;
+  }
+
+  function rowExpandsIntoChildLevels(path: GridPath, row: LevelRow): boolean {
+    return (
+      schemaForPath(path).childLevels.length > 0 &&
+      capabilitiesFor(row.kind).canExpand
+    );
   }
 
   function sourceStateFor(path: GridPath): LevelSourceState {
@@ -1275,9 +1285,7 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
   function activationActions(): CellActionApi {
     return {
       rowExpansion: {
-        canToggle: ({ path, row }) =>
-          schemaForPath(path).childLevels.length > 0 &&
-          capabilitiesFor(row.kind).canExpand,
+        canToggle: ({ path, row }) => rowExpandsIntoChildLevels(path, row),
         isExpanded: ({ path, rowId }) =>
           isRowExpanded(coordinator.expansionAt(path), rowId),
         toggle: ({ path, rowId }) => {
@@ -2031,21 +2039,30 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
       assertLevelLive(path);
       assertRowIdAtPath(path, rowId);
     };
+    const guardExpandableRow = (rowId: RowId) => {
+      guardRow(rowId);
+      const row = displayedRowsFor(path).rowById.get(rowId);
+      if (!row || !rowExpandsIntoChildLevels(path, row)) {
+        throw new Error(
+          `GridRuntime: row "${rowId}" is not a loaded row of "${path}" that can expand into child levels.`,
+        );
+      }
+    };
     return {
       isExpanded: (rowId) => {
         guardRow(rowId);
         return isRowExpanded(coordinator.expansionAt(path), rowId);
       },
       expand: (rowId) => {
-        guardRow(rowId);
+        guardExpandableRow(rowId);
         coordinator.expand(path, rowId);
       },
       collapse: (rowId) => {
-        guardRow(rowId);
+        guardExpandableRow(rowId);
         coordinator.collapse(path, rowId);
       },
       toggle: (rowId) => {
-        guardRow(rowId);
+        guardExpandableRow(rowId);
         coordinator.toggleExpand(path, rowId);
       },
       expandAll: () => {
@@ -2479,6 +2496,7 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     cellActivationFor,
     schemaAt: schemaForPath,
     materializedChildren,
+    rowExpandsIntoChildLevels,
     sourceFor,
     writeCell,
     applyChanges,

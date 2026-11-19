@@ -877,7 +877,10 @@ export function createGridCoordinator(
         applyTreeRowIntent(runtime, cursorManager, active, intent.type);
         return;
       }
-      if (runtime.schemaAt(active.path).childLevels.length === 0) return;
+      const row = runtime
+        .displayedRowsFor(active.path)
+        .rowById.get(active.rowId);
+      if (!row || !runtime.rowExpandsIntoChildLevels(active.path, row)) return;
       const expanded = isRowExpanded(expansionAt(active.path), active.rowId);
       if (intent.type === "expandActiveRow" && expanded) return;
       if (intent.type === "collapseActiveRow" && !expanded) return;

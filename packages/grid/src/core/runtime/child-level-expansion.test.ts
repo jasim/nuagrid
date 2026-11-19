@@ -189,6 +189,19 @@ describe("child-level expansion", () => {
     expect(rt.registeredLevels().map((level) => level.path)).toEqual([root]);
   });
 
+  it("expanding a row that is not loaded throws and registers nothing", () => {
+    const rig = journalsRig([journal("J1")]);
+    const rt = createGridRuntime({
+      schema: journalSchema(),
+      dataSource: rig.dataSource,
+    });
+    expect(() => rt.root.childLevels!.expand(makeRowId(root, "GHOST"))).toThrow(
+      /not a loaded row/,
+    );
+    expect(rig.resolveChild).not.toHaveBeenCalled();
+    expect(rt.registeredLevels().map((level) => level.path)).toEqual([root]);
+  });
+
   it("rows that leave the page change the expansion once", () => {
     const rig = journalsRig([journal("J1"), journal("J2")]);
     const rt = createGridRuntime({
