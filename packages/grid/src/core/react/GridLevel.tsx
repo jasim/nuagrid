@@ -6,7 +6,11 @@ import {
   type ReactNode,
 } from "react";
 import type { ColId, GridPath } from "../types/identity";
-import type { ColumnSchema, RowHeaderColumn } from "../types/schema";
+import type {
+  ColumnSchema,
+  LevelSchema,
+  RowHeaderColumn,
+} from "../types/schema";
 import { Grid, type GridChromeContext, type GridPresentation } from "./Grid";
 import { GridRow } from "./cells/GridRow";
 import {
@@ -143,6 +147,7 @@ export function GridLevel({
         <DisplayedRowsBody
           path={path}
           schema={schema}
+          rowAttributes={level.schema.rowAttributes}
           rowHeaderColumn={rowHeaderColumn}
           colOrder={colOrder}
           chrome={chrome}
@@ -178,6 +183,7 @@ function resolveRowHeaderColumn(
 function DisplayedRowsBody({
   path,
   schema,
+  rowAttributes,
   rowHeaderColumn,
   colOrder,
   chrome,
@@ -185,6 +191,7 @@ function DisplayedRowsBody({
 }: {
   path: GridPath;
   schema: readonly ColumnSchema[];
+  rowAttributes: LevelSchema["rowAttributes"];
   rowHeaderColumn: RowHeaderColumn;
   colOrder: readonly ColId[];
   chrome?: GridLevelChrome;
@@ -213,6 +220,7 @@ function DisplayedRowsBody({
             <GridRow
               rowId={rowRef.id}
               schema={schema}
+              rowAttributes={rowAttributes}
               rowHeaderColumn={rowHeaderColumn}
               path={path}
               colOrder={colOrder}

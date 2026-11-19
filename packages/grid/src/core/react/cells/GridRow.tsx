@@ -1,7 +1,11 @@
 import { createContext, memo, useContext, type ReactNode } from "react";
 import type { ColId, GridPath, RowId } from "../../types/identity";
 import type { RowInteractionStatus } from "../../types/row-selection";
-import type { ColumnSchema, RowHeaderColumn } from "../../types/schema";
+import type {
+  ColumnSchema,
+  LevelSchema,
+  RowHeaderColumn,
+} from "../../types/schema";
 import { cardRoleOf } from "../../types/presentation";
 import { capabilitiesFor } from "../../types/capabilities";
 import { rowSelectionGestureFromModifiers } from "../../interaction/key-handling";
@@ -15,6 +19,26 @@ import {
 import { GridDataCell } from "./GridDataCell";
 import { EmptyRowHeaderCell } from "./RowHeaderCell";
 import { runtimeInternalsFor } from "../../runtime/runtime";
+
+// A host's row attributes live under `data-app-`, so a host key can never
+// replace one of the grid's own attributes. A key is lowercase letters,
+// digits and hyphens: React drops other attribute names with only a
+// development warning, so a misspelt key would style nothing.
+
+function appRowAttrs(
+  attrs: Readonly<Record<string, string | undefined>>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(attrs)) {
+    if (!/^[a-z0-9-]+$/.test(key)) {
+      throw new Error(
+        `LevelSchema.rowAttributes: key "${key}" must use lowercase letters, digits and hyphens`,
+      );
+    }
+    if (value !== undefined) out[`data-app-${key}`] = value;
+  }
+  return out;
+}
 
 export type RowChromeState = {
   active: boolean;
@@ -41,6 +65,7 @@ export function rowChromeStateFromInteractionStatus(
 export const GridRow = memo(function GridRow({
   rowId,
   schema,
+  rowAttributes,
   path,
   colOrder,
   presentation,
@@ -49,6 +74,7 @@ export const GridRow = memo(function GridRow({
 }: {
   rowId: RowId;
   schema: readonly ColumnSchema[];
+  rowAttributes: LevelSchema["rowAttributes"];
   path: GridPath;
   colOrder: readonly ColId[];
   presentation: GridPresentation;
@@ -62,9 +88,14 @@ export const GridRow = memo(function GridRow({
   const { active, selected } =
     rowChromeStateFromInteractionStatus(rowInteractionStatus);
   const tree = treeFactsOf(row);
+  const appAttrs =
+    rowAttributes && row.kind === "data"
+      ? appRowAttrs(rowAttributes(row))
+      : undefined;
 
   return (
     <div
+      {...appAttrs}
       {...gridRowIdentityAttrs(row.id)}
       data-row-kind={row.kind}
       data-row-phantom-state={

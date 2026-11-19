@@ -287,6 +287,18 @@ export type LevelSchema = {
    * a row's expand control has one meaning.
    */
   readonly tree?: LevelTreeConfig;
+  /**
+   * Facts about a data row for styling it by its data. Each returned key is
+   * rendered on the row element as `data-app-<key>`; an `undefined` value
+   * renders nothing. Footer, subtotal and draft rows are not passed. A key
+   * uses lowercase letters, digits and hyphens; any other key throws.
+   *
+   * Example: `rowAttributes: (row) => ({ status: String(row.columns.status) })`
+   * with the CSS selector `[data-grid-part="row"][data-app-status="overdue"]`.
+   */
+  readonly rowAttributes?: (
+    row: Extract<LevelRow, { kind: "data" }>,
+  ) => Readonly<Record<string, string | undefined>>;
 };
 
 export type GridSchema = {
