@@ -389,6 +389,7 @@
 export {
   createGridRuntime,
   type GridActiveRow,
+  type GridLevelChildLevels,
   type GridLevelRuntime,
   type GridLevelTree,
   type GridRowActivatedEvent,

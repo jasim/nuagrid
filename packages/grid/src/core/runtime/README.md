@@ -70,7 +70,9 @@ The source registry is the authority for which paths currently exist.
 `runtime.registeredLevels()` is a path-bound view of the same registry.
 
 The root path is registered eagerly. Child paths are registered when their
-parent row is first expanded. Registration happens before the coordinator
+parent row is expanded, through `level.childLevels`, or when a row loads into
+an expanded state. `registerExpandedChildSources` in `runtime.ts` is the one
+place that registers them. Registration happens before the coordinator
 publishes the expanded state. A subscriber that observes the expansion can
 therefore resolve every declared child level immediately.
 
@@ -125,9 +127,11 @@ inputs with the level schema and derives the complete row read model.
 
 A tree level (`LevelSchema.tree`) adds one more input: tree expansion. It is
 view state held per path, apart from the coordinator's `expansion` map, which
-records rows whose child levels are mounted. A tree row is expanded when it has
-children and `defaultExpanded` differs from whether the user toggled it, so
-rows that load later follow the default. Changing tree expansion re-derives the
+decides the rows whose child levels are mounted. Both store an
+`ExpansionView` from `types/expansion.ts`: a row is expanded when
+`defaultExpanded` differs from whether the user toggled it, so rows that load
+later follow the default. A tree row must also have children. Both start from
+`levelDefaultExpanded` in `types/schema.ts`. Changing tree expansion re-derives the
 path's displayed rows with a `view` reason. The `withTree` stage turns the flat
 source rows into depth-first rows with `row.tree` facts and leaves out rows
 under a collapsed ancestor. After a collapse, a cursor on a hidden row moves to
@@ -223,7 +227,8 @@ mean that displayed row order or interaction state changed.
 `level.drafts.subscribe(listener)` observes draft authoring state for one path.
 Drafts do not enter the source until `commit` succeeds.
 
-`level.subscribeExpansion(listener)` observes the expansion set for that path.
+`level.childLevels.subscribe(listener)` observes child-level expansion for that
+path.
 It does not wake for expansion changes in another path.
 
 The advanced controller subscription observes the complete path-local

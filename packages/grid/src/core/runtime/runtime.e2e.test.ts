@@ -271,7 +271,7 @@ describe("GridRuntime over restGridDataSource — full lifecycle", () => {
     });
     await flush();
 
-    runtime.root.toggleExpand(makeRowId(ordersRoot, "O1"));
+    runtime.root.childLevels!.toggle(makeRowId(ordersRoot, "O1"));
     const linesPath = childPath(ordersRoot, "O1", "lines");
 
     expect(lines.fetchCalls).toHaveLength(1);

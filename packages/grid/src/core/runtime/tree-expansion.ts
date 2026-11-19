@@ -1,10 +1,10 @@
 // Expansion state for tree levels (`LevelSchema.tree`).
 //
 // Tree expansion is displayed-rows view state, not coordinator state. The
-// coordinator's `expansion` map means "this row's child levels are mounted",
-// and a row is expanded only while it is in that map. A tree level instead
-// starts from a default (usually expanded) and records the rows the user
-// flipped:
+// coordinator's `expansion` map decides which rows' child levels are mounted;
+// it stores the same kind of view, but expanding there registers sources.
+// A tree level starts from `levelDefaultExpanded` and records the rows the
+// user flipped:
 //
 //   expanded(row) = row has children && (defaultExpanded XOR toggled.has(row))
 //
@@ -30,14 +30,16 @@ import {
   type RowKey,
 } from "../types/identity";
 import type { LevelSchema } from "../types/schema";
+import { treeAncestors, type TreeStructure } from "../types/tree";
 import {
-  initialTreeExpansion,
-  isTreeRowExpanded,
-  NO_TREE_TOGGLES,
-  treeAncestors,
-  type TreeExpansionView,
-  type TreeStructure,
-} from "../types/tree";
+  initialExpansion,
+  isRowExpanded,
+  pruneExpansionView,
+  withAllRowsExpanded,
+  withRowExpanded,
+  type ExpansionView,
+} from "../types/expansion";
+import { levelDefaultExpanded } from "../types/schema";
 import {
   createObserverList,
   type ObserverList,
@@ -68,7 +70,7 @@ export function createTreeExpansionRuntime(args: {
   ) => void;
   readonly onObserverError?: (error: unknown) => void;
 }) {
-  const views = new Map<GridPath, TreeExpansionView>();
+  const views = new Map<GridPath, ExpansionView>();
   const viewStates = new Map<GridPath, DisplayedRowsViewState>();
   const resultRowsByPath = new Map<GridPath, string>();
   const listeners = new Map<GridPath, ObserverList<[]>>();
@@ -77,19 +79,19 @@ export function createTreeExpansionRuntime(args: {
     return args.schemaAt(path).tree !== undefined;
   }
 
-  function view(path: GridPath): TreeExpansionView {
+  function view(path: GridPath): ExpansionView {
     const existing = views.get(path);
     if (existing) return existing;
-    const tree = args.schemaAt(path).tree;
-    if (!tree) {
+    const schema = args.schemaAt(path);
+    if (!schema.tree) {
       throw new Error(`GridRuntime: path "${path}" is not a tree level.`);
     }
-    const initial = initialTreeExpansion(tree);
+    const initial = initialExpansion(levelDefaultExpanded(schema));
     views.set(path, initial);
     return initial;
   }
 
-  function setView(path: GridPath, next: TreeExpansionView): void {
+  function setView(path: GridPath, next: ExpansionView): void {
     views.set(path, next);
     viewStates.delete(path);
   }
@@ -108,7 +110,7 @@ export function createTreeExpansionRuntime(args: {
   }
 
   function isExpanded(path: GridPath, rowId: RowId): boolean {
-    return hasChildren(path, rowId) && isTreeRowExpanded(view(path), rowId);
+    return hasChildren(path, rowId) && isRowExpanded(view(path), rowId);
   }
 
   // Writes the toggle that makes `rowId` expanded or collapsed, whether or not
@@ -119,11 +121,9 @@ export function createTreeExpansionRuntime(args: {
     expanded: boolean,
   ): boolean {
     const current = view(path);
-    if (isTreeRowExpanded(current, rowId) === expanded) return false;
-    const toggled = new Set(current.toggled);
-    if (toggled.has(rowId)) toggled.delete(rowId);
-    else toggled.add(rowId);
-    setView(path, Object.freeze({ ...current, toggled }));
+    const next = withRowExpanded(current, rowId, expanded);
+    if (next === current) return false;
+    setView(path, next);
     return true;
   }
 
@@ -149,13 +149,9 @@ export function createTreeExpansionRuntime(args: {
 
   function setAll(path: GridPath, expanded: boolean): void {
     const current = view(path);
-    if (current.defaultExpanded === expanded && current.toggled.size === 0) {
-      return;
-    }
-    setView(
-      path,
-      Object.freeze({ defaultExpanded: expanded, toggled: NO_TREE_TOGGLES }),
-    );
+    const next = withAllRowsExpanded(current, expanded);
+    if (next === current) return;
+    setView(path, next);
     commit(path, [{ rowId: null, expanded }]);
   }
 
@@ -190,15 +186,11 @@ export function createTreeExpansionRuntime(args: {
   ): readonly TreeExpansionChange[] {
     if (!isTreePath(path)) return [];
     const current = view(path);
-    if (current.toggled.size > 0) {
-      const present = new Set<RowKey>(snapshot.nodes.map((n) => n.rowKey));
-      const kept = Array.from(current.toggled).filter((rowId) =>
-        present.has(rowKeyOfRowId(rowId)),
-      );
-      if (kept.length !== current.toggled.size) {
-        setView(path, Object.freeze({ ...current, toggled: new Set(kept) }));
-      }
-    }
+    const present = new Set<RowKey>(snapshot.nodes.map((n) => n.rowKey));
+    const pruned = pruneExpansionView(current, (rowId) =>
+      present.has(rowKeyOfRowId(rowId)),
+    );
+    if (pruned !== current) setView(path, pruned);
 
     const contextKeys = snapshot.treeContextRowKeys ?? [];
     // The same rows in another order (a new sort) are the same result.

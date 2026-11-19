@@ -513,7 +513,7 @@ describe("prepareGridCopyTarget", () => {
   it("keeps selections scoped to the clicked child path", async () => {
     const runtime = makeRuntime();
     const internals = runtimeInternalsFor(runtime);
-    runtime.root.expand(cashId);
+    runtime.root.childLevels!.expand(cashId);
     const entriesPath = childPath(root, "cash", "entries");
     const entryId = makeRowId(entriesPath, "entry-1");
     internals.cursorManager.setCellRange(

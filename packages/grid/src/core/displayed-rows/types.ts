@@ -6,7 +6,8 @@ import type {
   PhantomRow,
 } from "../types/level-row";
 import type { LevelSchema } from "../types/schema";
-import type { TreeExpansionView, TreeStructure } from "../types/tree";
+import type { TreeStructure } from "../types/tree";
+import type { ExpansionView } from "../types/expansion";
 
 // Body-owned UI state that changes what rows exist or where they appear, but
 // that is not source data and not transient interaction state. Keeping the
@@ -15,7 +16,7 @@ import type { TreeExpansionView, TreeStructure } from "../types/tree";
 export type DisplayedRowsViewState = {
   // Tree levels only: which rows are expanded. Collapsing a row removes its
   // descendants from the displayed rows.
-  readonly treeExpansion?: TreeExpansionView;
+  readonly treeExpansion?: ExpansionView;
 };
 
 // The complete recipe for one path's renderable body rows.

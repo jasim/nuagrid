@@ -6,7 +6,8 @@ import {
   type RowId,
 } from "../../types/identity";
 import type { PhantomRow, TreeNode } from "../../types/level-row";
-import { treeParentKey, type TreeExpansionView } from "../../types/tree";
+import { treeParentKey } from "../../types/tree";
+import { type ExpansionView } from "../../types/expansion";
 import type { ProtoRow } from "../types";
 import { buildDataRows } from "./build-data";
 import { withTree } from "./with-tree";
@@ -22,7 +23,7 @@ function node(rowKey: string, parent: unknown, name = rowKey): TreeNode {
   };
 }
 
-const expanded: TreeExpansionView = {
+const expanded: ExpansionView = {
   defaultExpanded: true,
   toggled: new Set(),
 };
@@ -30,7 +31,7 @@ const expanded: TreeExpansionView = {
 function derive(
   nodes: readonly TreeNode[],
   options: {
-    expansion?: TreeExpansionView;
+    expansion?: ExpansionView;
     phantoms?: readonly PhantomRow[];
     contextRowKeys?: readonly string[];
   } = {},

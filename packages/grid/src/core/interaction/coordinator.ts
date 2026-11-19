@@ -38,9 +38,14 @@
 // Every other call site (movement, navigate, click) goes through the cursor
 // manager so the denormalization invariant is maintained in lockstep.
 //
-// `onExpand(path, rowId)` is the seam the runtime uses to drive its child
-// source registry: when a row is first expanded the runtime resolves any
-// missing child sources for that (path, rowKey) and registers them so
+// Expansion is stored as one `ExpansionView` per path: a default plus the
+// rows the user toggled, so rows that load later follow the default. A path
+// without a stored view reads the level's default (`levelDefaultExpanded`).
+// Every reader goes through `expansionAt` and `isRowExpanded`.
+//
+// `beforeExpand(path, before, after)` is the seam the runtime uses to drive
+// its child source registry: before a view that expands rows is written, the
+// runtime registers the child levels of the rows it expands, so
 // `resolveVisibleRowNavigation` can include them on the next traversal.
 //
 // For the four-channel invariant this wires into, see `index.ts`.
@@ -74,6 +79,13 @@ import {
   type GridPresentation,
 } from "../types/presentation";
 import { firstFocusableRow } from "../types/level-row-traversal";
+import {
+  initialExpansion,
+  isRowExpanded,
+  withAllRowsExpanded,
+  withRowExpanded,
+  type ExpansionView,
+} from "../types/expansion";
 
 export type CoordinatorState = {
   cellCursor: CellCursor | null;
@@ -82,13 +94,19 @@ export type CoordinatorState = {
   // structural row selector has no cell coordinate, so deletion continuation
   // uses this value when neither interaction cursor identifies an origin.
   rowSelectionLead: RowCursor | null;
-  expansion: Map<GridPath, Set<RowId>>;
+  // Paths whose expansion differs from their level's default, or was set by
+  // `expandAll` / `collapseAll`. Read through `expansionAt`.
+  expansion: Map<GridPath, ExpansionView>;
 };
 
 export interface GridCoordinatorVerbs {
+  // Identity-stable while the path's expansion does not change.
+  expansionAt: (path: GridPath) => ExpansionView;
   expand: (path: GridPath, rowId: RowId) => void;
   collapse: (path: GridPath, rowId: RowId) => void;
   toggleExpand: (path: GridPath, rowId: RowId) => void;
+  expandAll: (path: GridPath) => void;
+  collapseAll: (path: GridPath) => void;
   // `presentation` is call-time render state, never stored: column movement
   // resolves against the order the caller renders.
   navigateCell: (
@@ -127,12 +145,18 @@ export type CreateCoordinatorArgs = {
   // write the global half of the denormalisation.
   getCursorManager: () => CursorManagerInternal;
   capabilitiesFor: (kind: LevelRowKind) => RowCapabilities;
-  // Invoked just before the coordinator commits a toggleExpand that
-  // adds `rowId` to `path`'s expansion set. The runtime hooks this to
-  // resolve any missing child sources for (path, rowKey) so that
-  // downstream readers (GridLevel mount, visible-order traversal) see
-  // the new paths on the next sample.
-  onExpand?: (path: GridPath, rowId: RowId) => void;
+  // The default expansion of the level at `path`, read when the path has no
+  // stored view.
+  defaultExpandedAt: (path: GridPath) => boolean;
+  // Invoked just before the coordinator writes `after`, a view that expands
+  // rows `before` does not. The runtime registers those rows' child levels so
+  // that downstream readers (GridLevel mount, visible-order traversal) see
+  // the new paths on the next sample. A throw leaves the expansion unchanged.
+  beforeExpand?: (
+    path: GridPath,
+    before: ExpansionView,
+    after: ExpansionView,
+  ) => void;
 };
 
 type LoadedRowsBoundaryEvent = Parameters<
@@ -184,6 +208,14 @@ export function createGridCoordinator(
     store.setState({ ...cur, rowSelectionLead: lead }, true);
   };
 
+  function expansionAt(path: GridPath): ExpansionView {
+    return (
+      store.getState().expansion.get(path) ??
+      initialExpansion(args.defaultExpandedAt(path))
+    );
+  }
+  store.expansionAt = expansionAt;
+
   store.expand = (path, rowId) => {
     setExpanded(path, rowId, true);
   };
@@ -193,75 +225,99 @@ export function createGridCoordinator(
   };
 
   store.toggleExpand = (path, rowId) => {
-    const cur = store.getState();
-    const at = cur.expansion.get(path);
-    setExpanded(path, rowId, !(at && at.has(rowId)));
+    setExpanded(path, rowId, !isRowExpanded(expansionAt(path), rowId));
   };
 
-  function setExpanded(path: GridPath, rowId: RowId, expanded: boolean): void {
+  store.expandAll = (path) => setAllExpanded(path, true);
+  store.collapseAll = (path) => setAllExpanded(path, false);
+
+  function writeExpansion(path: GridPath, next: ExpansionView): void {
     const cur = store.getState();
-    const at = cur.expansion.get(path);
-    const currentlyExpanded = at?.has(rowId) ?? false;
-    if (currentlyExpanded === expanded) return;
+    const nextExpansion = new Map(cur.expansion);
+    nextExpansion.set(path, next);
+    store.setState({ ...cur, expansion: nextExpansion }, true);
+  }
+
+  function setAllExpanded(path: GridPath, expanded: boolean): void {
+    const current = expansionAt(path);
+    const next = withAllRowsExpanded(current, expanded);
+    if (next === current) return;
+    if (expanded) args.beforeExpand?.(path, current, next);
+    const cur = store.getState();
+    writeExpansion(path, next);
+    if (!expanded) {
+      for (const row of args.getRuntime().displayedRowsFor(path).rows) {
+        if (isRowExpanded(current, row.id)) {
+          moveCursorsOutOfCollapsedRow(cur, path, row.id);
+        }
+      }
+    }
+  }
+
+  function setExpanded(path: GridPath, rowId: RowId, expanded: boolean): void {
+    const current = expansionAt(path);
+    const next = withRowExpanded(current, rowId, expanded);
+    if (next === current) return;
 
     // Resolve child sources BEFORE we mutate state — readers of
     // `expansion` (GridLevel) sample `runtime.materializedChildren` on
-    // the next render, and the runtime's onExpand is what populates
+    // the next render, and the runtime's beforeExpand is what populates
     // the registry with the new child paths.
-    if (expanded) args.onExpand?.(path, rowId);
-    const nextSet = new Set(at ?? []);
-    if (expanded) nextSet.add(rowId);
-    else nextSet.delete(rowId);
-    const nextExpansion = new Map(cur.expansion);
-    if (nextSet.size === 0) nextExpansion.delete(path);
-    else nextExpansion.set(path, nextSet);
-    store.setState({ ...cur, expansion: nextExpansion }, true);
+    if (expanded) args.beforeExpand?.(path, current, next);
+    const cur = store.getState();
+    writeExpansion(path, next);
+    if (!expanded) moveCursorsOutOfCollapsedRow(cur, path, rowId);
+  }
 
-    if (!expanded) {
-      const runtime = args.getRuntime();
-      const cursorManager = args.getCursorManager();
-      const cellCursor = cur.cellCursor;
-      const rowCursor = cur.rowCursor;
-      const collapsedChildPaths = runtime.materializedChildren(path, rowId);
-      const parentRow = runtime.displayedRowsFor(path).rowById.get(rowId);
-      const parentSchema = runtime.schemaAt(path);
-      if (cellCursor) {
-        const cellCursorIsInCollapsedSubtree = collapsedChildPaths.some(
-          (cp) =>
-            cellCursor.path === cp || cellCursor.path.startsWith(`${cp}.`),
-        );
-        if (cellCursorIsInCollapsedSubtree) {
-          const parentCol =
-            parentSchema.columns.find((c) => c.id === cellCursor.colId)?.id ??
-            parentSchema.columns[0]?.id;
-          if (
-            parentRow &&
-            parentCol &&
-            args.capabilitiesFor(parentRow.kind).focusable
-          ) {
-            cursorManager.applyCellCursor({ path, rowId, colId: parentCol });
-          } else {
-            cursorManager.clearCellRange(cellCursor.path);
-            cursorManager.clearCellCursor();
-          }
+  // Moves a cursor that was inside a collapsed row's child levels onto the
+  // row itself, or clears it. `cur` is the state before the collapse.
+  function moveCursorsOutOfCollapsedRow(
+    cur: CoordinatorState,
+    path: GridPath,
+    rowId: RowId,
+  ): void {
+    const runtime = args.getRuntime();
+    const cursorManager = args.getCursorManager();
+    const cellCursor = cur.cellCursor;
+    const rowCursor = cur.rowCursor;
+    const collapsedChildPaths = runtime.materializedChildren(path, rowId);
+    const parentRow = runtime.displayedRowsFor(path).rowById.get(rowId);
+    const parentSchema = runtime.schemaAt(path);
+    if (cellCursor) {
+      const cellCursorIsInCollapsedSubtree = collapsedChildPaths.some(
+        (cp) => cellCursor.path === cp || cellCursor.path.startsWith(`${cp}.`),
+      );
+      if (cellCursorIsInCollapsedSubtree) {
+        const parentCol =
+          parentSchema.columns.find((c) => c.id === cellCursor.colId)?.id ??
+          parentSchema.columns[0]?.id;
+        if (
+          parentRow &&
+          parentCol &&
+          args.capabilitiesFor(parentRow.kind).focusable
+        ) {
+          cursorManager.applyCellCursor({ path, rowId, colId: parentCol });
+        } else {
+          cursorManager.clearCellRange(cellCursor.path);
+          cursorManager.clearCellCursor();
         }
       }
-      if (rowCursor) {
-        const rowCursorIsInCollapsedSubtree = collapsedChildPaths.some(
-          (cp) => rowCursor.path === cp || rowCursor.path.startsWith(`${cp}.`),
-        );
-        // Row cursor fallback is row-selectability based, not cell-focusability
-        // based. The row cursor exists to drive row operations, so it must only
-        // land where row selection could also land.
-        if (
-          rowCursorIsInCollapsedSubtree &&
-          parentRow &&
-          parentRow.rowSelectable
-        ) {
-          cursorManager.applyRowCursor({ path, rowId });
-        } else if (rowCursorIsInCollapsedSubtree) {
-          cursorManager.clearRowCursor();
-        }
+    }
+    if (rowCursor) {
+      const rowCursorIsInCollapsedSubtree = collapsedChildPaths.some(
+        (cp) => rowCursor.path === cp || rowCursor.path.startsWith(`${cp}.`),
+      );
+      // Row cursor fallback is row-selectability based, not cell-focusability
+      // based. The row cursor exists to drive row operations, so it must only
+      // land where row selection could also land.
+      if (
+        rowCursorIsInCollapsedSubtree &&
+        parentRow &&
+        parentRow.rowSelectable
+      ) {
+        cursorManager.applyRowCursor({ path, rowId });
+      } else if (rowCursorIsInCollapsedSubtree) {
+        cursorManager.clearRowCursor();
       }
     }
   }
@@ -802,8 +858,7 @@ export function createGridCoordinator(
         return;
       }
       if (runtime.schemaAt(active.path).childLevels.length === 0) return;
-      const expanded =
-        store.getState().expansion.get(active.path)?.has(active.rowId) ?? false;
+      const expanded = isRowExpanded(expansionAt(active.path), active.rowId);
       if (intent.type === "expandActiveRow" && expanded) return;
       if (intent.type === "collapseActiveRow" && !expanded) return;
       store.toggleExpand(active.path, active.rowId);

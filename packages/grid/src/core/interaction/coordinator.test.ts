@@ -21,6 +21,7 @@ import {
   ROW_MULTISELECT_LIST,
 } from "../types/interaction";
 import { withRowExpansionColumn } from "../react/cells/ExpandableCellFrame";
+import { isRowExpanded } from "../types/expansion";
 
 const TestEditor = () => null;
 const testColumn = (id: string, name: string) => ({
@@ -1160,9 +1161,9 @@ describe("GridCoordinator", () => {
     );
     const id = makeRowId(root, "Fruit");
     rt.coordinator.toggleExpand(root, id);
-    expect(rt.coordinator.getState().expansion.get(root)?.has(id)).toBe(true);
+    expect(isRowExpanded(rt.coordinator.expansionAt(root), id)).toBe(true);
     rt.coordinator.toggleExpand(root, id);
-    expect(rt.coordinator.getState().expansion.get(root)).toBeUndefined();
+    expect(isRowExpanded(rt.coordinator.expansionAt(root), id)).toBe(false);
   });
 
   it("expand and collapse are idempotent", () => {
@@ -1181,11 +1182,11 @@ describe("GridCoordinator", () => {
 
     rt.coordinator.expand(root, id);
     rt.coordinator.expand(root, id);
-    expect(rt.coordinator.getState().expansion.get(root)?.has(id)).toBe(true);
+    expect(isRowExpanded(rt.coordinator.expansionAt(root), id)).toBe(true);
 
     rt.coordinator.collapse(root, id);
     rt.coordinator.collapse(root, id);
-    expect(rt.coordinator.getState().expansion.get(root)).toBeUndefined();
+    expect(isRowExpanded(rt.coordinator.expansionAt(root), id)).toBe(false);
   });
 
   // The visible sequence interleaves children between their owning parent
@@ -1456,7 +1457,9 @@ describe("GridCoordinator", () => {
       coord: { rowId: makeRowId(root, "Fruit"), colId: "name" },
       editStart: { trigger: "enter" },
     });
-    expect(rt.coordinator.getState().expansion.get(root)).toBeUndefined();
+    expect(
+      isRowExpanded(rt.coordinator.expansionAt(root), makeRowId(root, "Fruit")),
+    ).toBe(false);
     rt.controllerFor(root).cancelEdit();
 
     expect(
@@ -1472,10 +1475,7 @@ describe("GridCoordinator", () => {
       ),
     ).toBe(true);
     expect(
-      rt.coordinator
-        .getState()
-        .expansion.get(root)
-        ?.has(makeRowId(root, "Fruit")),
+      isRowExpanded(rt.coordinator.expansionAt(root), makeRowId(root, "Fruit")),
     ).toBe(true);
   });
 

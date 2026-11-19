@@ -643,9 +643,9 @@ describe("GridRuntime", () => {
     };
     const rt = createGridRuntime({ schema: reportSchema, dataSource });
     const fruitRow = makeRowId(reportRoot, "Fruit");
-    rt.root.toggleExpand(fruitRow);
-    rt.root.toggleExpand(fruitRow); // collapse
-    rt.root.toggleExpand(fruitRow); // re-expand
+    rt.root.childLevels!.toggle(fruitRow);
+    rt.root.childLevels!.toggle(fruitRow); // collapse
+    rt.root.childLevels!.toggle(fruitRow); // re-expand
     expect(resolveChild).toHaveBeenCalledTimes(1);
     expect(resolveChild.mock.calls[0]).toEqual([reportRoot, "Fruit", "items"]);
     const itemsPath = childPath(reportRoot, "Fruit", "items");
@@ -673,14 +673,14 @@ describe("GridRuntime", () => {
     expect(rt.registeredLevels().map((level) => level.path)).toEqual([
       reportRoot,
     ]);
-    rt.root.toggleExpand(fruitRow);
+    rt.root.childLevels!.toggle(fruitRow);
     expect(rt.registeredLevels().map((level) => level.path)).toEqual([
       reportRoot,
       childPath(reportRoot, "Fruit", "items"),
     ]);
     // Source survives collapse — materialization is "registered", not
     // "currently expanded".
-    rt.root.toggleExpand(fruitRow);
+    rt.root.childLevels!.toggle(fruitRow);
     expect(rt.registeredLevels().map((level) => level.path)).toEqual([
       reportRoot,
       childPath(reportRoot, "Fruit", "items"),
@@ -698,7 +698,7 @@ describe("GridRuntime", () => {
     expect(first.map((level) => level.path)).toEqual([reportRoot]);
     expect(second).toBe(first);
 
-    rt.root.toggleExpand(makeRowId(reportRoot, "Fruit"));
+    rt.root.childLevels!.toggle(makeRowId(reportRoot, "Fruit"));
     const afterExpand = rt.registeredLevels();
     expect(afterExpand).not.toBe(first);
     expect(afterExpand.map((level) => level.path)).toEqual([
@@ -755,7 +755,7 @@ describe("GridRuntime", () => {
     const rt = createGridRuntime({ schema: multiChildSchema, dataSource: ds });
     const root = rootPath("cat");
     const xRow = makeRowId(root, "X");
-    rt.root.toggleExpand(xRow);
+    rt.root.childLevels!.toggle(xRow);
     expect(rt.registeredLevels().map((level) => level.path)).toEqual([
       root,
       childPath(root, "X", "a"),
@@ -772,15 +772,15 @@ describe("GridRuntime", () => {
     rt.subscribeLevels(() => {
       ticks += 1;
     });
-    rt.root.toggleExpand(makeRowId(reportRoot, "Fruit"));
+    rt.root.childLevels!.toggle(makeRowId(reportRoot, "Fruit"));
     expect(ticks).toBe(1);
     expect(rt.registeredLevels().map((level) => level.path)).toEqual([
       reportRoot,
       childPath(reportRoot, "Fruit", "items"),
     ]);
     // Re-expanding does not re-resolve, so no extra tick.
-    rt.root.toggleExpand(makeRowId(reportRoot, "Fruit"));
-    rt.root.toggleExpand(makeRowId(reportRoot, "Fruit"));
+    rt.root.childLevels!.toggle(makeRowId(reportRoot, "Fruit"));
+    rt.root.childLevels!.toggle(makeRowId(reportRoot, "Fruit"));
     expect(ticks).toBe(1);
   });
 
@@ -1321,7 +1321,7 @@ describe("GridRuntime", () => {
       schema: reportSchema,
       dataSource: reportDataSource(),
     });
-    rt.root.toggleExpand(makeRowId(reportRoot, "Fruit"));
+    rt.root.childLevels!.toggle(makeRowId(reportRoot, "Fruit"));
     const itemsPath = childPath(reportRoot, "Fruit", "items") as GridPath;
     const rootList = vi.fn();
     const childList = vi.fn();
@@ -1930,7 +1930,7 @@ describe("GridRuntime", () => {
       phantomRows: {},
       on: { phantomRowCommitted },
     });
-    rt.root.toggleExpand(makeRowId(booksRoot, "book-1"));
+    rt.root.childLevels!.toggle(makeRowId(booksRoot, "book-1"));
     const internals = runtimeInternalsFor(rt);
     const quotes = rt.level(quotesPath);
 
@@ -2181,7 +2181,7 @@ describe("GridRuntime", () => {
       schema: reportSchema,
       dataSource: reportDataSource(),
     });
-    rt.root.toggleExpand(makeRowId(reportRoot, "Fruit"));
+    rt.root.childLevels!.toggle(makeRowId(reportRoot, "Fruit"));
     const itemsPath = childPath(reportRoot, "Fruit", "items") as GridPath;
     const beforeChild = rt.level(itemsPath).displayedRows();
     rt.root.writeCell(
@@ -2396,7 +2396,7 @@ describe("GridRuntime", () => {
     });
     const fruit = makeRowId(reportRoot, "Fruit");
     const itemsPath = childPath(reportRoot, "Fruit", "items");
-    rt.root.toggleExpand(fruit);
+    rt.root.childLevels!.toggle(fruit);
     const internals = runtimeInternalsFor(rt);
     internals.cursorManager.moveCellCursorTo({
       path: itemsPath,
@@ -2906,7 +2906,7 @@ describe("GridRuntime", () => {
       interaction: CELL_EDITING_GRID,
     });
     const fruit = makeRowId(reportRoot, "Fruit");
-    rt.root.toggleExpand(fruit);
+    rt.root.childLevels!.toggle(fruit);
     const itemsPath = childPath(reportRoot, "Fruit", "items") as GridPath;
 
     runtimeInternalsFor(rt).cursorManager.setCellRange(
@@ -3010,7 +3010,7 @@ describe("GridRuntime", () => {
       dataSource: reportDataSource(),
       interaction: CELL_GRID_WITH_ACTIVE_ROW,
     });
-    rt.root.toggleExpand(makeRowId(reportRoot, "Fruit"));
+    rt.root.childLevels!.toggle(makeRowId(reportRoot, "Fruit"));
     const itemsPath = childPath(reportRoot, "Fruit", "items") as GridPath;
     const rootActive = vi.fn();
     const childActive = vi.fn();

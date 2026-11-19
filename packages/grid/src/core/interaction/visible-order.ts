@@ -30,6 +30,7 @@ import type { RowCapabilities } from "../types/capabilities";
 import type { ColPolicy, RowDirection } from "../types/action";
 import type { RuntimeKernel } from "../runtime/runtime";
 import type { GridCoordinatorPublic } from "./coordinator";
+import { isRowExpanded } from "../types/expansion";
 
 export type { ColPolicy, RowDirection } from "../types/action";
 
@@ -62,10 +63,10 @@ export function* visibleRows(
   coordinator: GridCoordinatorPublic,
   path: GridPath,
 ): Generator<RowStep> {
-  const expanded = coordinator.getState().expansion.get(path);
+  const expansion = coordinator.expansionAt(path);
   for (const row of runtime.displayedRowsFor(path).rows) {
     yield { path, rowId: row.id };
-    if (!expanded?.has(row.id)) continue;
+    if (!isRowExpanded(expansion, row.id)) continue;
     for (const cp of runtime.materializedChildren(path, row.id)) {
       if (runtime.sourceStateFor(cp).status !== "ready") continue;
       yield* visibleRows(runtime, coordinator, cp);

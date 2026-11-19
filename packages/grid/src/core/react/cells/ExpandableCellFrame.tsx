@@ -39,6 +39,10 @@ export function rowExpansionActivation(options?: {
   };
 }
 
+function subscribeToNothing(): () => void {
+  return () => {};
+}
+
 export function ExpandableCellFrame({
   activation,
   path,
@@ -51,11 +55,12 @@ export function ExpandableCellFrame({
   children?: ReactNode;
 }) {
   const runtime = useGridRuntime();
-  const level = runtime.level(path);
+  // A level without child levels has no expansion to show.
+  const childLevels = runtime.level(path).childLevels;
   const isExpanded = useSyncExternalStore(
-    level.subscribeExpansion,
-    () => level.isExpanded(rowId),
-    () => level.isExpanded(rowId),
+    childLevels?.subscribe ?? subscribeToNothing,
+    () => childLevels?.isExpanded(rowId) ?? false,
+    () => childLevels?.isExpanded(rowId) ?? false,
   );
   const enabled = activation?.availability.kind === "enabled";
   // A row that can never expand (a footer, an opening balance) keeps the

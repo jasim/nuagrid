@@ -91,7 +91,7 @@ const runtime = createGridRuntime({
 
 const root = runtime.root;
 const orderId = makeRowId(root.path, "order-42");
-root.expand(orderId);
+root.childLevels!.expand(orderId);
 
 const lines = runtime.level(childPath(root.path, "order-42", "lines"));
 const lineId = makeRowId(lines.path, "line-1");
@@ -100,6 +100,13 @@ lines.writeCell({ rowId: lineId, colId: "quantity" }, 2);
 
 `runtime.registeredLevels()` returns every registered level, including retained
 collapsed levels. `runtime.subscribeLevels()` reports changes to that set.
+
+`level.childLevels` expands and collapses rows into their child levels; it is
+`null` on a level without child levels. To open every row when the grid loads,
+set `defaultExpanded: true` on the parent level. Rows that load later, after a
+refetch or a page change, open as well, and `root.childLevels!.expandAll()` /
+`collapseAll()` change the default at run time. Each expanded row registers its child levels, so a lazy child level sends
+one fetch per parent row on each page.
 
 ## Tree levels
 
@@ -141,7 +148,7 @@ const schema = {
 
 The source still delivers a flat list, already sorted and filtered. The grid
 builds the tree from that list, so a sort orders the siblings at every depth.
-Rows start expanded unless `tree.defaultExpanded` is `false`. A row whose
+Rows start expanded unless the level's `defaultExpanded` is `false`. A row whose
 parent is not in the list is shown at top level, and a parent loop is cut and
 reported through `onObserverError`.
 

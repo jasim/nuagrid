@@ -141,8 +141,13 @@ import type {
   GridSchema,
   LevelSchema,
 } from "../types/schema";
-import { describeCellActivation } from "../types/schema";
+import { describeCellActivation, levelDefaultExpanded } from "../types/schema";
 import { treeAncestors } from "../types/tree";
+import {
+  initialExpansion,
+  isRowExpanded,
+  type ExpansionView,
+} from "../types/expansion";
 import {
   createObserverList,
   reportObserverError,
@@ -211,6 +216,7 @@ import {
   createGridLevelRuntime,
   disposeGridLevelRuntime,
   type GridLevelRuntime,
+  type GridLevelChildLevels,
   type GridLevelTree,
 } from "./grid-level-runtime";
 import { createGridActiveRow, type GridActiveRow } from "./grid-active-row";
@@ -725,6 +731,13 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     phantomLifecycle.ensureBlankForEmptyPath(path);
     const treeChanges = treeExpansion.reconcileSnapshot(path, state.snapshot);
     invalidateDisplayedRows(path, { type: "source" });
+    for (const error of registerExpandedChildSources(
+      path,
+      initialExpansion(false),
+      coordinator.expansionAt(path),
+    )) {
+      reportObserverError(error, args.onObserverError);
+    }
     treeExpansion.announceSnapshotChanges(path, treeChanges);
     resolvePendingLoadedRowsBoundary(path);
     if (statusChanged) {
@@ -744,6 +757,40 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
       reportObserverError(error, args.onObserverError);
     }
   }
+
+  // Coordinator reads runtime state through `getRuntime` — it never holds
+  // a derived view, so a freshly resolved child source or a freshly
+  // applied sort is reflected on the next call without explicit
+  // invalidation. The reference is late-bound because the runtime
+  // object is built below. The coordinator exists before the root source is
+  // installed, because a source may report a snapshot synchronously during
+  // registration.
+  let runtimeRef: RuntimeKernel | null = null;
+  let cursorManagerRef: CursorManagerInternal | null = null;
+  const coordinator: GridCoordinatorStore = createGridCoordinator({
+    getRuntime: () => {
+      if (!runtimeRef) {
+        throw new Error(
+          "GridRuntime: coordinator queried before runtime was constructed",
+        );
+      }
+      return runtimeRef;
+    },
+    getCursorManager: () => {
+      if (!cursorManagerRef) {
+        throw new Error(
+          "GridRuntime: coordinator queried cursor manager before runtime was constructed",
+        );
+      }
+      return cursorManagerRef;
+    },
+    capabilitiesFor,
+    defaultExpandedAt: (path) => levelDefaultExpanded(schemaForPath(path)),
+    beforeExpand: (path, before, after) => {
+      const errors = registerExpandedChildSources(path, before, after);
+      if (errors.length > 0) throw errors[0];
+    },
+  });
 
   // Eagerly install the root so initial reads (snapshotFor,
   // displayedRowsFor) do not race the first expansion. Root sources
@@ -792,6 +839,44 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
       throw error;
     }
     if (bumped) notifyRegistryChanged();
+    // A source that is ready at once publishes no snapshot change.
+    for (const path of addedPaths) {
+      for (const error of registerExpandedChildSources(
+        path,
+        initialExpansion(false),
+        coordinator.expansionAt(path),
+      )) {
+        reportObserverError(error, args.onObserverError);
+      }
+    }
+  }
+
+  // The one place child sources follow expansion: every displayed row that
+  // `after` expands and `before` does not registers its child levels. The
+  // expand commands pass the views around their change; a snapshot passes
+  // the stored view against an all-collapsed one, so a row that loads into
+  // an expanded state, such as under `LevelSchema.defaultExpanded`,
+  // registers its child levels too. Every row is tried; the errors of the
+  // failed registrations are returned, and those rows' child levels stay
+  // unregistered.
+  function registerExpandedChildSources(
+    path: GridPath,
+    before: ExpansionView,
+    after: ExpansionView,
+  ): unknown[] {
+    const errors: unknown[] = [];
+    if (schemaForPath(path).childLevels.length === 0) return errors;
+    for (const row of displayedRowsFor(path).rows) {
+      if (!capabilitiesFor(row.kind).canExpand) continue;
+      if (!isRowExpanded(after, row.id)) continue;
+      if (isRowExpanded(before, row.id)) continue;
+      try {
+        ensureChildSources(path, row.id);
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    return errors;
   }
 
   function sourceStateFor(path: GridPath): LevelSourceState {
@@ -965,34 +1050,6 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
   const applyChanges = mutations.applyChanges;
   const createRow = mutations.createRow;
   const removeRow = mutations.removeRow;
-
-  // Coordinator reads runtime state through `getRuntime` — it never holds
-  // a derived view, so a freshly resolved child source or a freshly
-  // applied sort is reflected on the next call without explicit
-  // invalidation. The reference is late-bound because the runtime
-  // object is built below.
-  let runtimeRef: RuntimeKernel | null = null;
-  let cursorManagerRef: CursorManagerInternal | null = null;
-  const coordinator: GridCoordinatorStore = createGridCoordinator({
-    getRuntime: () => {
-      if (!runtimeRef) {
-        throw new Error(
-          "GridRuntime: coordinator queried before runtime was constructed",
-        );
-      }
-      return runtimeRef;
-    },
-    getCursorManager: () => {
-      if (!cursorManagerRef) {
-        throw new Error(
-          "GridRuntime: coordinator queried cursor manager before runtime was constructed",
-        );
-      }
-      return cursorManagerRef;
-    },
-    capabilitiesFor,
-    onExpand: (path, rowId) => ensureChildSources(path, rowId),
-  });
 
   const cursorManager = createCursorManager({
     interaction,
@@ -1222,7 +1279,7 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
           schemaForPath(path).childLevels.length > 0 &&
           capabilitiesFor(row.kind).canExpand,
         isExpanded: ({ path, rowId }) =>
-          coordinator.getState().expansion.get(path)?.has(rowId) ?? false,
+          isRowExpanded(coordinator.expansionAt(path), rowId),
         toggle: ({ path, rowId }) => {
           const row = displayedRowsFor(path).rowById.get(rowId);
           if (!row) return;
@@ -1909,39 +1966,6 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
           assertLevelLive(path);
           return focusRow(path, rowKey, options?.colId);
         },
-        isExpanded: (rowId) => {
-          assertLevelLive(path);
-          assertRowIdAtPath(path, rowId);
-          return (
-            coordinator.getState().expansion.get(path)?.has(rowId) ?? false
-          );
-        },
-        subscribeExpansion: (listener) => {
-          assertLevelLive(path);
-          let previous = coordinator.getState().expansion.get(path);
-          const notify = observe(listener);
-          return coordinator.subscribe((state) => {
-            const next = state.expansion.get(path);
-            if (next === previous) return;
-            previous = next;
-            notify();
-          });
-        },
-        expand: (rowId) => {
-          assertLevelLive(path);
-          assertRowIdAtPath(path, rowId);
-          coordinator.expand(path, rowId);
-        },
-        collapse: (rowId) => {
-          assertLevelLive(path);
-          assertRowIdAtPath(path, rowId);
-          coordinator.collapse(path, rowId);
-        },
-        toggleExpand: (rowId) => {
-          assertLevelLive(path);
-          assertRowIdAtPath(path, rowId);
-          coordinator.toggleExpand(path, rowId);
-        },
         writeCell: (coord, value) => {
           assertLevelLive(path);
           assertRowIdAtPath(path, coord.rowId);
@@ -1988,6 +2012,10 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
           commit: (rowKey: RowKey, atIndex?: number) =>
             commitPhantomRow(path, rowKey, atIndex),
         }),
+        childLevels:
+          schemaForPath(path).childLevels.length > 0
+            ? childLevelPorts(path)
+            : null,
         tree: isTreeLevel(path) ? treeLevelPorts(path) : null,
       },
     });
@@ -1996,6 +2024,50 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     );
     levelsByPath.set(path, level);
     return level;
+  }
+
+  function childLevelPorts(path: GridPath): GridLevelChildLevels {
+    const guardRow = (rowId: RowId) => {
+      assertLevelLive(path);
+      assertRowIdAtPath(path, rowId);
+    };
+    return {
+      isExpanded: (rowId) => {
+        guardRow(rowId);
+        return isRowExpanded(coordinator.expansionAt(path), rowId);
+      },
+      expand: (rowId) => {
+        guardRow(rowId);
+        coordinator.expand(path, rowId);
+      },
+      collapse: (rowId) => {
+        guardRow(rowId);
+        coordinator.collapse(path, rowId);
+      },
+      toggle: (rowId) => {
+        guardRow(rowId);
+        coordinator.toggleExpand(path, rowId);
+      },
+      expandAll: () => {
+        assertLevelLive(path);
+        coordinator.expandAll(path);
+      },
+      collapseAll: () => {
+        assertLevelLive(path);
+        coordinator.collapseAll(path);
+      },
+      subscribe: (listener) => {
+        assertLevelLive(path);
+        let previous = coordinator.expansionAt(path);
+        const notify = isolateObserver(listener);
+        return coordinator.subscribe(() => {
+          const next = coordinator.expansionAt(path);
+          if (next === previous) return;
+          previous = next;
+          notify();
+        });
+      },
+    };
   }
 
   function treeLevelPorts(path: GridPath): GridLevelTree {
@@ -2281,7 +2353,7 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
       if (present.has(rowKey)) continue;
       pending.delete(rowKey);
       const rowId = makeRowId(path, rowKey);
-      if (coordinator.getState().expansion.get(path)?.has(rowId)) {
+      if (isRowExpanded(coordinator.expansionAt(path), rowId)) {
         coordinator.collapse(path, rowId);
       }
       registryChanged =
@@ -2429,6 +2501,14 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     dispose,
   };
   runtimeRef = internals;
+  // A root source that is ready at once publishes no snapshot change.
+  for (const error of registerExpandedChildSources(
+    root,
+    initialExpansion(false),
+    coordinator.expansionAt(root),
+  )) {
+    reportObserverError(error, args.onObserverError);
+  }
 
   const publicRuntime: GridRuntime = Object.freeze({
     schema,

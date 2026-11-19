@@ -250,7 +250,7 @@ function selectedHierarchyTargets(
 } {
   const groupsPath = rootPath("groups");
   const fruit = makeRowId(groupsPath, "fruit");
-  runtime.root.expand(fruit);
+  runtime.root.childLevels!.expand(fruit);
   const itemsPath = childPath(groupsPath, "fruit", "items");
   const apple = makeRowId(itemsPath, "apple");
   const banana = makeRowId(itemsPath, "banana");
@@ -547,7 +547,7 @@ describe("runtime lifecycle acceptance", () => {
       observations.push({
         channel,
         paths: runtime.registeredLevels().map(({ path }) => path),
-        expanded: runtime.root.isExpanded(selected.fruit),
+        expanded: runtime.root.childLevels!.isExpanded(selected.fruit),
         levelInactive,
         controllerInactive,
       });
@@ -617,7 +617,7 @@ describe("runtime lifecycle acceptance", () => {
     const groupsPath = rootPath("groups");
     const fruit = makeRowId(groupsPath, "fruit");
     const itemsPath = childPath(groupsPath, "fruit", "items");
-    runtime.root.expand(fruit);
+    runtime.root.childLevels!.expand(fruit);
     const oldLevel = runtime.level(itemsPath);
     const oldData = oldLevel.data;
     const oldController = controllerFor(runtime, itemsPath);
@@ -625,7 +625,7 @@ describe("runtime lifecycle acceptance", () => {
 
     await runtime.rowOperations.remove([target]);
     rootSource.publish(groupNodes());
-    runtime.root.expand(fruit);
+    runtime.root.childLevels!.expand(fruit);
 
     const currentLevel = runtime.level(itemsPath);
     const currentController = controllerFor(runtime, itemsPath);
@@ -873,7 +873,9 @@ describe("runtime lifecycle acceptance", () => {
     });
     hierarchical.subscribeLevels(later.registry);
     expect(() =>
-      hierarchical.root.expand(makeRowId(rootPath("groups"), "fruit")),
+      hierarchical.root.childLevels!.expand(
+        makeRowId(rootPath("groups"), "fruit"),
+      ),
     ).not.toThrow();
 
     expect(later.event).toHaveBeenCalledOnce();
@@ -1085,12 +1087,12 @@ describe("runtime lifecycle acceptance", () => {
     });
     const fruit = makeRowId(rootPath("groups"), "fruit");
 
-    expect(() => runtime.root.expand(fruit)).toThrow(failure);
+    expect(() => runtime.root.childLevels!.expand(fruit)).toThrow(failure);
     expect(resolveChild.mock.calls.map(([, , name]) => name)).toEqual([
       "items",
       "notes",
     ]);
-    expect(runtime.root.isExpanded(fruit)).toBe(false);
+    expect(runtime.root.childLevels!.isExpanded(fruit)).toBe(false);
     expect(runtime.registeredLevels().map(({ path }) => path)).toEqual([
       rootPath("groups"),
     ]);

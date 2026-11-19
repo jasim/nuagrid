@@ -189,7 +189,8 @@ describe("tree levels", () => {
   it("starts collapsed when the level asks for it, and expands with toggles", () => {
     const rt = createTreeRuntime({
       level: accountsLevel({
-        tree: { parentKeyField: "parent_id", defaultExpanded: false },
+        tree: { parentKeyField: "parent_id" },
+        defaultExpanded: false,
       }),
     });
     const tree = treeOf(rt);

@@ -56,6 +56,34 @@ export type GridLevelTree = {
 };
 
 /**
+ * Expansion of a level's rows into its child levels
+ * (`LevelSchema.childLevels`). Expanding a row registers its child levels,
+ * which starts their fetches.
+ */
+export type GridLevelChildLevels = {
+  /** Reads whether a row's child levels are shown. */
+  isExpanded(rowId: RowId): boolean;
+  /**
+   * Registers missing child levels before publishing the expanded state.
+   * Calling this for an already expanded row is a no-op.
+   */
+  expand(rowId: RowId): void;
+  /** Hides child levels while retaining their registered resources. */
+  collapse(rowId: RowId): void;
+  /** Applies `expand` or `collapse` from the row's current state. */
+  toggle(rowId: RowId): void;
+  /**
+   * Expands every row, including rows that load later. Each expanded row
+   * registers its child levels, which starts their fetches.
+   */
+  expandAll(): void;
+  /** Collapses every row, including rows that load later. */
+  collapseAll(): void;
+  /** Observes expansion changes on this level only. */
+  subscribe(listener: () => void): () => void;
+};
+
+/**
  * The public runtime for one registered grid path.
  *
  * Static fields remain readable after the level is unregistered. Dynamic
@@ -144,24 +172,13 @@ export type GridLevelRuntime = {
    */
   focusRow(rowKey: RowKey, options?: { readonly colId?: ColId }): boolean;
 
-  /** Reads whether this path currently renders the named row as expanded. */
-  isExpanded(rowId: RowId): boolean;
-  /** Observes expansion changes on this path only. */
-  subscribeExpansion(listener: () => void): () => void;
   /**
-   * Registers missing child levels before publishing the expanded state.
-   * Calling this for an already expanded row is a no-op.
+   * Expansion of rows into child levels. `null` unless the level declares
+   * `childLevels`.
    */
-  expand(rowId: RowId): void;
-  /** Hides child levels while retaining their registered resources. */
-  collapse(rowId: RowId): void;
-  /** Applies `expand` or `collapse` from the current expansion state. */
-  toggleExpand(rowId: RowId): void;
+  readonly childLevels: GridLevelChildLevels | null;
 
-  /**
-   * Same-level tree rows. `null` unless the level declares `tree`. The
-   * `isExpanded`/`expand` family above concerns child levels instead.
-   */
+  /** Same-level tree rows. `null` unless the level declares `tree`. */
   readonly tree: GridLevelTree | null;
 
   /** Writes one data cell, or one draft cell when the row is a draft. */
@@ -205,9 +222,10 @@ export type GridLevelRuntime = {
 /** Package-private construction ports. */
 export type GridLevelRuntimePorts = Omit<
   GridLevelRuntime,
-  "path" | "schema" | "data" | "drafts" | "tree"
+  "path" | "schema" | "data" | "drafts" | "childLevels" | "tree"
 > & {
   readonly drafts: GridLevelRuntime["drafts"];
+  readonly childLevels: GridLevelChildLevels | null;
   readonly tree: GridLevelTree | null;
 };
 
@@ -303,6 +321,7 @@ export function createGridLevelRuntime(args: {
   }
 
   const drafts = args.ports.drafts;
+  const childLevels = args.ports.childLevels;
   const tree = args.ports.tree;
   const level = Object.freeze({
     path: args.path,
@@ -333,11 +352,6 @@ export function createGridLevelRuntime(args: {
     extendRowSelectionTo: command(args.ports.extendRowSelectionTo),
     clearRowSelection: command(args.ports.clearRowSelection),
     focusRow: command(args.ports.focusRow),
-    isExpanded: command(args.ports.isExpanded),
-    subscribeExpansion: subscription(args.ports.subscribeExpansion),
-    expand: command(args.ports.expand),
-    collapse: command(args.ports.collapse),
-    toggleExpand: command(args.ports.toggleExpand),
     writeCell: command(args.ports.writeCell),
     applyChanges: command(args.ports.applyChanges),
     createRow: asyncCommand(args.ports.createRow),
@@ -351,6 +365,17 @@ export function createGridLevelRuntime(args: {
       setCell: command(drafts.setCell),
       commit: asyncCommand(drafts.commit),
     }),
+    childLevels: childLevels
+      ? Object.freeze({
+          isExpanded: command(childLevels.isExpanded),
+          expand: command(childLevels.expand),
+          collapse: command(childLevels.collapse),
+          toggle: command(childLevels.toggle),
+          expandAll: command(childLevels.expandAll),
+          collapseAll: command(childLevels.collapseAll),
+          subscribe: subscription(childLevels.subscribe),
+        })
+      : null,
     tree: tree
       ? Object.freeze({
           isExpanded: command(tree.isExpanded),

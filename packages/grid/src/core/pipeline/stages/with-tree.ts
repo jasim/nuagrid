@@ -5,12 +5,8 @@ import type {
   PhantomRow,
   TreeRowFacts,
 } from "../../types/level-row";
-import {
-  isTreeRowExpanded,
-  treeParentKey,
-  type TreeExpansionView,
-  type TreeStructure,
-} from "../../types/tree";
+import { treeParentKey, type TreeStructure } from "../../types/tree";
+import { isRowExpanded, type ExpansionView } from "../../types/expansion";
 import type { ProtoRow } from "../types";
 
 // Tree levels (`LevelSchema.tree`) show the rows of one level as a tree: each
@@ -40,7 +36,7 @@ export type WithTreeArgs = {
   readonly phantoms: readonly PhantomRow[];
   readonly options: LevelOptions;
   readonly parentKeyField: string;
-  readonly expansion: TreeExpansionView;
+  readonly expansion: ExpansionView;
   readonly contextRowKeys: readonly RowKey[] | undefined;
 };
 
@@ -172,7 +168,7 @@ export function withTree(args: WithTreeArgs): WithTreeResult {
     }
     const entry = entryById.get(id)!;
     const childCount = childrenById.get(id)?.length ?? 0;
-    const expanded = childCount > 0 && isTreeRowExpanded(args.expansion, id);
+    const expanded = childCount > 0 && isRowExpanded(args.expansion, id);
     const position = positionById.get(id)!;
     const facts: TreeRowFacts = {
       depth,

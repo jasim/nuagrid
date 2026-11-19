@@ -265,8 +265,6 @@ export type LevelTreeConfig = {
    * parent's row key. Default: the parent's row key.
    */
   readonly parentKeyValue?: (parent: TreeNode) => unknown;
-  /** Whether rows start expanded. Default `true`. */
-  readonly defaultExpanded?: boolean;
 };
 
 // Level/grid schema — static shape of a grid, separate from data.
@@ -288,6 +286,15 @@ export type LevelSchema = {
    */
   readonly tree?: LevelTreeConfig;
   /**
+   * Whether this level's rows start expanded, including rows that load later.
+   * A tree level shows its rows' children and defaults to `true`. A level
+   * with child levels mounts each expanded row's child levels and defaults
+   * to `false`, because each expanded row starts its child levels' fetches:
+   * with `true`, a lazy child level sends one fetch per parent row on each
+   * page.
+   */
+  readonly defaultExpanded?: boolean;
+  /**
    * Facts about a data row for styling it by its data. Each returned key is
    * rendered on the row element as `data-app-<key>`; an `undefined` value
    * renders nothing. Footer, subtotal and draft rows are not passed. A key
@@ -300,6 +307,16 @@ export type LevelSchema = {
     row: Extract<LevelRow, { kind: "data" }>,
   ) => Readonly<Record<string, string | undefined>>;
 };
+
+/**
+ * Whether a level's rows start expanded: `LevelSchema.defaultExpanded`,
+ * else `true` for a tree level and `false` for any other level.
+ */
+export function levelDefaultExpanded(
+  schema: Pick<LevelSchema, "defaultExpanded" | "tree">,
+): boolean {
+  return schema.defaultExpanded ?? schema.tree !== undefined;
+}
 
 export type GridSchema = {
   readonly levels: Readonly<Record<string, LevelSchema>>;

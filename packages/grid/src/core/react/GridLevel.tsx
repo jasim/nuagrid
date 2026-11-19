@@ -25,6 +25,7 @@ import { rowInteractionStatusFor } from "../types/row-selection";
 import type { LevelSourceState, SourceLoadResult } from "../data-sources";
 import { runtimeInternalsFor } from "../runtime/runtime";
 import type { CellSelectionRectangle } from "../types/selection";
+import { isRowExpanded } from "../types/expansion";
 
 export type GridLevelChrome = {
   renderHeader?: (ctx: GridChromeContext) => ReactNode;
@@ -205,14 +206,14 @@ function DisplayedRowsBody({
   const rowInteraction = useRowInteractionSnapshot(path);
   const expansion = useSyncExternalStore(
     internals.coordinator.subscribe,
-    () => internals.coordinator.getState().expansion.get(path),
-    () => internals.coordinator.getState().expansion.get(path),
+    () => internals.coordinator.expansionAt(path),
+    () => internals.coordinator.expansionAt(path),
   );
 
   return (
     <div data-grid-part="body" role="rowgroup">
       {sequence.rows.map((rowRef) => {
-        const childPaths = expansion?.has(rowRef.id)
+        const childPaths = isRowExpanded(expansion, rowRef.id)
           ? internals.materializedChildren(path, rowRef.id)
           : null;
         return (

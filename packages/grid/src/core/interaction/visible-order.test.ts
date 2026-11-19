@@ -24,6 +24,7 @@ import type { LevelRow } from "../types/level-row";
 import { buildSchemaTopology } from "../schema";
 import type { ColPolicy, RowDirection } from "../types/action";
 import type { GridSchema } from "../types/schema";
+import { initialExpansion, type ExpansionView } from "../types/expansion";
 
 const testColumn = (id: string, name: string) => ({
   id,
@@ -142,17 +143,20 @@ function fakeRuntimeWithRows(rows: LevelRow[]): RuntimeKernel {
       getState: () => ({
         cellCursor: null,
         rowCursor: null,
-        expansion: new Map<GridPath, Set<RowId>>(),
+        expansion: new Map<GridPath, ExpansionView>(),
       }),
       getInitialState: () => ({
         cellCursor: null,
         rowCursor: null,
-        expansion: new Map<GridPath, Set<RowId>>(),
+        expansion: new Map<GridPath, ExpansionView>(),
       }),
       subscribe: () => () => {},
+      expansionAt: () => initialExpansion(false),
       expand: () => {},
       collapse: () => {},
       toggleExpand: () => {},
+      expandAll: () => {},
+      collapseAll: () => {},
       navigateCell: () => {},
       navigateRow: () => {},
     },

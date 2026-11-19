@@ -18,7 +18,9 @@ import {
   type FooterRow,
   type LevelRow,
 } from "../types/level-row";
-import { initialTreeExpansion, type TreeStructure } from "../types/tree";
+import { type TreeStructure } from "../types/tree";
+import { initialExpansion } from "../types/expansion";
+import { levelDefaultExpanded } from "../types/schema";
 import type { DisplayedRowsInput, DisplayedRowsState } from "./types";
 import {
   assertUniqueDisplayedRowIds,
@@ -96,7 +98,8 @@ function deriveIdentifiedRows(input: DisplayedRowsInput): {
       options: schema.options,
       parentKeyField: schema.tree.parentKeyField,
       expansion:
-        input.viewState.treeExpansion ?? initialTreeExpansion(schema.tree),
+        input.viewState.treeExpansion ??
+        initialExpansion(levelDefaultExpanded(schema)),
       contextRowKeys: sourceSnapshot.treeContextRowKeys,
     });
     const identified = withRowIds(withFooters(tree.rows, footerRows), path);

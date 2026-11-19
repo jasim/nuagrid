@@ -1456,14 +1456,14 @@ describe("GridRow row headers", () => {
     });
     const orderRowId = makeRowId(rootPath("orders"), "o1");
     expect(dataRuntime.root.selectedRowIds()).toHaveLength(1);
-    expect(dataRuntime.root.isExpanded(orderRowId)).toBe(false);
+    expect(dataRuntime.root.childLevels!.isExpanded(orderRowId)).toBe(false);
 
     await act(async () => {
       root.dispatchEvent(
         new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }),
       );
     });
-    expect(dataRuntime.root.isExpanded(orderRowId)).toBe(true);
+    expect(dataRuntime.root.childLevels!.isExpanded(orderRowId)).toBe(true);
 
     await unmount(mounted.root, mounted.container);
     mounted = null;
@@ -1511,7 +1511,9 @@ describe("GridRow row headers", () => {
         new MouseEvent("click", { bubbles: true, button: 0 }),
       );
     });
-    expect(structuralRuntime.root.isExpanded(orderRowId)).toBe(false);
+    expect(structuralRuntime.root.childLevels!.isExpanded(orderRowId)).toBe(
+      false,
+    );
     expect(
       runtimeInternalsFor(structuralRuntime).coordinator.getState().cellCursor,
     ).toEqual({
@@ -1528,7 +1530,9 @@ describe("GridRow row headers", () => {
         new MouseEvent("click", { bubbles: true, button: 0 }),
       );
     });
-    expect(structuralRuntime.root.isExpanded(orderRowId)).toBe(true);
+    expect(structuralRuntime.root.childLevels!.isExpanded(orderRowId)).toBe(
+      true,
+    );
     expect(structuralRuntime.root.selectedRowIds()).toEqual([]);
     expect(
       mounted.container.querySelector(
