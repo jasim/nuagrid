@@ -90,7 +90,7 @@ export function createMutationRuntime(args: {
       rowKey,
       coord.colId,
     );
-    write.setCell(rowKey, coord.colId, value);
+    write.applyChanges([{ rowKey, colId: coord.colId, value }]);
     args.emit("mutationCommitted", {
       kind: "cell",
       path,

@@ -15,7 +15,7 @@ describe("LevelDataSource capability surface", () => {
 
   it("does not expose write verbs on the source itself", () => {
     // @ts-expect-error — callers must go through source.write.
-    type _SetCell = LevelDataSource["setCell"];
+    type _ApplyChanges = LevelDataSource["applyChanges"];
     // @ts-expect-error — callers must go through source.write.
     type _CreateNode = LevelDataSource["createNode"];
   });

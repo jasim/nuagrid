@@ -163,7 +163,7 @@ function makeTransport(): Transport {
 function endpointFor(t: Transport): RestEndpointFactory {
   return () => ({
     fetchPage: t.fetchPage,
-    patchCell: t.patchCell,
+    patchCells: (requests) => Promise.allSettled(requests.map(t.patchCell)),
     insertNode: async (req) => req.node,
     removeNode: t.removeNode,
     rowQuery: sourceOwnedRowQuery({ page: 0, pageSize: 50 }),

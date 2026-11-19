@@ -367,7 +367,7 @@ export type RuntimeKernel = {
   sourceFor: (path: GridPath) => RuntimeLevelDataSource;
 
   // Single seam for cell writes. Resolves the source for `path`, reads the
-  // prior value, calls `setCell`, and emits `mutationCommitted`. Throws
+  // prior value, calls `applyChanges` with one change, and emits `mutationCommitted`. Throws
   // synchronously when the source is readonly or when the path has no resolved
   // source.
   writeCell: (path: GridPath, coord: Coord, value: unknown) => void;

@@ -261,7 +261,7 @@ function buildCore<F>(opts: InMemoryLevelSourceOpts<F>): Core<F> {
 
     // Build the rowKey index against original base references — sort/filter
     // shuffle the array but the node objects are still `===` to base entries
-    // until the aggregator clones them. setCell/removeNode look up base
+    // until the aggregator clones them. applyChanges/removeNode look up base
     // positions through this map.
     const rowKeyToBaseIdx = new Map<RowKey, number>();
     const baseIdxOf = new Map<TreeNode, number>();
@@ -439,12 +439,6 @@ function buildCore<F>(opts: InMemoryLevelSourceOpts<F>): Core<F> {
     ...(query.sort || query.filter || query.refetch ? { query } : {}),
   };
 
-  const setCell: WriteCapability["setCell"] = (rowKey, colId, value) => {
-    applyOne(rowKey, colId, value);
-    invalidate();
-    notify();
-  };
-
   const applyChanges: WriteCapability["applyChanges"] = (changes) => {
     // Atomic from the grid's view: validate every rowKey resolves before
     // mutating anything. A throw here leaves baseNodes untouched.
@@ -507,7 +501,6 @@ function buildCore<F>(opts: InMemoryLevelSourceOpts<F>): Core<F> {
   return {
     read,
     write: {
-      setCell,
       applyChanges,
       createNode,
       removeNode,

@@ -146,7 +146,6 @@ export type LevelQueryCapabilities = {
 };
 
 export type WriteCapability = {
-  readonly setCell: (rowKey: RowKey, colId: ColId, value: unknown) => void;
   readonly applyChanges: (changes: readonly CellChange[]) => void;
   readonly createNode: (
     node: TreeNode,

@@ -150,8 +150,8 @@ describe("inMemoryGridDataSource", () => {
 
     expect(rootSource.write).toBeUndefined();
     expect(childSource.write).toBeUndefined();
-    expect("setCell" in rootSource).toBe(false);
-    expect("setCell" in childSource).toBe(false);
+    expect("applyChanges" in rootSource).toBe(false);
+    expect("applyChanges" in childSource).toBe(false);
   });
 
   it("names the level when its initialSort names a column the level lacks", () => {
@@ -406,7 +406,9 @@ describe("inMemoryGridDataSource", () => {
 
     const r = ds.rootSource();
     if (!r.write) throw new Error("expected writable root");
-    r.write.setCell("ord-1", "customer", "Aliceeee");
+    r.write.applyChanges([
+      { rowKey: "ord-1", colId: "customer", value: "Aliceeee" },
+    ]);
     await r.write.createNode({
       rowKey: "ord-3",
       levelName: "orders",
@@ -432,8 +434,10 @@ describe("inMemoryGridDataSource", () => {
 
     // The runtime owns these sources and can still finish in-flight work before
     // it disposes them itself.
-    r.write?.setCell("ord-1", "customer", "X");
-    lines.write?.setCell("ln-1", "amount", 999);
+    r.write?.applyChanges([{ rowKey: "ord-1", colId: "customer", value: "X" }]);
+    lines.write?.applyChanges([
+      { rowKey: "ln-1", colId: "amount", value: 999 },
+    ]);
     expect(rootSub).toHaveBeenCalledTimes(1);
     expect(linesSub).toHaveBeenCalledTimes(1);
   });

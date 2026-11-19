@@ -33,7 +33,7 @@
 //     result of the repeated fetch. A fetch the source needs for itself (a
 //     reload or a contract violation) marks the fetch in flight stale rather
 //     than starting a new one.
-//   * The pending edit of a cell — replaced per `setCell`. The same cell
+//   * The pending edit of a cell — replaced per change. The same cell
 //     edited twice supersedes the first write: its response still writes
 //     the server's values into confirmed rows, but only the latest edit
 //     emits a reconcile event. Different cells of the same row run
@@ -41,13 +41,14 @@
 //     flip the `LevelSourceState` to an error variant — those variants are
 //     reserved for level-wide fetch failures, not per-cell write outcomes.
 //
-// `applyChanges` fans out per-cell PATCHes in parallel. When any live change
-// is rejected, every live change is rejected.
+// Writes. `applyChanges` is the one write path, and every batch goes to
+// `patchCells`. Only the server can make a batch atomic, so the source shows
+// each change's own outcome.
 //
-// Edit-verb wiring. If the host supplies any of `patchCell` / `insertNode`
-// / `removeNode`, ALL THREE must be wired — partial-write surfaces are a
-// footgun. Construction throws synchronously when the set is incomplete.
-// If none are supplied, the source omits the write capability.
+// Edit-verb wiring. If the host supplies any edit endpoint, it must supply
+// `patchCells`, `insertNode` and `removeNode` — partial-write surfaces are a footgun. Construction throws
+// synchronously when the set is incomplete. If none are supplied, the source
+// omits the write capability.
 //
 // `PatchCellResponse` may confirm one value, patch the row, replace the row,
 // or request a reload. The value for the edited cell drives the reconcile
@@ -169,7 +170,14 @@ type PendingEdit = {
 
 export type RestLevelSourceOpts<F = unknown> = {
   fetchPage: (req: FetchPageRequest<F>) => Promise<FetchPageResponse>;
-  patchCell?: (req: PatchCellRequest) => Promise<PatchCellResponse>;
+  // Saves the cells of one batch, such as in one server transaction, or with
+  // one request per cell: `Promise.allSettled(requests.map(patchCell))`. The
+  // result holds one settled result per request, in request order. A
+  // transactional endpoint rejects the whole promise when the transaction
+  // fails, and every change is then rejected.
+  patchCells?: (
+    requests: readonly PatchCellRequest[],
+  ) => Promise<readonly PromiseSettledResult<PatchCellResponse>[]>;
   insertNode?: (req: InsertNodeRequest) => Promise<TreeNode>;
   removeNode?: (req: RemoveNodeRequest) => Promise<void>;
 
@@ -187,30 +195,19 @@ export type RestLevelSourceOpts<F = unknown> = {
 export function restLevelSource<F = unknown>(
   opts: RestLevelSourceOpts<F>,
 ): LevelDataSource {
-  const editEndpoints = [opts.patchCell, opts.insertNode, opts.removeNode];
-  const presentCount = editEndpoints.filter((e) => e !== undefined).length;
-  const writable = presentCount > 0;
-  if (writable && presentCount < editEndpoints.length) {
-    const present = (
-      [
-        ["patchCell", opts.patchCell],
-        ["insertNode", opts.insertNode],
-        ["removeNode", opts.removeNode],
-      ] as const
-    )
-      .filter(([, v]) => v !== undefined)
-      .map(([k]) => k);
-    const missing = (
-      [
-        ["patchCell", opts.patchCell],
-        ["insertNode", opts.insertNode],
-        ["removeNode", opts.removeNode],
-      ] as const
-    )
-      .filter(([, v]) => v === undefined)
-      .map(([k]) => k);
+  const editEndpoints = [
+    ["patchCells", opts.patchCells],
+    ["insertNode", opts.insertNode],
+    ["removeNode", opts.removeNode],
+  ] as const;
+  const present = editEndpoints.filter(([, e]) => e !== undefined);
+  const missing = editEndpoints.filter(([, e]) => e === undefined);
+  const writable = present.length > 0;
+  if (writable && missing.length > 0) {
+    const names = (endpoints: readonly (typeof editEndpoints)[number][]) =>
+      endpoints.map(([name]) => name).join(", ");
     throw new Error(
-      `restLevelSource: when any edit endpoint is supplied, all of {patchCell, insertNode, removeNode} must be wired (got ${present.join(", ")}; missing ${missing.join(", ")})`,
+      `restLevelSource: when any edit endpoint is supplied, all of {${names(editEndpoints)}} must be wired (got ${names(present)}; missing ${names(missing)})`,
     );
   }
 
@@ -632,21 +629,6 @@ export function restLevelSource<F = unknown>(
     };
   }
 
-  const setCell: WriteCapability["setCell"] = (rowKey, colId, value) => {
-    const edit = beginEdit(rowKey, colId, value);
-    publishDataMutation();
-    opts.patchCell!(patchRequest(edit)).then(
-      (res) => {
-        if (disposed) return;
-        applyPatchCellResponse(edit, res);
-      },
-      (err) => {
-        if (disposed) return;
-        rejectWrite(edit, reasonOf(err));
-      },
-    );
-  };
-
   // The one way a write is rejected. The pending edit is removed, so the
   // cell shows the confirmed value again; nothing has to be restored. A
   // superseded edit emits nothing.
@@ -797,32 +779,33 @@ export function restLevelSource<F = unknown>(
     // Validate every rowKey resolves before mutating anything — a throw
     // here leaves state untouched.
     for (const c of changes) requireDisplayedColumns(c.rowKey);
-    // Each change replaces any in-flight edit of the same cell, just like a
-    // fresh setCell would.
+    // Each change replaces any in-flight edit of the same cell.
     const edits = changes.map((c) => beginEdit(c.rowKey, c.colId, c.value));
     publishDataMutation();
 
-    Promise.allSettled(
-      edits.map((edit) => opts.patchCell!(patchRequest(edit))),
-    ).then((results) => {
-      if (disposed) return;
-      const anyLiveRejected = results.some(
-        (r, i) => r.status === "rejected" && isPendingEditCurrent(edits[i]),
-      );
-      for (let i = 0; i < results.length; i++) {
-        const r = results[i];
-        if (r.status === "rejected") {
-          rejectWrite(edits[i], reasonOf(r.reason));
-        } else if (anyLiveRejected) {
-          // The edit is rejected with its peers. Its server values still
-          // become confirmed; the removed edit emits nothing more.
-          rejectWrite(edits[i], "atomic revert: peer change failed");
-          applyPatchCellResponse(edits[i], r.value);
-        } else {
-          applyPatchCellResponse(edits[i], r.value);
+    opts.patchCells!(edits.map(patchRequest)).then(
+      (results) => {
+        if (disposed) return;
+        if (!Array.isArray(results) || results.length !== edits.length) {
+          const reason = `patchCells returned ${Array.isArray(results) ? results.length : "no"} results for ${edits.length} requests`;
+          for (const edit of edits) rejectWrite(edit, reason);
+          requestFreshFetch();
+          return;
         }
-      }
-    });
+        for (let i = 0; i < edits.length; i++) {
+          const r = results[i];
+          if (r.status === "fulfilled") {
+            applyPatchCellResponse(edits[i], r.value);
+          } else {
+            rejectWrite(edits[i], reasonOf(r.reason));
+          }
+        }
+      },
+      (err) => {
+        if (disposed) return;
+        for (const edit of edits) rejectWrite(edit, reasonOf(err));
+      },
+    );
   };
 
   const createNode: WriteCapability["createNode"] = async (node, atIndex) => {
@@ -885,7 +868,6 @@ export function restLevelSource<F = unknown>(
     query: read.query,
     dispose: read.dispose,
     write: {
-      setCell,
       applyChanges,
       createNode,
       removeNode,

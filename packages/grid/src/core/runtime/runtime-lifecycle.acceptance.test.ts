@@ -161,17 +161,6 @@ function mutableSource(
     },
     query: { refetch },
     write: {
-      setCell(rowKey, colId, value) {
-        api.publish(
-          api
-            .nodes()
-            .map((node) =>
-              node.rowKey === rowKey
-                ? { ...node, columns: { ...node.columns, [colId]: value } }
-                : node,
-            ),
-        );
-      },
       applyChanges(changes) {
         let nodes = api.nodes();
         for (const change of changes) {
@@ -312,7 +301,7 @@ describe("runtime lifecycle acceptance", () => {
       snapshot: { nodes: flatNodes() },
     };
     const subscribers = new Set<() => void>();
-    const setCell = vi.fn<WriteCapability["setCell"]>();
+    const applyChanges = vi.fn<WriteCapability["applyChanges"]>();
     const source: WritableLevelSource = {
       state: () => state,
       subscribe(listener) {
@@ -321,8 +310,7 @@ describe("runtime lifecycle acceptance", () => {
       },
       dispose: () => subscribers.clear(),
       write: {
-        setCell,
-        applyChanges: () => {},
+        applyChanges,
         createNode: async (node, atIndex = 0) => ({ node, atIndex }),
         removeNode: () => {},
         onReconcile: () => () => {},
@@ -359,7 +347,7 @@ describe("runtime lifecycle acceptance", () => {
         "Changed",
       ),
     ).toThrow("invalid row identity");
-    expect(setCell).not.toHaveBeenCalled();
+    expect(applyChanges).not.toHaveBeenCalled();
   });
 
   it("selectedDataTargets uses row selection only and never cell selection", () => {

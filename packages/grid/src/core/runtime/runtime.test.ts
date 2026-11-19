@@ -283,7 +283,6 @@ function writableSourceWithCreate(
     },
     dispose: () => {},
     write: {
-      setCell: () => {},
       applyChanges: () => {},
       createNode,
       removeNode: () => {},
@@ -307,7 +306,6 @@ function writableSourceFromSnapshot(
     },
     dispose: () => {},
     write: {
-      setCell: () => {},
       applyChanges: () => {},
       createNode: async (node, atIndex) => ({
         node,
@@ -345,7 +343,6 @@ function mutableWritableSource(initialSnapshot: TestLevelSnapshot): {
       subscribers.clear();
     },
     write: {
-      setCell: () => {},
       applyChanges: () => {},
       createNode: async (node, atIndex) => ({
         node,
@@ -581,7 +578,6 @@ describe("GridRuntime", () => {
     });
     const src = rt.root.data;
     expect(src.canWrite).toBe(true);
-    expect("setCell" in src).toBe(false);
     expect("applyChanges" in src).toBe(false);
     expect("createNode" in src).toBe(false);
     expect("removeNode" in src).toBe(false);
@@ -800,7 +796,6 @@ describe("GridRuntime", () => {
       subscribe: () => () => {},
       dispose: () => {},
       write: {
-        setCell: () => {},
         applyChanges: () => {},
         createNode: async (node, atIndex) => ({
           node,
@@ -1402,7 +1397,7 @@ describe("GridRuntime", () => {
   });
 
   it("editing a phantom row stays local and does not emit mutationCommitted", () => {
-    const setCell = vi.fn();
+    const applyChanges = vi.fn();
     const mutationCommitted = vi.fn();
     const source: WritableTestSource = {
       state: () =>
@@ -1412,8 +1407,7 @@ describe("GridRuntime", () => {
       subscribe: () => () => {},
       dispose: () => {},
       write: {
-        setCell,
-        applyChanges: () => {},
+        applyChanges,
         createNode: async (node, atIndex) => ({
           node,
           atIndex: atIndex ?? 0,
@@ -1445,7 +1439,7 @@ describe("GridRuntime", () => {
       "New row",
     );
 
-    expect(setCell).not.toHaveBeenCalled();
+    expect(applyChanges).not.toHaveBeenCalled();
     expect(mutationCommitted).not.toHaveBeenCalled();
     expect(rt.root.drafts.get()[0].columns.name).toBe("New row");
   });
@@ -2132,7 +2126,6 @@ describe("GridRuntime", () => {
       subscribe: () => () => {},
       dispose: () => {},
       write: {
-        setCell: () => {},
         applyChanges: () => {},
         createNode: async () => {
           throw new Error("validation failed");
@@ -2183,7 +2176,7 @@ describe("GridRuntime", () => {
     expect(rt.root.drafts.get()[0].columns.name).toBe("Cherry retry");
   });
 
-  it("setCell on a different path does not invalidate sibling pipelines", () => {
+  it("a cell write on a different path does not invalidate sibling pipelines", () => {
     const rt = createGridRuntime({
       schema: reportSchema,
       dataSource: reportDataSource(),

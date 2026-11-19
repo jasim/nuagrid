@@ -48,11 +48,23 @@ const fixtureNodes = (): TreeNode[] => [
 
 type TestFilter = Record<string, (value: unknown) => boolean>;
 
-const baseOpts = (
-  extra: Partial<RestLevelSourceOpts<TestFilter>> = {},
-): RestLevelSourceOpts<TestFilter> => ({
+type TestOpts = Partial<RestLevelSourceOpts<TestFilter>> & {
+  // A per-cell endpoint; the test sends one request per change through it.
+  patchCell?: (req: PatchCellRequest) => Promise<PatchCellResponse>;
+};
+
+const baseOpts = ({
+  patchCell,
+  ...extra
+}: TestOpts = {}): RestLevelSourceOpts<TestFilter> => ({
   fetchPage: vi.fn(async () => ({ nodes: fixtureNodes() })),
   rowQuery: sourceOwnedRowQuery({ page: 0, pageSize: 10 }),
+  ...(patchCell
+    ? {
+        patchCells: (requests: readonly PatchCellRequest[]) =>
+          Promise.allSettled(requests.map(patchCell)),
+      }
+    : {}),
   ...extra,
 });
 
@@ -520,7 +532,7 @@ describe("restLevelSource — host-backed row query", () => {
     });
   });
 
-  it("edit lifecycle is identical: setCell agreed reconciles like source-owned mode", async () => {
+  it("edit lifecycle is identical: an agreed write reconciles like source-owned mode", async () => {
     const patches: Array<ReturnType<typeof deferred<PatchCellResponse>>> = [];
     const patchCell = vi.fn(async (_req: PatchCellRequest) => {
       const d = deferred<PatchCellResponse>();
@@ -535,7 +547,7 @@ describe("restLevelSource — host-backed row query", () => {
         setFilterState: () => "unchanged",
         setPageState: () => "unchanged",
       }),
-      patchCell,
+      patchCells: (requests) => Promise.allSettled(requests.map(patchCell)),
       insertNode: async (req) => req.node,
       removeNode: async () => {},
     });
@@ -546,7 +558,7 @@ describe("restLevelSource — host-backed row query", () => {
     const events: ReconcileEvent[] = [];
     write.onReconcile((e) => events.push(e));
 
-    write.setCell("a", "v", 42);
+    write.applyChanges([{ rowKey: "a", colId: "v", value: 42 }]);
     expect(src.state().snapshot.nodes[0].columns.v).toBe(42);
 
     patches[0].resolve({ kind: "value", value: 42 });
@@ -563,17 +575,28 @@ describe("restLevelSource — read-only / writable discrimination", () => {
   it("with no edit endpoints supplied, omits the write capability", () => {
     const src = restLevelSource(baseOpts());
     expect(src.write).toBeUndefined();
-    expect("setCell" in src).toBe(false);
+    expect("applyChanges" in src).toBe(false);
   });
 
-  it("supplying any edit endpoint without all of {patchCell, insertNode, removeNode} throws at construction", () => {
+  it("supplying any edit endpoint without all of {patchCells, insertNode, removeNode} throws at construction", () => {
     expect(() =>
       restLevelSource(
         baseOpts({
           patchCell: async () => ({ kind: "value", value: 0 }),
         }),
       ),
-    ).toThrow(/all of \{patchCell, insertNode, removeNode\} must be wired/);
+    ).toThrow(/all of \{patchCells, insertNode, removeNode\} must be wired/);
+  });
+
+  it("patchCells with insertNode and removeNode exposes a write capability", () => {
+    const src = restLevelSource(
+      baseOpts({
+        patchCells: async () => [],
+        insertNode: async (req) => req.node,
+        removeNode: async () => {},
+      }),
+    );
+    expect(src.write).toBeDefined();
   });
 
   it("with all three edit endpoints, exposes a write capability", () => {
@@ -588,10 +611,8 @@ describe("restLevelSource — read-only / writable discrimination", () => {
   });
 });
 
-describe("restLevelSource — setCell reconciliation", () => {
-  function writableOpts(
-    extra: Partial<RestLevelSourceOpts<TestFilter>> = {},
-  ): RestLevelSourceOpts<TestFilter> {
+describe("restLevelSource — write reconciliation", () => {
+  function writableOpts(extra: TestOpts = {}): RestLevelSourceOpts<TestFilter> {
     return baseOpts({
       patchCell: async () => ({ kind: "value", value: 0 }),
       insertNode: async (req) => req.node,
@@ -601,7 +622,7 @@ describe("restLevelSource — setCell reconciliation", () => {
   }
 
   async function readyWritable(
-    extra: Partial<RestLevelSourceOpts<TestFilter>> = {},
+    extra: TestOpts = {},
   ): Promise<WritableTestSource> {
     const src = restLevelSource(writableOpts(extra));
     requireWrite(src);
@@ -624,7 +645,7 @@ describe("restLevelSource — setCell reconciliation", () => {
     const events: ReconcileEvent[] = [];
     write.onReconcile((e) => events.push(e));
 
-    write.setCell("a", "v", 99);
+    write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
     expect(src.state().snapshot.nodes[0].columns.v).toBe(99);
 
     patches[0].resolve({ kind: "value", value: 99 });
@@ -654,7 +675,7 @@ describe("restLevelSource — setCell reconciliation", () => {
       nodesAtEvent = src.state().snapshot.nodes;
     });
 
-    write.setCell("a", "v", 99);
+    write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
     patches[0].resolve({ kind: "value", value: 100 }); // server normalized
     await patches[0].promise;
     await flush();
@@ -684,7 +705,7 @@ describe("restLevelSource — setCell reconciliation", () => {
     const events: ReconcileEvent[] = [];
     write.onReconcile((e) => events.push(e));
 
-    write.setCell("a", "v", 99);
+    write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
     patches[0].reject(new Error("403 Forbidden — column read-only"));
     await patches[0].promise.catch(() => {});
     await flush();
@@ -715,8 +736,8 @@ describe("restLevelSource — setCell reconciliation", () => {
     const events: ReconcileEvent[] = [];
     src.write.onReconcile((e) => events.push(e));
 
-    src.write.setCell("a", "v", 10);
-    src.write.setCell("a", "v", 20);
+    src.write.applyChanges([{ rowKey: "a", colId: "v", value: 10 }]);
+    src.write.applyChanges([{ rowKey: "a", colId: "v", value: 20 }]);
     patches[0].resolve({ kind: "value", value: 10 });
     await flush();
     expect(events).toEqual([]);
@@ -751,7 +772,7 @@ describe("restLevelSource — setCell reconciliation", () => {
     const events: ReconcileEvent[] = [];
     write.onReconcile((e) => events.push(e));
 
-    write.setCell("a", "v", 99);
+    write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
     void src.query!.refetch!();
     fetches[1].resolve({ nodes: fixtureNodes() });
     await flush();
@@ -784,8 +805,8 @@ describe("restLevelSource — setCell reconciliation", () => {
     await flush();
     const write = requireWrite(src);
 
-    write.setCell("a", "v", 99);
-    write.setCell("b", "v", 98);
+    write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
+    write.applyChanges([{ rowKey: "b", colId: "v", value: 98 }]);
     let settled: SourceLoadResult | null = null;
     void src.query!.refetch!().then((r) => (settled = r));
     patches[0].resolve({ kind: "value", value: 99 });
@@ -823,7 +844,7 @@ describe("restLevelSource — setCell reconciliation", () => {
     const events: ReconcileEvent[] = [];
     src.write.onReconcile((e) => events.push(e));
 
-    src.write.setCell("a", "v", 99);
+    src.write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
     await flush();
     expect(events).toEqual([
       { kind: "agreed", rowKey: "a", colId: "v", value: 99 },
@@ -843,7 +864,7 @@ describe("restLevelSource — setCell reconciliation", () => {
     const events: ReconcileEvent[] = [];
     src.write.onReconcile((e) => events.push(e));
 
-    src.write.setCell("a", "v", 99);
+    src.write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
     await flush();
     expect(events).toEqual([
       expect.objectContaining({
@@ -854,7 +875,7 @@ describe("restLevelSource — setCell reconciliation", () => {
     expect(fetchPage).toHaveBeenCalledTimes(2);
   });
 
-  it("two setCell on same cell: first PATCH cancelled, last-write-wins", async () => {
+  it("two writes of the same cell: first PATCH cancelled, last-write-wins", async () => {
     const patches: Array<{
       req: PatchCellRequest;
       deferred: ReturnType<typeof deferred<PatchCellResponse>>;
@@ -870,8 +891,8 @@ describe("restLevelSource — setCell reconciliation", () => {
     const events: ReconcileEvent[] = [];
     write.onReconcile((e) => events.push(e));
 
-    write.setCell("a", "v", 99);
-    write.setCell("a", "v", 100);
+    write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
+    write.applyChanges([{ rowKey: "a", colId: "v", value: 100 }]);
     expect(patches).toHaveLength(2);
 
     // Resolve the FIRST (superseded) one — it should NOT emit reconcile.
@@ -889,7 +910,7 @@ describe("restLevelSource — setCell reconciliation", () => {
     expect(src.state().snapshot.nodes[0].columns.v).toBe(100);
   });
 
-  it("two setCell on different cells of the same row: both PATCHes issue independently", async () => {
+  it("two writes of different cells of the same row: both PATCHes issue independently", async () => {
     const patchCell = vi.fn(
       async (_req: PatchCellRequest): Promise<PatchCellResponse> => ({
         kind: "value",
@@ -899,8 +920,8 @@ describe("restLevelSource — setCell reconciliation", () => {
     const src = await readyWritable({ patchCell });
     const write = src.write;
 
-    write.setCell("a", "v", 99);
-    write.setCell("a", "id", "z");
+    write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
+    write.applyChanges([{ rowKey: "a", colId: "id", value: "z" }]);
     expect(patchCell).toHaveBeenCalledTimes(2);
     const colIds = patchCell.mock.calls.map((c) => c[0].colId).sort();
     expect(colIds).toEqual(["id", "v"]);
@@ -920,7 +941,7 @@ describe("restLevelSource — setCell reconciliation", () => {
     const events: ReconcileEvent[] = [];
     src.write.onReconcile((event) => events.push(event));
 
-    src.write.setCell("a", "v", 9);
+    src.write.applyChanges([{ rowKey: "a", colId: "v", value: 9 }]);
     patches[0].resolve({
       kind: "row",
       node: {
@@ -960,22 +981,20 @@ describe("restLevelSource — setCell reconciliation", () => {
     });
     src.write.onReconcile(duplicate);
 
-    src.write.setCell("a", "v", 11);
+    src.write.applyChanges([{ rowKey: "a", colId: "v", value: 11 }]);
     await flush();
     expect(calls).toEqual(["duplicate", "throw", "duplicate"]);
     expect(report).toHaveBeenCalledWith(observerError);
 
     unsubscribeFirst();
-    src.write.setCell("a", "v", 12);
+    src.write.applyChanges([{ rowKey: "a", colId: "v", value: 12 }]);
     await flush();
     expect(duplicate).toHaveBeenCalledTimes(3);
   });
 });
 
-describe("restLevelSource — applyChanges atomicity", () => {
-  function writableOpts(
-    extra: Partial<RestLevelSourceOpts<TestFilter>> = {},
-  ): RestLevelSourceOpts<TestFilter> {
+describe("restLevelSource — applyChanges", () => {
+  function writableOpts(extra: TestOpts = {}): RestLevelSourceOpts<TestFilter> {
     return baseOpts({
       patchCell: async (req) => ({ kind: "value", value: req.value }),
       insertNode: async (req) => req.node,
@@ -985,7 +1004,7 @@ describe("restLevelSource — applyChanges atomicity", () => {
   }
 
   async function readyWritable(
-    extra: Partial<RestLevelSourceOpts<TestFilter>> = {},
+    extra: TestOpts = {},
   ): Promise<WritableTestSource> {
     const src = restLevelSource(writableOpts(extra));
     requireWrite(src);
@@ -1013,7 +1032,7 @@ describe("restLevelSource — applyChanges atomicity", () => {
     expect(events.map((e) => e.kind)).toEqual(["agreed", "agreed"]);
   });
 
-  it("any PATCH rejects: every change is rejected; each cell shows the server's value", async () => {
+  it("one PATCH rejects: only that change is rejected; each cell shows the server's value", async () => {
     const patchCell = vi.fn(
       async (req: PatchCellRequest): Promise<PatchCellResponse> => {
         if (req.rowKey === "b") throw new Error("conflict");
@@ -1040,16 +1059,89 @@ describe("restLevelSource — applyChanges atomicity", () => {
     // Every cell shows what the server holds: "a" was saved, "b" was not.
     expect(src.state().snapshot.nodes[0].columns.v).toBe(10);
     expect(src.state().snapshot.nodes[1].columns.v).toBe(2);
+    expect(events.map((e) => e.kind)).toEqual(["agreed", "rejected"]);
+    expect(events[1]).toEqual(
+      expect.objectContaining({
+        rowKey: "b",
+        reason: "conflict",
+        priorValue: 2,
+      }),
+    );
+  });
+
+  it("patchCells receives the batch in one call", async () => {
+    const patchCells = vi.fn(async (requests: readonly PatchCellRequest[]) =>
+      requests.map((req): PromiseSettledResult<PatchCellResponse> => ({
+        status: "fulfilled",
+        value: { kind: "value", value: req.value },
+      })),
+    );
+    const src = await readyWritable({ patchCell: undefined, patchCells });
+    const events: ReconcileEvent[] = [];
+    src.write.onReconcile((e) => events.push(e));
+
+    src.write.applyChanges([
+      { rowKey: "a", colId: "v", value: 10 },
+      { rowKey: "b", colId: "v", value: 20 },
+    ]);
+    await flush();
+    expect(patchCells).toHaveBeenCalledTimes(1);
+    expect(patchCells.mock.calls[0][0].map((r) => r.rowKey)).toEqual([
+      "a",
+      "b",
+    ]);
+    expect(events.map((e) => e.kind)).toEqual(["agreed", "agreed"]);
+  });
+
+  it("a failed patchCells transaction rejects every change", async () => {
+    const src = await readyWritable({
+      patchCell: undefined,
+      patchCells: async () => {
+        throw new Error("transaction rolled back");
+      },
+    });
+    const events: ReconcileEvent[] = [];
+    src.write.onReconcile((e) => events.push(e));
+
+    src.write.applyChanges([
+      { rowKey: "a", colId: "v", value: 10 },
+      { rowKey: "b", colId: "v", value: 20 },
+    ]);
+    await flush();
     expect(events.map((e) => e.kind)).toEqual(["rejected", "rejected"]);
-    expect(
-      events.map((e) => (e.kind === "rejected" ? e.priorValue : undefined)),
-    ).toEqual([1, 2]);
+    expect(src.state().snapshot.nodes[0].columns.v).toBe(1);
+    expect(src.state().snapshot.nodes[1].columns.v).toBe(2);
+  });
+
+  it("a patchCells result of the wrong length rejects every change and refetches", async () => {
+    const fetchPage = vi.fn(async () => ({ nodes: fixtureNodes() }));
+    const src = await readyWritable({
+      fetchPage,
+      patchCell: undefined,
+      patchCells: async () => [],
+    });
+    const events: ReconcileEvent[] = [];
+    src.write.onReconcile((e) => events.push(e));
+
+    src.write.applyChanges([
+      { rowKey: "a", colId: "v", value: 10 },
+      { rowKey: "b", colId: "v", value: 20 },
+    ]);
+    await flush();
+    expect(events).toEqual([
+      expect.objectContaining({
+        kind: "rejected",
+        reason: "patchCells returned 0 results for 2 requests",
+      }),
+      expect.objectContaining({ kind: "rejected", rowKey: "b" }),
+    ]);
+    expect(fetchPage).toHaveBeenCalledTimes(2);
   });
 });
 
 describe("restLevelSource — createNode", () => {
   async function readyWritable(
-    extra: Partial<RestLevelSourceOpts<TestFilter>> = {},
+    extra: TestOpts = {},
   ): Promise<WritableTestSource> {
     const src = restLevelSource(
       baseOpts({
@@ -1217,7 +1309,7 @@ describe("restLevelSource — createNode", () => {
 
 describe("restLevelSource — addSavedNode", () => {
   async function readyWritable(
-    extra: Partial<RestLevelSourceOpts<TestFilter>> = {},
+    extra: TestOpts = {},
   ): Promise<WritableTestSource> {
     const src = restLevelSource(
       baseOpts({
@@ -1284,7 +1376,7 @@ describe("restLevelSource — addSavedNode", () => {
 
 describe("restLevelSource — removeNode", () => {
   async function readyWritable(
-    extra: Partial<RestLevelSourceOpts<TestFilter>> = {},
+    extra: TestOpts = {},
   ): Promise<WritableTestSource> {
     const src = restLevelSource(
       baseOpts({

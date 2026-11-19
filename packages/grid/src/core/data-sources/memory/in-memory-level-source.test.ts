@@ -83,7 +83,7 @@ describe("inMemoryLevelSource (writable)", () => {
     expect(src.state().snapshot).toEqual({ nodes: fixtureNodes() });
     await src.query!.sort!.set([{ colId: "amount", direction: "asc" }]);
     expect("sort" in src.state().snapshot).toBe(false);
-    src.write.setCell("a", "amount", 99);
+    src.write.applyChanges([{ rowKey: "a", colId: "amount", value: 99 }]);
     expect("serverManaged" in src.state().snapshot).toBe(false);
     expect("pagination" in src.state().snapshot).toBe(false);
   });
@@ -236,11 +236,11 @@ describe("inMemoryLevelSource (writable)", () => {
     ).toThrow(/pageSize must be an integer/);
   });
 
-  it("setCell mutates the matching node and allocates a new nodes ref", () => {
+  it("applyChanges mutates the matching node and allocates a new nodes ref", () => {
     const src = inMemoryLevelSource(baseOpts());
     const before = src.state().snapshot;
 
-    src.write.setCell("a", "amount", 999);
+    src.write.applyChanges([{ rowKey: "a", colId: "amount", value: 999 }]);
     const after = src.state().snapshot;
 
     expect(after.nodes).not.toBe(before.nodes);
@@ -254,7 +254,7 @@ describe("inMemoryLevelSource (writable)", () => {
     const originalA = initial[0];
     const src = inMemoryLevelSource(baseOpts({ initialNodes: initial }));
 
-    src.write.setCell("a", "amount", 999);
+    src.write.applyChanges([{ rowKey: "a", colId: "amount", value: 999 }]);
 
     // Caller's original reference is untouched — the source clones on edit.
     expect(originalA.columns.amount).toBe(30);
@@ -298,13 +298,13 @@ describe("inMemoryLevelSource (writable)", () => {
     expect(sub).not.toHaveBeenCalled();
   });
 
-  it("setCell on a missing rowKey throws and does not mutate state", () => {
+  it("applyChanges on a missing rowKey throws and does not mutate state", () => {
     const src = inMemoryLevelSource(baseOpts());
     const before = src.state().snapshot;
 
-    expect(() => src.write.setCell("ghost", "amount", 1)).toThrow(
-      /no node with rowKey 'ghost'/,
-    );
+    expect(() =>
+      src.write.applyChanges([{ rowKey: "ghost", colId: "amount", value: 1 }]),
+    ).toThrow(/no node with rowKey 'ghost'/);
     expect(src.state().snapshot).toBe(before);
   });
 
@@ -379,7 +379,7 @@ describe("inMemoryLevelSource (writable)", () => {
 
   it("removeNode drops the node", () => {
     const src = inMemoryLevelSource(baseOpts());
-    src.write.setCell("b", "amount", 100);
+    src.write.applyChanges([{ rowKey: "b", colId: "amount", value: 100 }]);
     src.write.removeNode("b");
     const snap = src.state().snapshot;
     expect(snap.nodes.map((n) => n.columns.id)).toEqual(["a", "c"]);
@@ -390,7 +390,7 @@ describe("inMemoryLevelSource (writable)", () => {
     const onR = vi.fn();
     src.write.onReconcile(onR);
 
-    src.write.setCell("a", "amount", 999);
+    src.write.applyChanges([{ rowKey: "a", colId: "amount", value: 999 }]);
     src.write.applyChanges([{ rowKey: "b", colId: "amount", value: 77 }]);
 
     expect(onR).not.toHaveBeenCalled();
@@ -456,7 +456,7 @@ describe("inMemoryLevelSource (writable)", () => {
     const src = inMemoryLevelSource(baseOpts({ aggregator }));
     const before = src.state().snapshot;
     // Same total → the source reuses the prior footerRows reference.
-    src.write.setCell("a", "name", "Apricot");
+    src.write.applyChanges([{ rowKey: "a", colId: "name", value: "Apricot" }]);
     const after = src.state().snapshot;
     expect(after.footerRows).toBe(before.footerRows);
     expect(after.nodes).not.toBe(before.nodes);
@@ -484,12 +484,14 @@ describe("inMemoryLevelSource (writable)", () => {
     });
     src.subscribe(duplicate);
 
-    expect(() => src.write.setCell("a", "amount", 31)).not.toThrow();
+    expect(() =>
+      src.write.applyChanges([{ rowKey: "a", colId: "amount", value: 31 }]),
+    ).not.toThrow();
     expect(calls).toEqual(["duplicate", "throw", "duplicate"]);
     expect(report).toHaveBeenCalledWith(observerError);
 
     unsubscribeFirst();
-    src.write.setCell("a", "amount", 32);
+    src.write.applyChanges([{ rowKey: "a", colId: "amount", value: 32 }]);
     expect(duplicate).toHaveBeenCalledTimes(3);
   });
 
@@ -581,7 +583,6 @@ describe("inMemoryReadonlyLevelSource", () => {
 
   it("edit verbs are absent from the read surface", () => {
     const src = inMemoryReadonlyLevelSource(baseOpts());
-    expect("setCell" in src).toBe(false);
     expect("applyChanges" in src).toBe(false);
     expect("createNode" in src).toBe(false);
     expect("removeNode" in src).toBe(false);
