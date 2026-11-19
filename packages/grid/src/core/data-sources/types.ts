@@ -96,8 +96,8 @@ export type ReconcileEvent =
       readonly kind: "agreed";
       readonly rowKey: RowKey;
       readonly colId: ColId;
-      // The value the server confirmed — equal to the optimistic value
-      // the caller passed to `setCell`.
+      // The server accepted the write, and every stored value the source
+      // saw for the cell equals the submitted value, which this is.
       readonly value: unknown;
     }
   | {

@@ -993,6 +993,106 @@ describe("restLevelSource — write reconciliation", () => {
   });
 });
 
+describe("restLevelSource — reload responses", () => {
+  function rig() {
+    const fetches: Array<ReturnType<typeof deferred<FetchPageResponse>>> = [];
+    const src = restLevelSource(
+      baseOpts({
+        fetchPage: async () => {
+          const d = deferred<FetchPageResponse>();
+          fetches.push(d);
+          return d.promise;
+        },
+        patchCell: async () => ({ kind: "reload" }),
+        insertNode: async (req) => req.node,
+        removeNode: async () => {},
+      }),
+    );
+    const write = requireWrite(src);
+    const events: ReconcileEvent[] = [];
+    write.onReconcile((e) => events.push(e));
+    return { src, write, fetches, events };
+  }
+
+  const withA = (v: unknown): TreeNode[] => {
+    const [first, ...rest] = fixtureNodes();
+    return [{ ...first, columns: { ...first.columns, v } }, ...rest];
+  };
+
+  it("settles as agreed after the refetch shows the submitted value", async () => {
+    const { src, write, fetches, events } = rig();
+    fetches[0].resolve({ nodes: fixtureNodes() });
+    await flush();
+
+    write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
+    await flush();
+    expect(fetches).toHaveLength(2);
+    expect(events).toEqual([]);
+    expect(src.state().snapshot.nodes[0].columns.v).toBe(99);
+
+    fetches[1].resolve({ nodes: withA(99) });
+    await flush();
+    expect(events).toEqual([
+      { kind: "agreed", rowKey: "a", colId: "v", value: 99 },
+    ]);
+  });
+
+  it("settles as diverged when the refetch shows another value", async () => {
+    const { src, write, fetches, events } = rig();
+    fetches[0].resolve({ nodes: fixtureNodes() });
+    await flush();
+
+    write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
+    await flush();
+    fetches[1].resolve({ nodes: withA(100) });
+    await flush();
+    expect(events).toEqual([
+      {
+        kind: "diverged",
+        rowKey: "a",
+        colId: "v",
+        optimisticValue: 99,
+        authoritativeValue: 100,
+        priorValue: 1,
+      },
+    ]);
+    expect(src.state().snapshot.nodes[0].columns.v).toBe(100);
+  });
+
+  it("stays pending through a failed refetch and settles on the next fetch", async () => {
+    const { src, write, fetches, events } = rig();
+    fetches[0].resolve({ nodes: fixtureNodes() });
+    await flush();
+
+    write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
+    await flush();
+    fetches[1].reject(new Error("offline"));
+    await flush();
+    expect(src.state().status).toBe("refreshError");
+    expect(events).toEqual([]);
+    expect(src.state().snapshot.nodes[0].columns.v).toBe(99);
+
+    void src.query!.refetch!();
+    fetches[2].resolve({ nodes: withA(99) });
+    await flush();
+    expect(events.map((e) => e.kind)).toEqual(["agreed"]);
+  });
+
+  it("settles as agreed when the row left the page", async () => {
+    const { write, fetches, events } = rig();
+    fetches[0].resolve({ nodes: fixtureNodes() });
+    await flush();
+
+    write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
+    await flush();
+    fetches[1].resolve({ nodes: fixtureNodes().slice(1) });
+    await flush();
+    expect(events).toEqual([
+      { kind: "agreed", rowKey: "a", colId: "v", value: 99 },
+    ]);
+  });
+});
+
 describe("restLevelSource — applyChanges", () => {
   function writableOpts(extra: TestOpts = {}): RestLevelSourceOpts<TestFilter> {
     return baseOpts({

@@ -53,7 +53,8 @@
 // `PatchCellResponse` may confirm one value, patch the row, replace the row,
 // or request a reload. The value for the edited cell drives the reconcile
 // event; row patch/replacement responses can update sibling cells before the
-// host sees `agreed` or `diverged`.
+// host sees `agreed` or `diverged`. After a reload, the edit stays pending
+// until the next published fetch, whose value for the cell settles it.
 
 import { assertBoundedInteger } from "@sapporta/shared/validation";
 import type { ColId, RowKey } from "../../types/identity";
@@ -237,6 +238,9 @@ export function restLevelSource<F = unknown>(
   // The pending edit of each cell. A later edit of the same cell replaces the
   // entry, so only the latest edit's outcome emits a reconcile event.
   const pendingEdits = new Map<RowKey, Map<ColId, PendingEdit>>();
+  // Edits whose `patchCell` answered `reload`. The next published fetch
+  // settles them.
+  const editsAwaitingReload = new Set<PendingEdit>();
 
   const subscribers = createObserverList<[]>(opts.onObserverError);
   const reconcileSubscribers = createObserverList<[ReconcileEvent]>(
@@ -540,7 +544,9 @@ export function restLevelSource<F = unknown>(
             ? Object.freeze([...res.treeContextRowKeys])
             : undefined;
           totalCount = res.totalCount;
+          const reloaded = takeEditsAwaitingReload();
           const readyState = publishReady();
+          for (const edit of reloaded) settleReloadedEdit(edit);
           resolveCurrentLoad(myToken, { kind: "ready", state: readyState });
         } catch (error) {
           const errorState = publishLoadError(error, req);
@@ -601,6 +607,7 @@ export function restLevelSource<F = unknown>(
       fetchToken++;
       resolvePendingLoad({ kind: "disposed" });
       pendingEdits.clear();
+      editsAwaitingReload.clear();
       subscribers.clear();
       reconcileSubscribers.clear();
     },
@@ -682,17 +689,30 @@ export function restLevelSource<F = unknown>(
         applyAuthoritativeRow(edit, res.node);
         return;
       case "reload":
+        // The edit stays pending until the next published fetch settles it.
+        if (isPendingEditCurrent(edit)) editsAwaitingReload.add(edit);
         requestFreshFetch();
-        if (!removePendingEdit(edit)) return;
-        publishDataMutation();
-        emitReconcile({
-          kind: "agreed",
-          rowKey: edit.rowKey,
-          colId: edit.colId,
-          value: edit.value,
-        });
         return;
     }
+  }
+
+  // Removes the current edits that wait for a reload from the pending edits,
+  // so the snapshot about to be published shows the refetched values.
+  function takeEditsAwaitingReload(): readonly PendingEdit[] {
+    const current = [...editsAwaitingReload].filter(isPendingEditCurrent);
+    editsAwaitingReload.clear();
+    for (const edit of current) removePendingEdit(edit);
+    return current;
+  }
+
+  // A row that left the page gives nothing to compare; the server accepted
+  // the write, so the edit is agreed.
+  function settleReloadedEdit(edit: PendingEdit): void {
+    const idx = findConfirmedIdx(edit.rowKey);
+    emitPatchReconcile(
+      edit,
+      idx >= 0 ? confirmedNodes[idx].columns[edit.colId] : edit.value,
+    );
   }
 
   function applyAuthoritativeValue(
