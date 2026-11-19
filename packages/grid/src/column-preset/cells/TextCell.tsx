@@ -1,4 +1,5 @@
 import type { CellRenderProps } from "../../core/types/schema";
+import { isMultiLineTextDisplay } from "@sapporta/shared";
 import { cn } from "@sapporta/ui";
 import type { ColumnPreset } from "../preset";
 import type { ColumnPresetCellRenderRuntime } from "../runtime";
@@ -33,7 +34,7 @@ function textCellClassName(preset: ColumnPreset): string {
     preset.kind === "identifier"
       ? presetCellClassNames.identifier
       : presetCellClassNames.text,
-    textMode && presetCellClassNames.multiLine,
+    isMultiLineTextDisplay(textMode) && presetCellClassNames.multiLine,
   );
 }
 

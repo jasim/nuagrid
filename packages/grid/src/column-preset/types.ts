@@ -1,4 +1,5 @@
 import type { ComponentType, ReactNode } from "react";
+import type { TextDisplay } from "@sapporta/shared";
 import type {
   CellActivation,
   CellEditBehavior,
@@ -66,7 +67,6 @@ export type ColumnWidthMinimums = Partial<Record<NamedColumnWidth, number>>;
 export type NumberColorRule = "positive" | "negative" | "signed";
 export type ZeroDisplay = "blank" | "dot";
 export type { ColumnAlign };
-export type TextDisplayMode = "multiLine" | "markdown";
 
 export type SelectOption = {
   value: unknown;
@@ -190,7 +190,14 @@ export type NumberColumnOptions<TMeta = unknown> =
   };
 
 export type TextColumnOptions<TMeta = unknown> = ColumnPresetOptions<TMeta> & {
-  display?: TextDisplayMode;
+  /**
+   * How the cell shows the text. With either value the cell keeps line
+   * breaks and clamps the text to a few lines (`.multiLineTextCell` in
+   * sapporta-preset.module.css), and the editor is a multi-line text area.
+   * `"markdown"` shows as plain text, the same as `"multiLine"`; supply
+   * `renderCell` to render it.
+   */
+  display?: TextDisplay;
 };
 
 export type SelectColumnOptions<TMeta = unknown> =
