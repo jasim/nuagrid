@@ -133,8 +133,10 @@ describe("grid public surface", () => {
     expect(mod).not.toHaveProperty("GridRuntimeRoot");
     expect(mod).not.toHaveProperty("useCommittedDisposableResource");
     expect(mod).not.toHaveProperty("useGridRuntimeResource");
-    expect(mod).not.toHaveProperty("inMemoryLevelSource");
-    expect(mod).not.toHaveProperty("restLevelSource");
+    expect(typeof mod.restLevelSource).toBe("function");
+    expect(typeof mod.inMemoryLevelSource).toBe("function");
+    expect(typeof mod.inMemoryReadonlyLevelSource).toBe("function");
+    expect(typeof mod.useLevelSourceState).toBe("function");
     expect(mod).not.toHaveProperty("summarizeCellSelection");
   });
 
