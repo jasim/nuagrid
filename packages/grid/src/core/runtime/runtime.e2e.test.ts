@@ -354,22 +354,13 @@ describe("GridRuntime over restGridDataSource — full lifecycle", () => {
     ]);
   });
 
-  it("writeCell rejected: cellReconciled { kind: 'rejected' }; host policy restores via writeCell", async () => {
+  it("writeCell rejected: cellReconciled { kind: 'rejected' }; the cell shows the server's value without a second write", async () => {
     const { runtime, orders, events } = buildRig();
     orders.fetchCalls[0].deferred.resolve({
       nodes: ordersFixture(),
       totalCount: 2,
     });
     await flush();
-
-    runtime.root.data.onReconcile((event) => {
-      if (event.kind === "rejected") {
-        runtime.root.writeCell(
-          { rowId: makeRowId(ordersRoot, event.rowKey), colId: event.colId },
-          event.priorValue,
-        );
-      }
-    });
 
     const coord = { rowId: makeRowId(ordersRoot, "O1"), colId: "amount" };
     runtime.root.writeCell(coord, 150);
@@ -403,17 +394,7 @@ describe("GridRuntime over restGridDataSource — full lifecycle", () => {
         .state()
         .snapshot.nodes.find((n) => n.columns.id === "O1")?.columns.amount,
     ).toBe(100);
-    expect(orders.patchCalls).toHaveLength(2);
-    expect(orders.patchCalls[1].req).toEqual({
-      rowKey: "O1",
-      colId: "amount",
-      value: 100,
-      row: {
-        id: "O1",
-        customer: "Acme",
-        amount: 100,
-      },
-    });
+    expect(orders.patchCalls).toHaveLength(1);
   });
 
   it("rejected REST removal preserves the row, selection, and cursor", async () => {

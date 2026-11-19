@@ -88,8 +88,9 @@ export type CreateNodeResult = {
 };
 
 // The named outcome of an optimistic edit, surfaced after the server
-// roundtrip resolves. Hosts read this to drive notifications, conflict
-// UX, or revert decisions.
+// roundtrip resolves. Hosts read this to drive notifications or conflict
+// UX. The source has already published the cell's new value; a host never
+// restores a value itself.
 export type ReconcileEvent =
   | {
       readonly kind: "agreed";
@@ -116,8 +117,9 @@ export type ReconcileEvent =
       readonly kind: "rejected";
       readonly rowKey: RowKey;
       readonly colId: ColId;
-      // The optimistic value still standing in `nodes` — the source
-      // does NOT auto-revert.
+      // The value the caller submitted. The source no longer shows it: the
+      // cell shows the last value the server reported. A host can offer a
+      // retry with this value.
       readonly optimisticValue: unknown;
       // Backend error text, surfaced verbatim per project policy.
       readonly reason: string;
@@ -264,7 +266,8 @@ export type PatchCellRequest = {
 };
 
 // `patchCell` can return the authoritative cell value, a row patch, a full
-// row replacement, or request a reload.
+// row replacement, or request a reload. A row patch that omits the edited
+// column means the server stored the submitted value.
 export type PatchCellResponse =
   | { readonly kind: "value"; readonly value: unknown }
   | {

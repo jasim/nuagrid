@@ -12,22 +12,37 @@
 // capabilities update row-query state and refetch; the source publishes the
 // rows returned by the endpoint without local sort, filter, or window stages.
 //
+// Rows. The source keeps two things: confirmed rows, which are the rows of
+// the last fetch with every value the server has reported since written into
+// them, and pending edits, which are the values typed into cells whose write
+// is still in flight. They are combined in one place,
+// `requireDisplayedColumns`: confirmed values with pending values on top. A
+// fetch replaces confirmed rows only, so it never overwrites an in-flight
+// edit, and a rejected write only removes its pending edit, so the cell shows
+// the confirmed value again.
+//
 // In-flight ordering. Two cancellation primitives:
 //   * `fetchToken` — bumped on every refetch. Stale fetch resolutions are
 //     discarded (resolution-by-discard). This handles refetches triggered
-//     by query capability setters and explicit `refetch()`.
-//   * `cellTokens[rowKey][colId]` — bumped per `setCell`. The same cell
-//     edited twice cancels the first PATCH (last-write-wins); different
-//     cells of the same row run independently. No internal retry, no
-//     queue. A failed PATCH does NOT auto-revert and does NOT flip the
-//     `LevelSourceState` to an error variant — those variants are reserved for
-//     level-wide fetch failures, not per-cell write outcomes.
+//     by query capability setters and explicit `refetch()`. Only these
+//     commands supersede an awaited load.
+//   * `fetchStale` — set when a server value is written into confirmed rows
+//     while a fetch is in flight, because the fetch's result may predate the
+//     write. A stale result is discarded and the same request is sent again,
+//     under the same token, so the caller awaiting the load receives the
+//     result of the repeated fetch. A fetch the source needs for itself (a
+//     reload or a contract violation) marks the fetch in flight stale rather
+//     than starting a new one.
+//   * The pending edit of a cell — replaced per `setCell`. The same cell
+//     edited twice supersedes the first write: its response still writes
+//     the server's values into confirmed rows, but only the latest edit
+//     emits a reconcile event. Different cells of the same row run
+//     independently. No internal retry, no queue. A failed write does not
+//     flip the `LevelSourceState` to an error variant — those variants are
+//     reserved for level-wide fetch failures, not per-cell write outcomes.
 //
-// `applyChanges` is atomic from the grid's view. Without a batch endpoint
-// it fans out per-cell PATCHes in parallel; on any rejection it reverts
-// every change to its prior value and emits one `'rejected'` event per
-// change. Hosts that need stricter server-side atomicity supply a custom
-// source.
+// `applyChanges` fans out per-cell PATCHes in parallel. When any live change
+// is rejected, every live change is rejected.
 //
 // Edit-verb wiring. If the host supplies any of `patchCell` / `insertNode`
 // / `removeNode`, ALL THREE must be wired — partial-write surfaces are a
@@ -142,6 +157,16 @@ export function hostBackedRowQuery<F = unknown>(
   return state;
 }
 
+// A value typed into a cell whose write is in flight. The object itself is
+// the supersession key: a later edit of the same cell replaces it.
+type PendingEdit = {
+  readonly rowKey: RowKey;
+  readonly colId: ColId;
+  readonly value: unknown;
+  // The value shown immediately before the edit, reported in events.
+  readonly priorValue: unknown;
+};
+
 export type RestLevelSourceOpts<F = unknown> = {
   fetchPage: (req: FetchPageRequest<F>) => Promise<FetchPageResponse>;
   patchCell?: (req: PatchCellRequest) => Promise<PatchCellResponse>;
@@ -192,7 +217,7 @@ export function restLevelSource<F = unknown>(
   const buildRowsRequest = opts.buildRowsRequest ?? identityRowsRequest<F>;
 
   const structuralSnapshots = createStructuralSnapshotCache();
-  let nodes: readonly TreeNode[] = Object.freeze([]);
+  let confirmedNodes: readonly TreeNode[] = Object.freeze([]);
   let footerRows: readonly FooterRow[] | undefined;
   let treeContextRowKeys: readonly RowKey[] | undefined;
   let totalCount: number | undefined;
@@ -205,15 +230,16 @@ export function restLevelSource<F = unknown>(
   let committedSnapshot: LevelSnapshot | null = null;
   let currentState: LevelSourceState | null = null;
   let fetchToken = 0;
+  let fetchInFlight = false;
+  let fetchStale = false;
   let pendingLoad: {
     token: number;
     resolve: (result: SourceLoadResult) => void;
   } | null = null;
 
-  // Per-cell in-flight PATCH counter — supersession key. The latest token
-  // is the only one whose resolution is allowed to mutate state.
-  const cellTokens = new Map<RowKey, Map<ColId, number>>();
-  let cellTokenCounter = 0;
+  // The pending edit of each cell. A later edit of the same cell replaces the
+  // entry, so only the latest edit's outcome emits a reconcile event.
+  const pendingEdits = new Map<RowKey, Map<ColId, PendingEdit>>();
 
   const subscribers = createObserverList<[]>(opts.onObserverError);
   const reconcileSubscribers = createObserverList<[ReconcileEvent]>(
@@ -223,10 +249,25 @@ export function restLevelSource<F = unknown>(
 
   function buildSnapshot(): LevelSnapshot {
     return Object.freeze({
-      nodes,
+      nodes: displayedNodes(),
       ...(footerRows ? { footerRows } : {}),
       ...(treeContextRowKeys ? { treeContextRowKeys } : {}),
     });
+  }
+
+  // Confirmed rows keep their identity while no edit is pending.
+  function displayedNodes(): readonly TreeNode[] {
+    if (pendingEdits.size === 0) return confirmedNodes;
+    return Object.freeze(
+      confirmedNodes.map((node) =>
+        pendingEdits.has(node.rowKey)
+          ? snapshotTreeNode(
+              { ...node, columns: displayedColumns(node) },
+              structuralSnapshots,
+            )
+          : node,
+      ),
+    );
   }
 
   function snapshot(): LevelSnapshot {
@@ -298,56 +339,90 @@ export function restLevelSource<F = unknown>(
     reconcileSubscribers.notify(event);
   }
 
-  function findNodeIdx(rowKey: RowKey): number {
-    for (let i = 0; i < nodes.length; i++) {
-      if (nodes[i].rowKey === rowKey) return i;
+  function findConfirmedIdx(rowKey: RowKey): number {
+    for (let i = 0; i < confirmedNodes.length; i++) {
+      if (confirmedNodes[i].rowKey === rowKey) return i;
     }
     return -1;
   }
 
-  function requireNodeIdx(rowKey: RowKey): number {
-    const idx = findNodeIdx(rowKey);
+  // The one place where confirmed rows and pending edits are combined: a
+  // row's confirmed values with its pending edits on top.
+  function displayedColumns(
+    confirmed: TreeNode,
+  ): Readonly<Record<ColId, unknown>> {
+    const edits = pendingEdits.get(confirmed.rowKey);
+    if (!edits) return confirmed.columns;
+    const columns = { ...confirmed.columns };
+    for (const edit of edits.values()) columns[edit.colId] = edit.value;
+    return columns;
+  }
+
+  function requireDisplayedColumns(
+    rowKey: RowKey,
+  ): Readonly<Record<ColId, unknown>> {
+    const idx = findConfirmedIdx(rowKey);
     if (idx < 0) {
       throw new Error(`restLevelSource: no node with rowKey '${rowKey}'`);
     }
-    return idx;
+    return displayedColumns(confirmedNodes[idx]);
   }
 
-  function setNodeCell(idx: number, colId: ColId, value: unknown): void {
-    const node = nodes[idx];
-    const next = nodes.slice();
-    next[idx] = snapshotTreeNode(
-      { ...node, columns: { ...node.columns, [colId]: value } },
-      structuralSnapshots,
-    );
-    nodes = Object.freeze(next);
+  // The one function that writes server values into confirmed rows. A fetch
+  // in flight may have read the rows before this write, so it is marked
+  // stale and sent again when it returns.
+  function writeConfirmedNode(idx: number, node: TreeNode): void {
+    const next = confirmedNodes.slice();
+    next[idx] = snapshotTreeNode(node, structuralSnapshots);
+    assertUniqueTreeNodeRowKeys(next, "restLevelSource.patchCell response");
+    confirmedNodes = Object.freeze(next);
+    invalidate();
+    if (fetchInFlight) fetchStale = true;
   }
 
-  function bumpCellToken(rowKey: RowKey, colId: ColId): number {
-    let perRow = cellTokens.get(rowKey);
-    if (!perRow) {
-      perRow = new Map();
-      cellTokens.set(rowKey, perRow);
-    }
-    const t = ++cellTokenCounter;
-    perRow.set(colId, t);
-    return t;
+  // A fetch the source needs for itself, such as after a contract violation.
+  // It never supersedes a load a caller awaits: a fetch in flight is marked
+  // stale and sent again instead.
+  function requestFreshFetch(): void {
+    if (fetchInFlight) fetchStale = true;
+    else void refetch();
   }
 
-  function isCellTokenCurrent(
+  function addPendingEdit(
     rowKey: RowKey,
     colId: ColId,
-    t: number,
-  ): boolean {
-    return cellTokens.get(rowKey)?.get(colId) === t;
+    value: unknown,
+    priorValue: unknown,
+  ): PendingEdit {
+    let perRow = pendingEdits.get(rowKey);
+    if (!perRow) {
+      perRow = new Map();
+      pendingEdits.set(rowKey, perRow);
+    }
+    const edit: PendingEdit = Object.freeze({
+      rowKey,
+      colId,
+      value,
+      priorValue,
+    });
+    perRow.set(colId, edit);
+    invalidate();
+    return edit;
   }
 
-  function clearCellToken(rowKey: RowKey, colId: ColId, t: number): void {
-    const perRow = cellTokens.get(rowKey);
-    if (perRow && perRow.get(colId) === t) {
-      perRow.delete(colId);
-      if (perRow.size === 0) cellTokens.delete(rowKey);
-    }
+  function isPendingEditCurrent(edit: PendingEdit): boolean {
+    return pendingEdits.get(edit.rowKey)?.get(edit.colId) === edit;
+  }
+
+  // Removes the edit if no later edit of the same cell has replaced it.
+  // Returns whether it did, which is whether the edit may emit an event.
+  function removePendingEdit(edit: PendingEdit): boolean {
+    if (!isPendingEditCurrent(edit)) return false;
+    const perRow = pendingEdits.get(edit.rowKey)!;
+    perRow.delete(edit.colId);
+    if (perRow.size === 0) pendingEdits.delete(edit.rowKey);
+    invalidate();
+    return true;
   }
 
   function reasonOf(err: unknown): string {
@@ -423,6 +498,15 @@ export function restLevelSource<F = unknown>(
     const promise = new Promise<SourceLoadResult>((resolve) => {
       pendingLoad = { token: myToken, resolve };
     });
+    runFetch(myToken, req);
+    return promise;
+  }
+
+  // Sends one request for the load `myToken`. A result that a server write
+  // made stale is discarded, and the same request is sent again.
+  function runFetch(myToken: number, req: FetchPageRequest<F>): void {
+    fetchInFlight = true;
+    fetchStale = false;
     // Invoke directly — `fetchPage` returns a Promise synchronously; tests
     // and the runtime expect the host call to land before the next
     // microtask, not after a wrapping `Promise.resolve()`.
@@ -431,21 +515,27 @@ export function restLevelSource<F = unknown>(
       fetchPromise = opts.fetchPage(req);
     } catch (err) {
       if (!disposed && myToken === fetchToken) {
+        fetchInFlight = false;
         const errorState = publishLoadError(err, req);
         resolveCurrentLoad(myToken, { kind: "error", state: errorState });
       }
-      return promise;
+      return;
     }
     fetchPromise.then(
       (res) => {
         if (disposed || myToken !== fetchToken) return;
+        if (fetchStale) {
+          runFetch(myToken, req);
+          return;
+        }
+        fetchInFlight = false;
         try {
           const fetchedNodes = res.nodes;
           assertUniqueTreeNodeRowKeys(
             fetchedNodes,
             "restLevelSource.fetchPage response",
           );
-          nodes = snapshotTreeNodes(fetchedNodes, structuralSnapshots);
+          confirmedNodes = snapshotTreeNodes(fetchedNodes, structuralSnapshots);
           footerRows = res.footerRows
             ? snapshotFooterRows(res.footerRows, structuralSnapshots)
             : undefined;
@@ -462,11 +552,15 @@ export function restLevelSource<F = unknown>(
       },
       (err) => {
         if (disposed || myToken !== fetchToken) return;
+        if (fetchStale) {
+          runFetch(myToken, req);
+          return;
+        }
+        fetchInFlight = false;
         const errorState = publishLoadError(err, req);
         resolveCurrentLoad(myToken, { kind: "error", state: errorState });
       },
     );
-    return promise;
   }
 
   // Initial fetch — every REST source starts in `loading`.
@@ -509,7 +603,7 @@ export function restLevelSource<F = unknown>(
       // callbacks from publishing rows or errors after subscribers are cleared.
       fetchToken++;
       resolvePendingLoad({ kind: "disposed" });
-      cellTokens.clear();
+      pendingEdits.clear();
       subscribers.clear();
       reconcileSubscribers.clear();
     },
@@ -518,245 +612,183 @@ export function restLevelSource<F = unknown>(
 
   if (!writable) return read;
 
-  const setCell: WriteCapability["setCell"] = (rowKey, colId, value) => {
-    const idx = requireNodeIdx(rowKey);
-    const priorValue = nodes[idx].columns[colId];
-    setNodeCell(idx, colId, value);
-    publishDataMutation();
+  // Shows the typed value at once and returns the pending edit that carries
+  // it until the write settles.
+  function beginEdit(
+    rowKey: RowKey,
+    colId: ColId,
+    value: unknown,
+  ): PendingEdit {
+    const priorValue = requireDisplayedColumns(rowKey)[colId];
+    return addPendingEdit(rowKey, colId, value, priorValue);
+  }
 
-    const myToken = bumpCellToken(rowKey, colId);
-    opts.patchCell!({
-      rowKey,
-      colId,
-      value,
-      row: { ...nodes[idx].columns },
-    }).then(
+  function patchRequest(edit: PendingEdit): PatchCellRequest {
+    return {
+      rowKey: edit.rowKey,
+      colId: edit.colId,
+      value: edit.value,
+      row: { ...requireDisplayedColumns(edit.rowKey) },
+    };
+  }
+
+  const setCell: WriteCapability["setCell"] = (rowKey, colId, value) => {
+    const edit = beginEdit(rowKey, colId, value);
+    publishDataMutation();
+    opts.patchCell!(patchRequest(edit)).then(
       (res) => {
         if (disposed) return;
-        if (!isCellTokenCurrent(rowKey, colId, myToken)) return;
-        clearCellToken(rowKey, colId, myToken);
-        applyPatchCellResponse({
-          res,
-          rowKey,
-          colId,
-          optimisticValue: value,
-          priorValue,
-        });
+        applyPatchCellResponse(edit, res);
       },
       (err) => {
         if (disposed) return;
-        if (!isCellTokenCurrent(rowKey, colId, myToken)) return;
-        clearCellToken(rowKey, colId, myToken);
-        emitReconcile({
-          kind: "rejected",
-          rowKey,
-          colId,
-          optimisticValue: value,
-          reason: reasonOf(err),
-          priorValue,
-        });
+        rejectWrite(edit, reasonOf(err));
       },
     );
   };
 
-  function applyPatchCellResponse(args: {
-    res: PatchCellResponse;
-    rowKey: RowKey;
-    colId: ColId;
-    optimisticValue: unknown;
-    priorValue: unknown;
-  }): void {
-    const { res, rowKey, colId, optimisticValue, priorValue } = args;
+  // The one way a write is rejected. The pending edit is removed, so the
+  // cell shows the confirmed value again; nothing has to be restored. A
+  // superseded edit emits nothing.
+  function rejectWrite(edit: PendingEdit, reason: string): void {
+    if (!removePendingEdit(edit)) return;
+    publishDataMutation();
+    emitReconcile({
+      kind: "rejected",
+      rowKey: edit.rowKey,
+      colId: edit.colId,
+      optimisticValue: edit.value,
+      reason,
+      priorValue: edit.priorValue,
+    });
+  }
+
+  // A response that breaks the `patchCell` contract does not mean the server
+  // refused the value; it has probably stored it. The edit is rejected with
+  // the contract violation, and a fresh fetch shows what the server holds.
+  function rejectContractViolation(edit: PendingEdit, reason: string): void {
+    rejectWrite(edit, reason);
+    requestFreshFetch();
+  }
+
+  // Settles an edit after its server values were written into confirmed
+  // rows. A superseded edit publishes those values and emits nothing.
+  function settleEdit(edit: PendingEdit, authoritativeValue: unknown): void {
+    const current = removePendingEdit(edit);
+    publishDataMutation();
+    if (!current) return;
+    emitPatchReconcile(edit, authoritativeValue);
+  }
+
+  function applyPatchCellResponse(
+    edit: PendingEdit,
+    res: PatchCellResponse,
+  ): void {
     if (!res || typeof res !== "object") {
-      emitReconcile({
-        kind: "rejected",
-        rowKey,
-        colId,
-        optimisticValue,
-        reason: "patchCell response missing result object",
-        priorValue,
-      });
+      rejectContractViolation(edit, "patchCell response missing result object");
       return;
     }
 
     switch (res.kind) {
       case "value":
-        applyAuthoritativeValue({
-          rowKey,
-          colId,
-          optimisticValue,
-          authoritativeValue: res.value,
-          priorValue,
-        });
+        applyAuthoritativeValue(edit, res.value);
         return;
       case "patch":
-        applyAuthoritativePatch({
-          rowKey,
-          colId,
-          optimisticValue,
-          patch: res.patch,
-          priorValue,
-        });
+        applyAuthoritativePatch(edit, res.patch);
         return;
       case "row":
-        applyAuthoritativeRow({
-          rowKey,
-          colId,
-          optimisticValue,
-          node: res.node,
-          priorValue,
-        });
+        applyAuthoritativeRow(edit, res.node);
         return;
       case "reload":
-        void refetch();
+        requestFreshFetch();
+        if (!removePendingEdit(edit)) return;
+        publishDataMutation();
         emitReconcile({
           kind: "agreed",
-          rowKey,
-          colId,
-          value: optimisticValue,
+          rowKey: edit.rowKey,
+          colId: edit.colId,
+          value: edit.value,
         });
         return;
     }
   }
 
-  function applyAuthoritativeValue(args: {
-    rowKey: RowKey;
-    colId: ColId;
-    optimisticValue: unknown;
-    authoritativeValue: unknown;
-    priorValue: unknown;
-  }): void {
-    const { rowKey, colId, optimisticValue, authoritativeValue, priorValue } =
-      args;
-    if (Object.is(authoritativeValue, optimisticValue)) {
-      emitReconcile({
-        kind: "agreed",
-        rowKey,
-        colId,
-        value: authoritativeValue,
+  function applyAuthoritativeValue(
+    edit: PendingEdit,
+    authoritativeValue: unknown,
+  ): void {
+    const idx = findConfirmedIdx(edit.rowKey);
+    if (idx >= 0) {
+      const node = confirmedNodes[idx];
+      writeConfirmedNode(idx, {
+        ...node,
+        columns: { ...node.columns, [edit.colId]: authoritativeValue },
       });
-      return;
     }
-    const idx = findNodeIdx(rowKey);
-    if (idx >= 0) {
-      setNodeCell(idx, colId, authoritativeValue);
-      publishDataMutation();
-    }
-    emitReconcile({
-      kind: "diverged",
-      rowKey,
-      colId,
-      optimisticValue,
-      authoritativeValue,
-      priorValue,
-    });
+    settleEdit(edit, authoritativeValue);
   }
 
-  function applyAuthoritativePatch(args: {
-    rowKey: RowKey;
-    colId: ColId;
-    optimisticValue: unknown;
-    patch: Readonly<Record<ColId, unknown>>;
-    priorValue: unknown;
-  }): void {
-    const { rowKey, colId, optimisticValue, patch, priorValue } = args;
-    const authoritativeValue = colId in patch ? patch[colId] : optimisticValue;
-    const idx = findNodeIdx(rowKey);
+  function applyAuthoritativePatch(
+    edit: PendingEdit,
+    patch: Readonly<Record<ColId, unknown>>,
+  ): void {
+    // A patch that omits the edited column means the server stored the
+    // submitted value (see `PatchCellResponse`).
+    const columns = { [edit.colId]: edit.value, ...patch };
+    const idx = findConfirmedIdx(edit.rowKey);
     if (idx >= 0) {
-      const next = nodes.slice();
-      next[idx] = snapshotTreeNode(
-        {
-          ...next[idx],
-          columns: { ...next[idx].columns, ...patch },
-        },
-        structuralSnapshots,
-      );
-      nodes = Object.freeze(next);
-      publishDataMutation();
+      const node = confirmedNodes[idx];
+      writeConfirmedNode(idx, {
+        ...node,
+        columns: { ...node.columns, ...columns },
+      });
     }
-    emitPatchReconcile({
-      rowKey,
-      colId,
-      optimisticValue,
-      authoritativeValue,
-      priorValue,
-    });
+    settleEdit(edit, columns[edit.colId]);
   }
 
-  function applyAuthoritativeRow(args: {
-    rowKey: RowKey;
-    colId: ColId;
-    optimisticValue: unknown;
-    node: TreeNode;
-    priorValue: unknown;
-  }): void {
-    const { rowKey, colId, optimisticValue, node, priorValue } = args;
-    const idx = findNodeIdx(rowKey);
+  function applyAuthoritativeRow(edit: PendingEdit, node: TreeNode): void {
+    const idx = findConfirmedIdx(edit.rowKey);
     if (idx >= 0) {
       try {
         const authoritativeRowKey = rowKeyOfTreeNode(
           node,
           "restLevelSource.patchCell row response",
         );
-        if (authoritativeRowKey !== rowKey) {
+        if (authoritativeRowKey !== edit.rowKey) {
           throw new Error(
-            `restLevelSource.patchCell row response: TreeNode.rowKey changed from "${rowKey}" to "${authoritativeRowKey}"`,
+            `restLevelSource.patchCell row response: TreeNode.rowKey changed from "${edit.rowKey}" to "${authoritativeRowKey}"`,
           );
         }
-        const next = nodes.slice();
-        next[idx] = snapshotTreeNode(node, structuralSnapshots);
-        assertUniqueTreeNodeRowKeys(
-          next,
-          "restLevelSource.patchCell row response",
-        );
-        nodes = Object.freeze(next);
-        publishDataMutation();
+        writeConfirmedNode(idx, node);
       } catch (error) {
-        emitReconcile({
-          kind: "rejected",
-          rowKey,
-          colId,
-          optimisticValue,
-          reason: reasonOf(error),
-          priorValue,
-        });
+        rejectContractViolation(edit, reasonOf(error));
         return;
       }
     }
-    emitPatchReconcile({
-      rowKey,
-      colId,
-      optimisticValue,
-      authoritativeValue: node.columns[colId],
-      priorValue,
-    });
+    settleEdit(edit, node.columns[edit.colId]);
   }
 
-  function emitPatchReconcile(args: {
-    rowKey: RowKey;
-    colId: ColId;
-    optimisticValue: unknown;
-    authoritativeValue: unknown;
-    priorValue: unknown;
-  }): void {
-    const { rowKey, colId, optimisticValue, authoritativeValue, priorValue } =
-      args;
-    if (Object.is(authoritativeValue, optimisticValue)) {
+  // The one comparison that chooses `agreed` or `diverged`.
+  function emitPatchReconcile(
+    edit: PendingEdit,
+    authoritativeValue: unknown,
+  ): void {
+    if (Object.is(authoritativeValue, edit.value)) {
       emitReconcile({
         kind: "agreed",
-        rowKey,
-        colId,
+        rowKey: edit.rowKey,
+        colId: edit.colId,
         value: authoritativeValue,
       });
       return;
     }
     emitReconcile({
       kind: "diverged",
-      rowKey,
-      colId,
-      optimisticValue,
+      rowKey: edit.rowKey,
+      colId: edit.colId,
+      optimisticValue: edit.value,
       authoritativeValue,
-      priorValue,
+      priorValue: edit.priorValue,
     });
   }
 
@@ -764,90 +796,31 @@ export function restLevelSource<F = unknown>(
     if (changes.length === 0) return;
     // Validate every rowKey resolves before mutating anything — a throw
     // here leaves state untouched.
-    const idxs = changes.map((c) => requireNodeIdx(c.rowKey));
-    // Capture priors keyed by index — applying changes shifts the nodes
-    // array each time but preserves the position, so the same index
-    // refers to the same logical row across the loop.
-    const localPriors: Array<{ rowKey: RowKey; colId: ColId; value: unknown }> =
-      [];
-    for (let k = 0; k < changes.length; k++) {
-      const c = changes[k];
-      const idx = idxs[k];
-      const priorValue = nodes[idx].columns[c.colId];
-      localPriors.push({ rowKey: c.rowKey, colId: c.colId, value: priorValue });
-      setNodeCell(idx, c.colId, c.value);
-    }
+    for (const c of changes) requireDisplayedColumns(c.rowKey);
+    // Each change replaces any in-flight edit of the same cell, just like a
+    // fresh setCell would.
+    const edits = changes.map((c) => beginEdit(c.rowKey, c.colId, c.value));
     publishDataMutation();
 
-    // Per-cell tokens — applyChanges supersedes any in-flight setCell on
-    // the same cell, just like a fresh setCell would.
-    const myTokens = changes.map((c) => bumpCellToken(c.rowKey, c.colId));
-
     Promise.allSettled(
-      changes.map((c) =>
-        opts.patchCell!({
-          rowKey: c.rowKey,
-          colId: c.colId,
-          value: c.value,
-          row: { ...nodes[requireNodeIdx(c.rowKey)].columns },
-        }),
-      ),
+      edits.map((edit) => opts.patchCell!(patchRequest(edit))),
     ).then((results) => {
       if (disposed) return;
-      // Drop results whose token has been superseded — a later setCell on
-      // the same cell beat us. Those events fire from that later edit.
-      const live = results.map((r, i) =>
-        isCellTokenCurrent(changes[i].rowKey, changes[i].colId, myTokens[i])
-          ? r
-          : null,
+      const anyLiveRejected = results.some(
+        (r, i) => r.status === "rejected" && isPendingEditCurrent(edits[i]),
       );
-      const anyLiveRejected = live.some(
-        (r) => r !== null && r.status === "rejected",
-      );
-
-      if (anyLiveRejected) {
-        // Atomic-from-grid revert: roll back every live change. Cells
-        // that were already superseded keep whatever the later edit set.
-        for (let i = 0; i < live.length; i++) {
-          if (live[i] === null) continue;
-          const idx = findNodeIdx(localPriors[i].rowKey);
-          if (idx >= 0)
-            setNodeCell(idx, localPriors[i].colId, localPriors[i].value);
-          clearCellToken(changes[i].rowKey, changes[i].colId, myTokens[i]);
+      for (let i = 0; i < results.length; i++) {
+        const r = results[i];
+        if (r.status === "rejected") {
+          rejectWrite(edits[i], reasonOf(r.reason));
+        } else if (anyLiveRejected) {
+          // The edit is rejected with its peers. Its server values still
+          // become confirmed; the removed edit emits nothing more.
+          rejectWrite(edits[i], "atomic revert: peer change failed");
+          applyPatchCellResponse(edits[i], r.value);
+        } else {
+          applyPatchCellResponse(edits[i], r.value);
         }
-        publishDataMutation();
-        for (let i = 0; i < live.length; i++) {
-          const r = live[i];
-          if (r === null) continue;
-          const reason =
-            r.status === "rejected"
-              ? reasonOf(r.reason)
-              : "atomic revert: peer change failed";
-          emitReconcile({
-            kind: "rejected",
-            rowKey: changes[i].rowKey,
-            colId: changes[i].colId,
-            optimisticValue: changes[i].value,
-            reason,
-            priorValue: localPriors[i].value,
-          });
-        }
-        return;
-      }
-
-      // All live results fulfilled. Process agreed/diverged per cell.
-      for (let i = 0; i < live.length; i++) {
-        const r = live[i];
-        if (r === null) continue;
-        clearCellToken(changes[i].rowKey, changes[i].colId, myTokens[i]);
-        if (r.status !== "fulfilled") continue;
-        applyPatchCellResponse({
-          res: r.value,
-          rowKey: changes[i].rowKey,
-          colId: changes[i].colId,
-          optimisticValue: changes[i].value,
-          priorValue: localPriors[i].value,
-        });
       }
     });
   };
@@ -859,18 +832,18 @@ export function restLevelSource<F = unknown>(
       node: requestedNode,
       atIndex,
     });
-    const idx = atIndex === undefined ? nodes.length : atIndex;
+    const idx = atIndex === undefined ? confirmedNodes.length : atIndex;
     const serverNode = snapshotTreeNode(responseNode, structuralSnapshots);
     rowKeyOfTreeNode(serverNode, "restLevelSource.insertNode response");
     if (disposed) return Object.freeze({ node: serverNode, atIndex: idx });
     assertTreeNodeCanBeInserted(
-      nodes,
+      confirmedNodes,
       serverNode,
       "restLevelSource.insertNode response",
     );
-    const next = nodes.slice();
+    const next = confirmedNodes.slice();
     next.splice(idx, 0, serverNode);
-    nodes = Object.freeze(next);
+    confirmedNodes = Object.freeze(next);
     publishDataMutation();
     return Object.freeze({ node: serverNode, atIndex: idx });
   };
@@ -879,14 +852,14 @@ export function restLevelSource<F = unknown>(
     const savedNode = snapshotTreeNode(node, structuralSnapshots);
     rowKeyOfTreeNode(savedNode, "restLevelSource.addSavedNode input");
     assertTreeNodeCanBeInserted(
-      nodes,
+      confirmedNodes,
       savedNode,
       "restLevelSource.addSavedNode input",
     );
-    const idx = atIndex === undefined ? nodes.length : atIndex;
-    const next = nodes.slice();
+    const idx = atIndex === undefined ? confirmedNodes.length : atIndex;
+    const next = confirmedNodes.slice();
     next.splice(idx, 0, savedNode);
-    nodes = Object.freeze(next);
+    confirmedNodes = Object.freeze(next);
     publishDataMutation();
     return Object.freeze({ node: savedNode, atIndex: idx });
   };
@@ -894,11 +867,11 @@ export function restLevelSource<F = unknown>(
   const removeNode: WriteCapability["removeNode"] = async (rowKey) => {
     await opts.removeNode!({ rowKey });
     if (disposed) return;
-    const idx = findNodeIdx(rowKey);
+    const idx = findConfirmedIdx(rowKey);
     if (idx < 0) return;
-    const next = nodes.slice();
+    const next = confirmedNodes.slice();
     next.splice(idx, 1);
-    nodes = Object.freeze(next);
+    confirmedNodes = Object.freeze(next);
     publishDataMutation();
   };
 
@@ -923,7 +896,7 @@ export function restLevelSource<F = unknown>(
         return (
           opts.canAppendRow?.({
             request: req,
-            visibleCount: nodes.length,
+            visibleCount: confirmedNodes.length,
             totalCount,
           }) ?? false
         );

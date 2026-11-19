@@ -6,6 +6,7 @@ import type {
   PatchCellRequest,
   PatchCellResponse,
   ReconcileEvent,
+  SourceLoadResult,
   WriteCapability,
 } from "../types";
 import {
@@ -670,7 +671,7 @@ describe("restLevelSource — setCell reconciliation", () => {
     expect(nodesAtEvent![0].columns.v).toBe(100);
   });
 
-  it("rejected: optimistic value stands; status stays ready; reason verbatim", async () => {
+  it("rejected: the cell shows the server's value again; status stays ready; reason verbatim", async () => {
     const patches: Array<ReturnType<typeof deferred<PatchCellResponse>>> = [];
     const patchCell = vi.fn(async () => {
       const d = deferred<PatchCellResponse>();
@@ -698,8 +699,159 @@ describe("restLevelSource — setCell reconciliation", () => {
         priorValue: 1,
       },
     ]);
-    expect(src.state().snapshot.nodes[0].columns.v).toBe(99);
+    expect(src.state().snapshot.nodes[0].columns.v).toBe(1);
     expect(src.state().status).toBe("ready");
+  });
+
+  it("rejected after a superseded success: the cell shows the earlier edit's saved value", async () => {
+    const patches: Array<ReturnType<typeof deferred<PatchCellResponse>>> = [];
+    const src = await readyWritable({
+      patchCell: async () => {
+        const d = deferred<PatchCellResponse>();
+        patches.push(d);
+        return d.promise;
+      },
+    });
+    const events: ReconcileEvent[] = [];
+    src.write.onReconcile((e) => events.push(e));
+
+    src.write.setCell("a", "v", 10);
+    src.write.setCell("a", "v", 20);
+    patches[0].resolve({ kind: "value", value: 10 });
+    await flush();
+    expect(events).toEqual([]);
+    expect(src.state().snapshot.nodes[0].columns.v).toBe(20);
+
+    patches[1].reject(new Error("conflict"));
+    await flush();
+    expect(events.map((e) => e.kind)).toEqual(["rejected"]);
+    expect(src.state().snapshot.nodes[0].columns.v).toBe(10);
+  });
+
+  it("a refetch that lands during a write keeps the typed value on top", async () => {
+    const fetches: Array<ReturnType<typeof deferred<FetchPageResponse>>> = [];
+    const patches: Array<ReturnType<typeof deferred<PatchCellResponse>>> = [];
+    const src = restLevelSource(
+      writableOpts({
+        fetchPage: async () => {
+          const d = deferred<FetchPageResponse>();
+          fetches.push(d);
+          return d.promise;
+        },
+        patchCell: async () => {
+          const d = deferred<PatchCellResponse>();
+          patches.push(d);
+          return d.promise;
+        },
+      }),
+    );
+    fetches[0].resolve({ nodes: fixtureNodes() });
+    await flush();
+    const write = requireWrite(src);
+    const events: ReconcileEvent[] = [];
+    write.onReconcile((e) => events.push(e));
+
+    write.setCell("a", "v", 99);
+    void src.query!.refetch!();
+    fetches[1].resolve({ nodes: fixtureNodes() });
+    await flush();
+    expect(src.state().snapshot.nodes[0].columns.v).toBe(99);
+
+    patches[0].resolve({ kind: "value", value: 99 });
+    await flush();
+    expect(events.map((e) => e.kind)).toEqual(["agreed"]);
+    expect(src.state().snapshot.nodes[0].columns.v).toBe(99);
+  });
+
+  it("a fetch that started before a server write is sent again and its caller gets that result", async () => {
+    const fetches: Array<ReturnType<typeof deferred<FetchPageResponse>>> = [];
+    const patches: Array<ReturnType<typeof deferred<PatchCellResponse>>> = [];
+    const src = restLevelSource(
+      writableOpts({
+        fetchPage: async () => {
+          const d = deferred<FetchPageResponse>();
+          fetches.push(d);
+          return d.promise;
+        },
+        patchCell: async () => {
+          const d = deferred<PatchCellResponse>();
+          patches.push(d);
+          return d.promise;
+        },
+      }),
+    );
+    fetches[0].resolve({ nodes: fixtureNodes() });
+    await flush();
+    const write = requireWrite(src);
+
+    write.setCell("a", "v", 99);
+    write.setCell("b", "v", 98);
+    let settled: SourceLoadResult | null = null;
+    void src.query!.refetch!().then((r) => (settled = r));
+    patches[0].resolve({ kind: "value", value: 99 });
+    patches[1].resolve({ kind: "value", value: 98 });
+    await flush();
+    // Two writes during one fetch mark it stale once; nothing is sent yet.
+    expect(fetches).toHaveLength(2);
+    expect(settled).toBeNull();
+
+    // The stale fetch read the rows before the writes, so it is discarded
+    // and the same request is sent again.
+    fetches[1].resolve({ nodes: fixtureNodes() });
+    await flush();
+    expect(fetches).toHaveLength(3);
+    expect(settled).toBeNull();
+    expect(src.state().snapshot.nodes[0].columns.v).toBe(99);
+
+    const [first, second, ...rest] = fixtureNodes();
+    fetches[2].resolve({
+      nodes: [
+        { ...first, columns: { ...first.columns, v: 99 } },
+        { ...second, columns: { ...second.columns, v: 98 } },
+        ...rest,
+      ],
+    });
+    await flush();
+    expect(settled).toMatchObject({ kind: "ready" });
+    expect(src.state().snapshot.nodes[0].columns.v).toBe(99);
+  });
+
+  it("a row patch that omits the edited column agrees with the typed value", async () => {
+    const src = await readyWritable({
+      patchCell: async () => ({ kind: "patch", patch: { w: 7 } }),
+    });
+    const events: ReconcileEvent[] = [];
+    src.write.onReconcile((e) => events.push(e));
+
+    src.write.setCell("a", "v", 99);
+    await flush();
+    expect(events).toEqual([
+      { kind: "agreed", rowKey: "a", colId: "v", value: 99 },
+    ]);
+    expect(src.state().snapshot.nodes[0].columns).toMatchObject({
+      v: 99,
+      w: 7,
+    });
+  });
+
+  it("a missing response object rejects the edit and refetches", async () => {
+    const fetchPage = vi.fn(async () => ({ nodes: fixtureNodes() }));
+    const src = await readyWritable({
+      fetchPage,
+      patchCell: async () => undefined as unknown as PatchCellResponse,
+    });
+    const events: ReconcileEvent[] = [];
+    src.write.onReconcile((e) => events.push(e));
+
+    src.write.setCell("a", "v", 99);
+    await flush();
+    expect(events).toEqual([
+      expect.objectContaining({
+        kind: "rejected",
+        reason: "patchCell response missing result object",
+      }),
+    ]);
+    expect(fetchPage).toHaveBeenCalledTimes(2);
   });
 
   it("two setCell on same cell: first PATCH cancelled, last-write-wins", async () => {
@@ -754,9 +906,11 @@ describe("restLevelSource — setCell reconciliation", () => {
     expect(colIds).toEqual(["id", "v"]);
   });
 
-  it("rejects a full-row response that changes identity without publishing it", async () => {
+  it("rejects a full-row response that changes identity without publishing it, and refetches", async () => {
     const patches: Array<ReturnType<typeof deferred<PatchCellResponse>>> = [];
+    const fetchPage = vi.fn(async () => ({ nodes: fixtureNodes() }));
     const src = await readyWritable({
+      fetchPage,
       patchCell: async () => {
         const patch = deferred<PatchCellResponse>();
         patches.push(patch);
@@ -767,7 +921,6 @@ describe("restLevelSource — setCell reconciliation", () => {
     src.write.onReconcile((event) => events.push(event));
 
     src.write.setCell("a", "v", 9);
-    const optimistic = src.state().snapshot;
     patches[0].resolve({
       kind: "row",
       node: {
@@ -779,8 +932,9 @@ describe("restLevelSource — setCell reconciliation", () => {
     await patches[0].promise;
     await flush();
 
-    expect(src.state().snapshot).toBe(optimistic);
     expect(src.state().snapshot.nodes[0].rowKey).toBe("a");
+    expect(src.state().snapshot.nodes[0].columns.v).toBe(1);
+    expect(fetchPage).toHaveBeenCalledTimes(2);
     expect(events).toEqual([
       expect.objectContaining({
         kind: "rejected",
@@ -859,7 +1013,7 @@ describe("restLevelSource — applyChanges atomicity", () => {
     expect(events.map((e) => e.kind)).toEqual(["agreed", "agreed"]);
   });
 
-  it("any PATCH rejects: every change reverts to prior, rejected events fire per cell", async () => {
+  it("any PATCH rejects: every change is rejected; each cell shows the server's value", async () => {
     const patchCell = vi.fn(
       async (req: PatchCellRequest): Promise<PatchCellResponse> => {
         if (req.rowKey === "b") throw new Error("conflict");
@@ -883,8 +1037,8 @@ describe("restLevelSource — applyChanges atomicity", () => {
     await flush();
     await flush();
     await flush();
-    // Atomic revert.
-    expect(src.state().snapshot.nodes[0].columns.v).toBe(1);
+    // Every cell shows what the server holds: "a" was saved, "b" was not.
+    expect(src.state().snapshot.nodes[0].columns.v).toBe(10);
     expect(src.state().snapshot.nodes[1].columns.v).toBe(2);
     expect(events.map((e) => e.kind)).toEqual(["rejected", "rejected"]);
     expect(
