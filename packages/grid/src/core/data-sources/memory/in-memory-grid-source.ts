@@ -66,7 +66,7 @@ export function inMemoryGridDataSource<F = unknown>(
     path: GridPath,
     levelName: string,
     initialNodes: readonly TreeNode[],
-    footerRows?: readonly FooterRow[],
+    footerRows: readonly FooterRow[] | undefined,
   ): LevelDataSource {
     const levelSchema = schema.levels[levelName];
     if (!levelSchema) {
@@ -90,7 +90,7 @@ export function inMemoryGridDataSource<F = unknown>(
       columns: levelSchema.columns,
       ...sourceOpts,
       label: `${levelOpts.label ?? "inMemoryGridDataSource"} level "${levelName}"`,
-      footerRows: footerRows ?? sourceOpts.footerRows,
+      footerRows,
       ...(levelSchema.tree
         ? {
             tree: {
@@ -109,9 +109,37 @@ export function inMemoryGridDataSource<F = unknown>(
 
   function rootSource(): LevelDataSource {
     if (rootCached === null) {
-      rootCached = buildLevelSource(root, schema.rootLevel, tree);
+      rootCached = buildLevelSource(
+        root,
+        schema.rootLevel,
+        tree,
+        levels[schema.rootLevel]?.footerRows,
+      );
     }
     return rootCached;
+  }
+
+  // What the child level `childLevelName` of `node` holds: the node's
+  // children, and its child footer rows or else the level's configured ones.
+  function childSlice(
+    node: TreeNode,
+    childLevelName: string,
+  ): {
+    nodes: readonly TreeNode[];
+    footerRows: readonly FooterRow[] | undefined;
+  } {
+    const children = node.children?.[childLevelName];
+    return {
+      nodes:
+        children === undefined
+          ? []
+          : Array.isArray(children)
+            ? children
+            : [children],
+      footerRows:
+        node.childFooterRows?.[childLevelName] ??
+        levels[childLevelName]?.footerRows,
+    };
   }
 
   return {
@@ -141,19 +169,22 @@ export function inMemoryGridDataSource<F = unknown>(
         parentLevelName,
         schema,
       );
-      const children = parent.children?.[childLevelName];
-      const footerRows = parent.childFooterRows?.[childLevelName];
-      const initialNodes: readonly TreeNode[] =
-        children === undefined
-          ? []
-          : Array.isArray(children)
-            ? children
-            : [children];
+      const slice = childSlice(parent, childLevelName);
       return buildLevelSource(
         childPath(parentPath, parentRowKey, childLevelName),
         childLevelName,
-        initialNodes,
-        footerRows,
+        slice.nodes,
+        slice.footerRows,
+      );
+    },
+
+    // A child level shows its slice, and a writable one can gain a first row.
+    canHaveChildRows(_parentPath, node, childLevelName) {
+      const slice = childSlice(node, childLevelName);
+      return (
+        slice.nodes.length > 0 ||
+        (slice.footerRows?.length ?? 0) > 0 ||
+        levels[childLevelName]?.readonly !== true
       );
     },
 

@@ -212,6 +212,19 @@ export type GridDataSource = {
     parentRowKey: RowKey,
     childLevelName: string,
   ) => LevelDataSource;
+  // Whether the child level `childLevelName` of the row `node` of the level
+  // at `parentPath` can hold rows. False only when the source knows that
+  // level has no rows and can never gain one, such as a read-only level
+  // without children for this row; a source that learns its child rows by
+  // fetching them answers true. A row expands when any of its child levels
+  // can hold rows. Answer from `node` and the source's configuration only:
+  // the grid asks again when a snapshot of the level replaces the node, and
+  // then registers or releases that row's child levels.
+  readonly canHaveChildRows: (
+    parentPath: GridPath,
+    node: TreeNode,
+    childLevelName: string,
+  ) => boolean;
   readonly dispose: () => void;
 };
 

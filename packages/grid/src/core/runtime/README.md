@@ -76,6 +76,16 @@ place that registers them. Registration happens before the coordinator
 publishes the expanded state. A subscriber that observes the expansion can
 therefore resolve every declared child level immediately.
 
+A row can expand into child levels when its kind can expand (`rowCanExpand`)
+and the data source says one of its level's child levels can hold rows
+(`GridDataSource.canHaveChildRows`). `rowExpandsIntoChildLevels` is that rule;
+the chevron, the keyboard, the expand verbs and registration read it. Whether a
+row shows its child levels is `isChildLevelExpanded`, which both public
+`isExpanded` ports answer from. When a snapshot changes a row's answer, the
+snapshot handling registers or releases that row's child levels, so the
+renderer and visible-order can read the stored expansion and the registered
+child paths.
+
 One expansion registers child levels in schema declaration order. The same
 order is used when children render and when visible-order navigation walks the
 grid.

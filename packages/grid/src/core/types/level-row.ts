@@ -92,7 +92,6 @@ export type LevelRow =
       readonly id: RowId;
       readonly rowSelectable: boolean;
       readonly columns: Readonly<Record<ColId, unknown>>;
-      readonly hasChildren: boolean;
       readonly source: TreeNode;
       // Present only in a tree level.
       readonly tree?: TreeRowFacts;

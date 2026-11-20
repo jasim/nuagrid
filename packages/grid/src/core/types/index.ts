@@ -85,7 +85,7 @@ export {
 } from "./level-row";
 
 export type { RowCapabilities } from "./capabilities";
-export { capabilitiesFor, capabilitiesOf } from "./capabilities";
+export { capabilitiesFor, capabilitiesOf, rowCanExpand } from "./capabilities";
 
 export {
   firstFocusableRow,

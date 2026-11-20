@@ -208,6 +208,7 @@ function dataSourceWithRoot(source: LevelDataSource): GridDataSource {
     resolveChild: () => {
       throw new Error("not used");
     },
+    canHaveChildRows: () => true,
     dispose: () => {},
   };
 }
@@ -620,6 +621,7 @@ describe("GridRuntime", () => {
       resolveChild() {
         throw new Error("not used");
       },
+      canHaveChildRows: () => true,
       dispose() {},
     };
     const rt = createGridRuntime({
@@ -639,6 +641,7 @@ describe("GridRuntime", () => {
     const dataSource: GridDataSource = {
       rootSource: inner.rootSource,
       resolveChild,
+      canHaveChildRows: () => true,
       dispose: inner.dispose,
     };
     const rt = createGridRuntime({ schema: reportSchema, dataSource });
@@ -816,6 +819,7 @@ describe("GridRuntime", () => {
       resolveChild() {
         throw new Error("not used");
       },
+      canHaveChildRows: () => true,
       dispose() {},
     };
     const handler = vi.fn();
@@ -859,6 +863,7 @@ describe("GridRuntime", () => {
       resolveChild() {
         throw new Error("not used");
       },
+      canHaveChildRows: () => true,
       dispose() {},
     };
     const handler = vi.fn();
@@ -896,6 +901,7 @@ describe("GridRuntime", () => {
       resolveChild() {
         throw new Error("not used");
       },
+      canHaveChildRows: () => true,
       dispose() {},
     };
     const rt = createGridRuntime({ schema: tableSchema, dataSource });
@@ -930,6 +936,7 @@ describe("GridRuntime", () => {
       resolveChild() {
         throw new Error("not used");
       },
+      canHaveChildRows: () => true,
       dispose: dataSourceDispose,
     };
     const rt = createGridRuntime({ schema: tableSchema, dataSource });
@@ -1424,6 +1431,7 @@ describe("GridRuntime", () => {
         resolveChild: () => {
           throw new Error("not used");
         },
+        canHaveChildRows: () => true,
         dispose: () => {},
       },
       phantomRows: {},
@@ -1925,6 +1933,7 @@ describe("GridRuntime", () => {
             },
           ]);
         },
+        canHaveChildRows: () => true,
         dispose: () => {},
       },
       phantomRows: {},
@@ -2142,6 +2151,7 @@ describe("GridRuntime", () => {
         resolveChild: () => {
           throw new Error("not used");
         },
+        canHaveChildRows: () => true,
         dispose: () => {},
       },
       phantomRows: {},

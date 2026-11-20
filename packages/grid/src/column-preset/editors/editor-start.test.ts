@@ -27,7 +27,6 @@ function props(editStart: CellEditorStart, value: unknown): CellEditorProps {
     id: makeRowId(path, "r0"),
     rowSelectable: true,
     columns: { a: value },
-    hasChildren: false,
     source: { rowKey: "r0", levelName: "rows", columns: { a: value } },
   };
   return {

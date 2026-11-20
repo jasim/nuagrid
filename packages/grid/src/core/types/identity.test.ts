@@ -12,7 +12,8 @@ import {
   rowKeyOfRowId,
   type GridPath,
 } from "./identity";
-import { capabilitiesFor } from "./capabilities";
+import { capabilitiesFor, rowCanExpand } from "./capabilities";
+import type { LevelRow } from "./level-row";
 
 describe("identity", () => {
   it("rootPath returns the root level name", () => {
@@ -215,13 +216,12 @@ describe("parseChildPath", () => {
 });
 
 describe("capabilitiesFor", () => {
-  it("data rows are fully interactive and can expand", () => {
+  it("data rows are fully interactive", () => {
     expect(capabilitiesFor("data")).toEqual({
       editable: true,
       focusable: true,
       selectable: true,
       rowSelectable: true,
-      canExpand: true,
     });
   });
 
@@ -243,10 +243,27 @@ describe("capabilitiesFor", () => {
     }
   });
 
-  it("phantoms are editable but cannot expand", () => {
+  it("phantoms are editable", () => {
     const c = capabilitiesFor("phantom");
     expect(c.editable).toBe(true);
     expect(c.rowSelectable).toBe(true);
-    expect(c.canExpand).toBe(false);
+  });
+});
+
+describe("rowCanExpand", () => {
+  it("is true only for data rows", () => {
+    const kinds = [
+      "data",
+      "rollup",
+      "opening",
+      "closing",
+      "subtotal",
+      "footer",
+      "phantom",
+    ] as const;
+    const expandable = kinds.filter((kind) =>
+      rowCanExpand({ kind } as unknown as LevelRow),
+    );
+    expect(expandable).toEqual(["data"]);
   });
 });

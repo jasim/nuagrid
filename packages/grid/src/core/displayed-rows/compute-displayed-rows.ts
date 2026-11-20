@@ -182,13 +182,6 @@ function canReuseDisplayedRowObject(
   if (previous.kind !== next.kind) return false;
   if (previous.rowSelectable !== next.rowSelectable) return false;
   if (previous.source !== next.source) return false;
-  if (
-    previous.kind === "data" &&
-    next.kind === "data" &&
-    previous.hasChildren !== next.hasChildren
-  ) {
-    return false;
-  }
   // A tree row wakes when its chevron, depth, position, or context flag
   // changes, and not when a sibling elsewhere in the tree does.
   if (!treeRowFactsEqual(treeFactsOf(previous), treeFactsOf(next))) {

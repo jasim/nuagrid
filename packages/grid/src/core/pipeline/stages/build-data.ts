@@ -12,8 +12,6 @@ export function buildDataRows(
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i];
     const key = node.rowKey;
-    const hasChildren =
-      !!node.children && Object.keys(node.children).length > 0;
     if (
       node.kind === "opening" ||
       node.kind === "closing" ||
@@ -30,7 +28,6 @@ export function buildDataRows(
         kind: "data",
         rowKey: key,
         columns: node.columns,
-        hasChildren,
         source: node,
       });
     }

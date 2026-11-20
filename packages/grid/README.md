@@ -108,6 +108,12 @@ refetch or a page change, open as well, and `root.childLevels!.expandAll()` /
 `collapseAll()` change the default at run time. Each expanded row registers its child levels, so a lazy child level sends
 one fetch per parent row on each page.
 
+A row expands only when its data source says one of its child levels can hold
+rows (`GridDataSource.canHaveChildRows`). The in-memory source says so when the
+child level has children or footer rows for the row, or is writable, so a
+read-only row without children shows no expand control. The REST source cannot
+know before it fetches, so every row can expand.
+
 ## Tree levels
 
 A tree level shows rows of one level that refer to each other, such as

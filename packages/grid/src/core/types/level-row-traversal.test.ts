@@ -22,7 +22,6 @@ function buildDisplayed(
         id,
         rowSelectable,
         columns: {},
-        hasChildren: false,
         source: { rowKey: s.key, levelName: "rows", columns: {} },
       };
     }

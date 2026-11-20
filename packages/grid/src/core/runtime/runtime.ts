@@ -81,7 +81,7 @@
 // fallback, but that projection should stay separate from stored rowSelection
 // so cell-grid and row-list interaction state remain independent.
 
-import { capabilitiesFor } from "../types/capabilities";
+import { capabilitiesFor, rowCanExpand } from "../types/capabilities";
 import {
   childPath as makeChildPath,
   cursorEqual,
@@ -369,9 +369,9 @@ export type RuntimeKernel = {
   // cached, and the caller (render or visible-order traversal) is
   // responsible for filtering by expansion.
   materializedChildren: (parentPath: GridPath, rowId: RowId) => GridPath[];
-  // Whether `row` can expand into child levels: its level declares child
-  // levels and its kind `canExpand`. Every child-level expansion check reads
-  // this.
+  // Whether `row` can expand into child levels: its kind can expand
+  // (`rowCanExpand`) and the data source says one of its level's child levels
+  // can hold rows. Every child-level expansion check reads this.
   rowExpandsIntoChildLevels: (path: GridPath, row: LevelRow) => boolean;
   // Returns the read view for the source registered for `path`, or throws
   // if `path` has not yet been resolved (root is always resolved on first
@@ -738,6 +738,7 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     phantomLifecycle.ensureBlankForEmptyPath(path);
     const treeChanges = treeExpansion.reconcileSnapshot(path, state.snapshot);
     invalidateDisplayedRows(path, { type: "source" });
+    releaseRowsThatNoLongerExpand(path);
     for (const error of registerExpandedChildSources(
       path,
       initialExpansion(false),
@@ -873,9 +874,9 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
   ): unknown[] {
     const errors: unknown[] = [];
     for (const row of displayedRowsFor(path).rows) {
-      if (!rowExpandsIntoChildLevels(path, row)) continue;
       if (!isRowExpanded(after, row.id)) continue;
       if (isRowExpanded(before, row.id)) continue;
+      if (!rowExpandsIntoChildLevels(path, row)) continue;
       try {
         ensureChildSources(path, row.id);
       } catch (error) {
@@ -887,8 +888,23 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
 
   function rowExpandsIntoChildLevels(path: GridPath, row: LevelRow): boolean {
     return (
-      schemaForPath(path).childLevels.length > 0 &&
-      capabilitiesFor(row.kind).canExpand
+      rowCanExpand(row) &&
+      schemaForPath(path).childLevels.some((childLevelName) =>
+        dataSource.canHaveChildRows(path, row.source, childLevelName),
+      )
+    );
+  }
+
+  // Whether the row shows its child levels: it can expand into them and the
+  // stored expansion says it is expanded. A row that cannot expand reads
+  // collapsed, even under a level that starts expanded, and so does a row
+  // that is not displayed. Both public `isExpanded` ports answer from here.
+  function isChildLevelExpanded(path: GridPath, rowId: RowId): boolean {
+    const row = displayedRowsFor(path).rowById.get(rowId);
+    return (
+      row !== undefined &&
+      rowExpandsIntoChildLevels(path, row) &&
+      isRowExpanded(coordinator.expansionAt(path), rowId)
     );
   }
 
@@ -1364,8 +1380,7 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     return {
       rowExpansion: {
         canToggle: ({ path, row }) => rowExpandsIntoChildLevels(path, row),
-        isExpanded: ({ path, rowId }) =>
-          isRowExpanded(coordinator.expansionAt(path), rowId),
+        isExpanded: ({ path, rowId }) => isChildLevelExpanded(path, rowId),
         toggle: ({ path, rowId }) => {
           const row = displayedRowsFor(path).rowById.get(rowId);
           if (!row) return;
@@ -2138,7 +2153,7 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     return {
       isExpanded: (rowId) => {
         guardRow(rowId);
-        return isRowExpanded(coordinator.expansionAt(path), rowId);
+        return isChildLevelExpanded(path, rowId);
       },
       expand: (rowId) => {
         guardExpandableRow(rowId);
@@ -2456,6 +2471,33 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     for (const rowKey of leftRowKeys) {
       registryChanged =
         unregisterDescendantsOfRow(path, rowKey) || registryChanged;
+    }
+    if (registryChanged) notifyRegistryChanged();
+  }
+
+  // A row that is still displayed but that its source no longer lets expand,
+  // such as a row whose new node has no children in a read-only child level,
+  // releases its child levels as a row that left does. Its expansion toggle
+  // stays, so the row reopens if it can expand again.
+  function releaseRowsThatNoLongerExpand(path: GridPath): void {
+    const rows = displayedRowsFor(path).rowById;
+    const releasedRowIds = new Set<RowId>();
+    for (const registered of sourceRegistry.paths()) {
+      const edge = trailingEdge(registered);
+      if (edge?.parentPath !== path) continue;
+      const rowId = makeRowId(path, edge.parentRowKey);
+      const row = rows.get(rowId);
+      if (row && !rowExpandsIntoChildLevels(path, row)) {
+        releasedRowIds.add(rowId);
+      }
+    }
+    if (releasedRowIds.size === 0) return;
+    coordinator.releaseRows(path, [...releasedRowIds], () => true);
+    let registryChanged = false;
+    for (const rowId of releasedRowIds) {
+      registryChanged =
+        unregisterDescendantsOfRow(path, rowKeyOfRowId(rowId)) ||
+        registryChanged;
     }
     if (registryChanged) notifyRegistryChanged();
   }

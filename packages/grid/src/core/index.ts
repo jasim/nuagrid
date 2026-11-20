@@ -615,6 +615,7 @@ export {
   footerSourceForRow,
   capabilitiesFor,
   capabilitiesOf,
+  rowCanExpand,
   firstFocusableRow,
   lastFocusableRow,
   nextFocusableRow,

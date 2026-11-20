@@ -14,7 +14,6 @@ export type ProtoRow =
       readonly kind: "data";
       readonly rowKey: RowKey;
       readonly columns: Readonly<Record<ColId, unknown>>;
-      readonly hasChildren: boolean;
       readonly source: TreeNode;
       readonly tree?: TreeRowFacts;
     }

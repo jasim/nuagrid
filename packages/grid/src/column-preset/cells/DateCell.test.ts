@@ -46,7 +46,6 @@ function renderCellFor(
     id: makeRowId(rootPath("things"), "1"),
     rowSelectable: false,
     columns: { [column.id]: value },
-    hasChildren: false,
     source: {} as TreeNode,
   };
   const props: CellRenderProps = {

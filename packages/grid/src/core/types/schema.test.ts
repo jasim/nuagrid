@@ -55,7 +55,6 @@ describe("ColumnSchema helpers", () => {
           id: rowId,
           rowSelectable: true,
           columns: { name: "Ada" },
-          hasChildren: false,
           source: { rowKey: "1", levelName: "rows", columns: { name: "Ada" } },
         },
         column: { id: column.id, name: column.name },

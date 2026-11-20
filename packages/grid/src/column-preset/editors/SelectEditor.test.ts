@@ -138,7 +138,6 @@ async function renderEditor(
       id: makeRowId(path, "1"),
       rowSelectable: true,
       columns: { value: null },
-      hasChildren: false,
       source: {
         rowKey: "1",
         levelName: "things",

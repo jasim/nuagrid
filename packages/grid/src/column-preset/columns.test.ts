@@ -89,7 +89,6 @@ describe("columnPreset columns", () => {
         id: makeRowId(rootPath("books"), "1"),
         rowSelectable: true,
         columns: { amount: 0 },
-        hasChildren: false,
         source: { rowKey: "1", levelName: "books", columns: { amount: 0 } },
       },
       activation: null,
@@ -498,7 +497,6 @@ function levelRow(columns: Record<string, unknown>): LevelRow {
     id: makeRowId(rootPath("books"), "1"),
     rowSelectable: true,
     columns,
-    hasChildren: false,
     source: { rowKey: "1", levelName: "books", columns },
   };
 }

@@ -77,7 +77,6 @@ function row(
     id: makeRowId(path, rowKey),
     rowSelectable: true,
     columns,
-    hasChildren: false,
     source: { rowKey, levelName: "rows", columns },
   };
 }

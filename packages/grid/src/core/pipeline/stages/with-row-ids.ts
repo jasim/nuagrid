@@ -20,7 +20,6 @@ export function withRowIds(rows: ProtoRow[], path: GridPath): LevelRow[] {
           id,
           rowSelectable,
           columns: r.columns,
-          hasChildren: r.hasChildren,
           source: r.source,
           ...(r.tree ? { tree: r.tree } : {}),
         };

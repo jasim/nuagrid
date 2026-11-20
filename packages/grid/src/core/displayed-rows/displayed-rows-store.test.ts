@@ -34,7 +34,6 @@ function row(key: string, columns: Record<string, unknown>): LevelRow {
     id: makeRowId(path, key),
     rowSelectable: true,
     columns,
-    hasChildren: false,
     source: { rowKey: key, levelName: "rows", columns },
   };
 }

@@ -81,7 +81,6 @@ function row(rowKey: string, amount: unknown): LevelRow {
     id: makeRowId(path, rowKey),
     rowSelectable: true,
     columns,
-    hasChildren: false,
     source: { rowKey, levelName: "rows", columns },
   };
 }

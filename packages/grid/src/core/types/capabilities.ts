@@ -4,11 +4,11 @@
 // keyboard handler, selection logic, and edit-start code, every check
 // goes through `capabilitiesFor(kind)`. Navigation skips non-focusable
 // rows; edit-start blocks on non-editable; cell range selection uses
-// `selectable`; row operation selection uses `rowSelectable`; the child-level
-// expand chevron renders iff the level declares child levels and the row
-// kind `canExpand`. (Tree levels decide their chevron from
-// `row.tree.childCount` instead.) There is no other branching on `kind` in
-// the interaction layer.
+// `selectable`; row operation selection uses `rowSelectable`. Which kinds can
+// expand into child levels is `rowCanExpand` below; whether a given row does
+// is the runtime's `rowExpandsIntoChildLevels`, which also asks the data
+// source. (Tree levels decide their chevron from `row.tree.childCount`
+// instead.) There is no other branching on `kind` in the interaction layer.
 //
 // `selectable` and `rowSelectable` are intentionally separate. A subtotal can
 // participate in a visual cell range but should not be a target for row
@@ -26,7 +26,6 @@ export type RowCapabilities = {
   focusable: boolean;
   selectable: boolean;
   rowSelectable: boolean;
-  canExpand: boolean;
 };
 
 // Exhaustive switch with throwing default. Adding a new LevelRow kind without
@@ -40,7 +39,6 @@ export function capabilitiesFor(kind: LevelRowKind): RowCapabilities {
         focusable: true,
         selectable: true,
         rowSelectable: true,
-        canExpand: true,
       };
     case "rollup":
       return {
@@ -48,7 +46,6 @@ export function capabilitiesFor(kind: LevelRowKind): RowCapabilities {
         focusable: true,
         selectable: true,
         rowSelectable: true,
-        canExpand: false,
       };
     case "opening":
     case "closing":
@@ -57,7 +54,6 @@ export function capabilitiesFor(kind: LevelRowKind): RowCapabilities {
         focusable: true,
         selectable: false,
         rowSelectable: false,
-        canExpand: false,
       };
     case "subtotal":
       return {
@@ -65,7 +61,6 @@ export function capabilitiesFor(kind: LevelRowKind): RowCapabilities {
         focusable: true,
         selectable: true,
         rowSelectable: false,
-        canExpand: false,
       };
     case "footer":
       return {
@@ -73,7 +68,6 @@ export function capabilitiesFor(kind: LevelRowKind): RowCapabilities {
         focusable: false,
         selectable: false,
         rowSelectable: false,
-        canExpand: false,
       };
     case "phantom":
       return {
@@ -81,7 +75,6 @@ export function capabilitiesFor(kind: LevelRowKind): RowCapabilities {
         focusable: true,
         selectable: true,
         rowSelectable: true,
-        canExpand: false,
       };
     default: {
       const _exhaustive: never = kind;
@@ -92,4 +85,15 @@ export function capabilitiesFor(kind: LevelRowKind): RowCapabilities {
 
 export function capabilitiesOf(row: LevelRow): RowCapabilities {
   return capabilitiesFor(row.kind);
+}
+
+/**
+ * Whether `row` is of a kind that can expand into child levels. Only data
+ * rows can; the guard also narrows to them, so the caller can read the row's
+ * source node.
+ */
+export function rowCanExpand(
+  row: LevelRow,
+): row is Extract<LevelRow, { kind: "data" }> {
+  return row.kind === "data";
 }

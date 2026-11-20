@@ -228,6 +228,7 @@ function setupPagedBooks() {
       dataSource: {
         rootSource: () => rootSource,
         resolveChild: () => quotesSource,
+        canHaveChildRows: () => true,
         dispose: () => {
           rootSource.dispose();
           quotesSource.dispose();
@@ -300,6 +301,7 @@ function pagedRootDataSource(
       resolveChild: () => {
         throw new Error("not used");
       },
+      canHaveChildRows: () => true,
       dispose: source.dispose,
     },
     onLoadedRowsBoundary: (event) => {

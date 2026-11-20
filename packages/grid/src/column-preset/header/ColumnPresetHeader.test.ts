@@ -105,6 +105,7 @@ describe("ColumnPresetHeader sorting", () => {
       resolveChild: () => {
         throw new Error("not used");
       },
+      canHaveChildRows: () => true,
       dispose: () => {},
     };
     const runtime = createGridRuntime({ schema, dataSource });
@@ -197,6 +198,7 @@ describe("ColumnPresetHeader sorting", () => {
       resolveChild: () => {
         throw new Error("not used");
       },
+      canHaveChildRows: () => true,
       dispose: () => {},
     };
     const runtime = createGridRuntime({ schema, dataSource });

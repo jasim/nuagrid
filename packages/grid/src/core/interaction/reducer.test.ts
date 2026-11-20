@@ -30,7 +30,6 @@ const displayed: DisplayedRows = buildDisplayed([
     id: rowId,
     rowSelectable: true,
     columns: {},
-    hasChildren: false,
     source: { rowKey: "r0", levelName: "rows", columns: {} },
   } satisfies LevelRow,
 ]);

@@ -195,6 +195,7 @@ function dataSourceWithRoot(
     resolveChild: () => {
       throw new Error("No child source was configured.");
     },
+    canHaveChildRows: () => true,
     dispose,
   };
 }
@@ -212,6 +213,7 @@ function hierarchyDataSource(
       expect(childLevelName).toBe("items");
       return child.source;
     },
+    canHaveChildRows: () => true,
     dispose,
   };
 }
@@ -323,6 +325,7 @@ describe("runtime lifecycle acceptance", () => {
         resolveChild: () => {
           throw new Error("No child source was configured.");
         },
+        canHaveChildRows: () => true,
         dispose: () => {},
       },
     });
@@ -610,6 +613,7 @@ describe("runtime lifecycle acceptance", () => {
       dataSource: {
         rootSource: () => rootSource.source,
         resolveChild: () => childSources[childResolution++].source,
+        canHaveChildRows: () => true,
         dispose: () => {},
       },
       interaction: ROW_MULTISELECT_LIST,
@@ -957,6 +961,7 @@ describe("runtime lifecycle acceptance", () => {
         resolveChild: () => {
           throw new Error("No child source was configured.");
         },
+        canHaveChildRows: () => true,
         dispose: dataSourceDispose,
       },
       phantoms,
@@ -1028,6 +1033,7 @@ describe("runtime lifecycle acceptance", () => {
           resolveChild: () => {
             throw new Error("No child source was configured.");
           },
+          canHaveChildRows: () => true,
           dispose: dataSourceDispose,
         },
         phantoms,
@@ -1081,6 +1087,7 @@ describe("runtime lifecycle acceptance", () => {
       dataSource: {
         rootSource: () => root.source,
         resolveChild,
+        canHaveChildRows: () => true,
         dispose: () => {},
       },
       onObserverError: report,
@@ -1118,6 +1125,7 @@ describe("runtime lifecycle acceptance", () => {
         resolveChild: () => {
           throw new Error("No child source was configured.");
         },
+        canHaveChildRows: () => true,
         dispose: () => {},
       },
     });

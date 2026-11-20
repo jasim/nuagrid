@@ -183,7 +183,6 @@ function dataRow(rowKey: string): LevelRow {
     id: makeRowId(root, rowKey),
     rowSelectable: true,
     columns: { name: rowKey },
-    hasChildren: false,
     source: { rowKey, levelName: "cat", columns: { name: rowKey } },
   };
 }

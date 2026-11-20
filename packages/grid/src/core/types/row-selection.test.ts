@@ -25,7 +25,6 @@ function row(id: typeof r0, rowSelectable: boolean): LevelRow {
     id,
     rowSelectable,
     columns: {},
-    hasChildren: false,
     source: { rowKey: rowKeyOfRowId(id), levelName: "rows", columns: {} },
   };
 }

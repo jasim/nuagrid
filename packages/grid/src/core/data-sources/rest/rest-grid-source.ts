@@ -91,6 +91,11 @@ export function restGridDataSource<F = unknown>(
       return buildLevel(childLevelName, ancestors);
     },
 
+    // A child level's rows are unknown until it is fetched.
+    canHaveChildRows() {
+      return true;
+    },
+
     dispose() {
       rootCached = null;
     },

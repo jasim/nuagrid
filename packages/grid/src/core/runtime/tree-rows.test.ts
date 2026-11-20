@@ -770,6 +770,7 @@ describe("tree levels", () => {
       resolveChild: () => {
         throw new Error("no children");
       },
+      canHaveChildRows: () => true,
       dispose: () => {},
     };
     const rt = createGridRuntime({ schema, dataSource });

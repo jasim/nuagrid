@@ -466,3 +466,50 @@ describe("inMemoryGridDataSource", () => {
     ).toThrow(/opts.levels has no entry for level 'notes'/);
   });
 });
+
+describe("inMemoryGridDataSource canHaveChildRows", () => {
+  const root = rootPath("orders");
+  const readonlyLines = (lines: Partial<InMemoryLevelOpts> = {}) =>
+    baseOpts({
+      levels: {
+        orders: allClient,
+        lines: { ...allClient, ...lines, readonly: true },
+        notes: allClient,
+      },
+    });
+  const [withLines, withoutChildren] = fixtureTree();
+
+  it("is true for a read-only child level that has children", () => {
+    const ds = inMemoryGridDataSource(readonlyLines());
+    expect(ds.canHaveChildRows(root, withLines, "lines")).toBe(true);
+  });
+
+  it("is false for a read-only child level without children or footer rows", () => {
+    const ds = inMemoryGridDataSource(readonlyLines());
+    expect(ds.canHaveChildRows(root, withoutChildren, "lines")).toBe(false);
+  });
+
+  it("is true for a read-only child level whose node has child footer rows", () => {
+    const ds = inMemoryGridDataSource(readonlyLines());
+    const node: TreeNode = {
+      ...withoutChildren,
+      childFooterRows: { lines: [{ rowKey: "total", columns: {} }] },
+    };
+    expect(ds.canHaveChildRows(root, node, "lines")).toBe(true);
+  });
+
+  it("is true for a read-only child level with footer rows configured on the level, and shows them", () => {
+    const footerRows = [{ rowKey: "total", columns: { amount: 0 } }];
+    const ds = inMemoryGridDataSource(readonlyLines({ footerRows }));
+    expect(ds.canHaveChildRows(root, withoutChildren, "lines")).toBe(true);
+    ds.rootSource();
+    expect(
+      ds.resolveChild(root, "ord-2", "lines").state().snapshot.footerRows,
+    ).toEqual(footerRows);
+  });
+
+  it("is true for a writable child level without children", () => {
+    const ds = inMemoryGridDataSource(baseOpts());
+    expect(ds.canHaveChildRows(root, withoutChildren, "lines")).toBe(true);
+  });
+});

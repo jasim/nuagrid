@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createGridRuntime } from "./runtime";
+import { createGridRuntime, runtimeInternalsFor } from "./runtime";
 import { inMemoryLevelSource } from "../data-sources/memory/in-memory-level-source";
 import type {
   GridDataSource,
@@ -43,8 +43,12 @@ const journal = (key: string): TreeNode => ({
 });
 
 // A root source whose rows the test replaces, as a refetch or page change
-// would, and child sources that each hold one line.
-function journalsRig(initial: readonly TreeNode[]) {
+// would, and child sources that each hold one line. `canHaveChildRows`
+// answers for every row unless the test passes its own.
+function journalsRig(
+  initial: readonly TreeNode[],
+  canHaveChildRows: GridDataSource["canHaveChildRows"] = () => true,
+) {
   let nodes = initial;
   const subscribers = new Set<() => void>();
   const state = (): LevelSourceState => ({
@@ -79,6 +83,7 @@ function journalsRig(initial: readonly TreeNode[]) {
   const dataSource: GridDataSource = {
     rootSource: () => root,
     resolveChild,
+    canHaveChildRows,
     dispose: () => {},
   };
   return {
@@ -93,6 +98,16 @@ function journalsRig(initial: readonly TreeNode[]) {
 }
 
 const root = rootPath("journals");
+// A journal whose `lineCount` column says whether its source has lines.
+const journalWithLines = (key: string, lineCount: number): TreeNode => ({
+  rowKey: key,
+  levelName: "journals",
+  columns: { name: key, lineCount },
+});
+const answersFromLineCount: GridDataSource["canHaveChildRows"] = (
+  _path,
+  node,
+) => (node.columns.lineCount as number) > 0;
 const linesOf = (key: string) => childPath(root, key, "lines");
 
 describe("child-level expansion", () => {
@@ -250,5 +265,85 @@ describe("child-level expansion", () => {
 
     rig.publish([journal("J2")]);
     expect(rt.activeRow()?.level.path ?? null).not.toBe(linesOf("J1"));
+  });
+
+  it("releases a row's child levels when its source stops letting it expand, and registers them again when it does", () => {
+    const rig = journalsRig(
+      [journalWithLines("J1", 1), journalWithLines("J2", 1)],
+      answersFromLineCount,
+    );
+    const rt = createGridRuntime({
+      schema: journalSchema(true),
+      dataSource: rig.dataSource,
+      interaction: ROW_PRIMARY_MASTER_DETAIL,
+    });
+    const j1 = makeRowId(root, "J1");
+    expect(rt.level(linesOf("J1")).focusRow("J1-1")).toBe(true);
+
+    rig.publish([journalWithLines("J1", 0), journalWithLines("J2", 1)]);
+    expect(rt.root.childLevels!.isExpanded(j1)).toBe(false);
+    expect(rt.registeredLevels().map((level) => level.path)).toEqual([
+      root,
+      linesOf("J2"),
+    ]);
+    expect(rt.activeRow()?.level.path ?? null).not.toBe(linesOf("J1"));
+
+    rig.publish([journalWithLines("J1", 2), journalWithLines("J2", 1)]);
+    expect(rt.root.childLevels!.isExpanded(j1)).toBe(true);
+    expect(rt.registeredLevels().map((level) => level.path)).toContain(
+      linesOf("J1"),
+    );
+  });
+
+  it("answers isExpanded the same through the cell action API and childLevels", () => {
+    const schema = journalSchema(true);
+    const journals = schema.levels.journals;
+    const withActivation: GridSchema = {
+      ...schema,
+      levels: {
+        ...schema.levels,
+        journals: {
+          ...journals,
+          columns: [
+            {
+              ...nameColumn,
+              activation: {
+                startsOn: ["enter"],
+                describe: ({ path, row, actions }) => ({
+                  label: actions.rowExpansion.isExpanded({
+                    path,
+                    rowId: row.id,
+                  })
+                    ? "expanded"
+                    : "collapsed",
+                  availability: { kind: "enabled" },
+                }),
+                run: () => {},
+              },
+            },
+          ],
+        },
+      },
+    };
+    const rig = journalsRig(
+      [journalWithLines("J1", 0), journalWithLines("J2", 1)],
+      answersFromLineCount,
+    );
+    const rt = createGridRuntime({
+      schema: withActivation,
+      dataSource: rig.dataSource,
+    });
+    const internals = runtimeInternalsFor(rt);
+    for (const key of ["J1", "J2"]) {
+      const rowId = makeRowId(root, key);
+      const label = internals.cellActivationFor(root, {
+        rowId,
+        colId: "name",
+      })?.label;
+      expect(label).toBe(
+        rt.root.childLevels!.isExpanded(rowId) ? "expanded" : "collapsed",
+      );
+    }
+    expect(rt.root.childLevels!.isExpanded(makeRowId(root, "J1"))).toBe(false);
   });
 });
