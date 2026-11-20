@@ -35,7 +35,9 @@ export function displayTimeZone(): TimeZone {
     throw new Error(
       "A date or timestamp column was rendered before a display time zone " +
         "was published. Call setDisplayTimeZone() once, before the first " +
-        "grid renders.",
+        "grid renders. For example, setDisplayTimeZone(deviceTimeZone()) " +
+        "shows times in the browser's own zone; both functions are exported " +
+        "from @sapporta/grid/column-preset.",
     );
   }
   return zone;

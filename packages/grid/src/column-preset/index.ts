@@ -34,6 +34,13 @@ export type * from "./types";
 export { normalizeOptions } from "./lookup";
 export { trackForColumn, templateColumns } from "./width";
 export { setDisplayTimeZone, displayTimeZone } from "./display-zone";
+// Re-exported so a grid used without the rest of Sapporta can publish a zone
+// without depending on @sapporta/shared directly.
+export {
+  deviceTimeZone,
+  parseTimeZone,
+  type TimeZone,
+} from "@sapporta/shared/temporal";
 export {
   columnPresetWidthForSizing,
   type CharacterColumnSizing,
