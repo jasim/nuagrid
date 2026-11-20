@@ -1,0 +1,26 @@
+{
+  "name": "@nuagrid/example-plain-vite",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "An editable Nuagrid grid in a plain Vite + React app, with no CSS framework.",
+  "scripts": {
+    "dev": "vite",
+    "build:example": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@nuagrid/grid": "workspace:*",
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7",
+    "zustand": "^5.0.14"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.0.3",
+    "typescript": "^6.0.3",
+    "vite": "^8.1.0"
+  }
+}

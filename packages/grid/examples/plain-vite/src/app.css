@@ -1,0 +1,34 @@
+/* The page's own styles. The grid needs none of these; they only lay out the
+   page around it. */
+
+body {
+  background: var(--nua-surface);
+  color: var(--nua-fg);
+  font-family: system-ui, sans-serif;
+  margin: 0;
+}
+
+main {
+  margin: 0 auto;
+  max-width: 960px;
+  padding: 24px 16px;
+}
+
+header {
+  align-items: center;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+
+h1 {
+  font-size: 18px;
+  margin: 0;
+}
+
+.orders {
+  border: 1px solid var(--nua-border);
+  border-radius: 8px;
+  overflow: auto;
+}
