@@ -90,9 +90,13 @@ export function snapshotLevelSnapshot(
   const treeContextRowKeys = snapshot.treeContextRowKeys
     ? Object.freeze([...snapshot.treeContextRowKeys])
     : undefined;
+  // The source builds a new map whenever an entry changes, so the map is
+  // passed on as it is.
+  const cellWrites = snapshot.cellWrites;
   return Object.freeze({
     nodes,
     ...(footerRows ? { footerRows } : {}),
     ...(treeContextRowKeys ? { treeContextRowKeys } : {}),
+    ...(cellWrites ? { cellWrites } : {}),
   });
 }

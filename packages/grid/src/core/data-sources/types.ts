@@ -30,7 +30,20 @@ export type LevelSnapshot = {
   // descendant matched the source's filter. The grid styles them as context;
   // it still does not filter.
   readonly treeContextRowKeys?: readonly RowKey[];
+  // Cells whose last write is still being saved, or was refused. Keyed by
+  // row key, then column id. A source that saves synchronously leaves it out.
+  // The grid shows each entry as the cell's `data-cell-write` attribute.
+  readonly cellWrites?: ReadonlyMap<RowKey, ReadonlyMap<ColId, CellWriteState>>;
 };
+
+/**
+ * The state of the last write to one cell. `pending` lasts until the source
+ * settles the write. `rejected` lasts until the cell is edited again, so the
+ * user can see which cell was not saved and why.
+ */
+export type CellWriteState =
+  | { readonly kind: "pending" }
+  | { readonly kind: "rejected"; readonly reason: string };
 
 export type LevelSourceState =
   | {

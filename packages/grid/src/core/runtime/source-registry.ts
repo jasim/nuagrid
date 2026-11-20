@@ -91,6 +91,7 @@ export function createSourceRegistry(args: {
     {
       readonly footerRows: LevelSnapshot["footerRows"];
       readonly treeContextRowKeys: LevelSnapshot["treeContextRowKeys"];
+      readonly cellWrites: LevelSnapshot["cellWrites"];
       readonly snapshot: LevelSnapshot;
     }
   >();
@@ -149,7 +150,11 @@ export function createSourceRegistry(args: {
     if (
       byNodes &&
       byNodes.footerRows === snapshot.footerRows &&
-      rowKeyListsEqual(byNodes.treeContextRowKeys, snapshot.treeContextRowKeys)
+      rowKeyListsEqual(
+        byNodes.treeContextRowKeys,
+        snapshot.treeContextRowKeys,
+      ) &&
+      byNodes.cellWrites === snapshot.cellWrites
     ) {
       adaptedSourceSnapshots.set(snapshot, byNodes.snapshot);
       return byNodes.snapshot;
@@ -159,6 +164,7 @@ export function createSourceRegistry(args: {
     adaptedSnapshotsByNodes.set(snapshot.nodes, {
       footerRows: snapshot.footerRows,
       treeContextRowKeys: snapshot.treeContextRowKeys,
+      cellWrites: snapshot.cellWrites,
       snapshot: adapted,
     });
     return adapted;

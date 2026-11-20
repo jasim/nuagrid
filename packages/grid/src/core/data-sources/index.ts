@@ -10,6 +10,7 @@ export type {
   CellChange,
   CreateNodeResult,
   ReconcileEvent,
+  CellWriteState,
   RuntimeLevelDataSource,
   LevelDataSource,
   GridDataSource,

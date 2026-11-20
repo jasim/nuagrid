@@ -747,6 +747,40 @@ describe("restLevelSource — write reconciliation", () => {
     expect(src.state().status).toBe("ready");
   });
 
+  it("publishes each cell's write state: pending, then rejected until the next edit", async () => {
+    const patches: Array<ReturnType<typeof deferred<PatchCellResponse>>> = [];
+    const src = await readyWritable({
+      patchCell: async () => {
+        const d = deferred<PatchCellResponse>();
+        patches.push(d);
+        return d.promise;
+      },
+    });
+    const writeState = () =>
+      src.state().snapshot.cellWrites?.get("a")?.get("v") ?? null;
+
+    expect(src.state().snapshot.cellWrites).toBeUndefined();
+
+    src.write.applyChanges([{ rowKey: "a", colId: "v", value: -3 }]);
+    expect(writeState()).toEqual({ kind: "pending" });
+
+    patches[0].reject(new Error("Stock cannot be negative"));
+    await patches[0].promise.catch(() => {});
+    await flush();
+    expect(writeState()).toEqual({
+      kind: "rejected",
+      reason: "Stock cannot be negative",
+    });
+
+    src.write.applyChanges([{ rowKey: "a", colId: "v", value: 3 }]);
+    expect(writeState()).toEqual({ kind: "pending" });
+
+    patches[1].resolve({ kind: "value", value: 3 });
+    await patches[1].promise;
+    await flush();
+    expect(src.state().snapshot.cellWrites).toBeUndefined();
+  });
+
   it("rejected after a superseded success: the cell shows the earlier edit's saved value", async () => {
     const patches: Array<ReturnType<typeof deferred<PatchCellResponse>>> = [];
     const src = await readyWritable({

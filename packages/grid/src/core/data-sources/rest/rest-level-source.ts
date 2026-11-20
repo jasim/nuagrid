@@ -78,6 +78,7 @@ import type {
   InsertNodeRequest,
   LevelDataSource,
   LevelQueryCapabilities,
+  CellWriteState,
   LevelSnapshot,
   LevelSourceState,
   PatchCellRequest,
@@ -169,6 +170,8 @@ type PendingEdit = {
   readonly priorValue: unknown;
 };
 
+const PENDING_WRITE: CellWriteState = Object.freeze({ kind: "pending" });
+
 export type RestLevelSourceOpts<F = unknown> = {
   fetchPage: (req: FetchPageRequest<F>) => Promise<FetchPageResponse>;
   // Saves the cells of one batch, such as in one server transaction, or with
@@ -241,6 +244,9 @@ export function restLevelSource<F = unknown>(
   // Edits whose `patchCell` answered `reload`. The next published fetch
   // settles them.
   const editsAwaitingReload = new Set<PendingEdit>();
+  // Cells whose last write was rejected, with the reason. An entry stays
+  // until the cell is edited again.
+  const rejectedCells = new Map<RowKey, Map<ColId, CellWriteState>>();
 
   const subscribers = createObserverList<[]>(opts.onObserverError);
   const reconcileSubscribers = createObserverList<[ReconcileEvent]>(
@@ -249,11 +255,47 @@ export function restLevelSource<F = unknown>(
   let disposed = false;
 
   function buildSnapshot(): LevelSnapshot {
+    const cellWrites = buildCellWrites();
     return Object.freeze({
       nodes: displayedNodes(),
       ...(footerRows ? { footerRows } : {}),
       ...(treeContextRowKeys ? { treeContextRowKeys } : {}),
+      ...(cellWrites ? { cellWrites } : {}),
     });
+  }
+
+  function buildCellWrites(): LevelSnapshot["cellWrites"] {
+    if (pendingEdits.size === 0 && rejectedCells.size === 0) return undefined;
+    const byRow = new Map<RowKey, Map<ColId, CellWriteState>>();
+    for (const [rowKey, perRow] of rejectedCells) {
+      byRow.set(rowKey, new Map(perRow));
+    }
+    for (const [rowKey, perRow] of pendingEdits) {
+      let states = byRow.get(rowKey);
+      if (!states) {
+        states = new Map();
+        byRow.set(rowKey, states);
+      }
+      for (const colId of perRow.keys()) states.set(colId, PENDING_WRITE);
+    }
+    return byRow;
+  }
+
+  function setRejectedCell(rowKey: RowKey, colId: ColId, reason: string) {
+    let perRow = rejectedCells.get(rowKey);
+    if (!perRow) {
+      perRow = new Map();
+      rejectedCells.set(rowKey, perRow);
+    }
+    perRow.set(colId, Object.freeze({ kind: "rejected", reason }));
+    invalidate();
+  }
+
+  function clearRejectedCell(rowKey: RowKey, colId: ColId) {
+    const perRow = rejectedCells.get(rowKey);
+    if (!perRow?.delete(colId)) return;
+    if (perRow.size === 0) rejectedCells.delete(rowKey);
+    invalidate();
   }
 
   // Confirmed rows keep their identity while no edit is pending.
@@ -407,6 +449,7 @@ export function restLevelSource<F = unknown>(
       priorValue,
     });
     perRow.set(colId, edit);
+    clearRejectedCell(rowKey, colId);
     invalidate();
     return edit;
   }
@@ -608,6 +651,7 @@ export function restLevelSource<F = unknown>(
       resolvePendingLoad({ kind: "disposed" });
       pendingEdits.clear();
       editsAwaitingReload.clear();
+      rejectedCells.clear();
       subscribers.clear();
       reconcileSubscribers.clear();
     },
@@ -641,6 +685,7 @@ export function restLevelSource<F = unknown>(
   // superseded edit emits nothing.
   function rejectWrite(edit: PendingEdit, reason: string): void {
     if (!removePendingEdit(edit)) return;
+    setRejectedCell(edit.rowKey, edit.colId, reason);
     publishDataMutation();
     emitReconcile({
       kind: "rejected",

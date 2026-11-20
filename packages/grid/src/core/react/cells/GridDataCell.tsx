@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { useStore } from "zustand";
 import type { MouseEvent } from "react";
 import type { GridPath } from "../../types/identity";
@@ -133,6 +134,16 @@ export function GridDataCell({
     }
   }
 
+  // Only data rows are saved through the source; drafts and summary rows
+  // never have a write state.
+  const rowKey = row.kind === "data" ? row.source.rowKey : null;
+  const write = useSyncExternalStore(level.data.subscribe, () =>
+    rowKey === null
+      ? null
+      : (level.data.state().snapshot.cellWrites?.get(rowKey)?.get(column.id) ??
+        null),
+  );
+
   const value = row.columns[column.id];
   const coord = { rowId: row.id, colId: column.id };
   const content = column.renderCell({
@@ -149,6 +160,7 @@ export function GridDataCell({
       status={status}
       column={column}
       rowHeader={rowHeader}
+      write={write}
       onMouseDown={onMouseDown}
       onClick={onClick}
       onDoubleClick={onDoubleClick}

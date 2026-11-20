@@ -480,6 +480,7 @@ export type {
   CellChange,
   CreateNodeResult,
   ReconcileEvent,
+  CellWriteState,
   LevelDataSource,
   PhantomChannel,
   RuntimeLevelDataSource,

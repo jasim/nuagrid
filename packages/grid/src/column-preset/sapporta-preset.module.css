@@ -369,6 +369,16 @@
   background: transparent;
 }
 
+/* A cell whose write is still being saved shows its value dimmed. A cell
+   whose write was refused gets a red corner mark; the reason is in the
+   cell's tooltip. The mark stays until the cell is edited again. The mark
+   rule sits at the end of this file so that it comes after the rules for
+   focused and selected cells, whose background shorthand resets images. */
+:where(.presetGrid [data-grid-part="cell"][data-cell-write="pending"])
+  [data-grid-part="cell-content"] {
+  opacity: var(--grid-cell-pending-opacity, 0.6);
+}
+
 :where(.presetGrid [data-grid-part="cell"][data-cell-status="focus"]) {
   --grid-cell-background: var(--grid-current-focus-background);
 
@@ -869,4 +879,13 @@
 
 .textEditorMultiline {
   height: 100%;
+}
+
+/* See the pending rule above for what this mark means. */
+:where(.presetGrid [data-grid-part="cell"][data-cell-write="rejected"]) {
+  background-image: linear-gradient(
+    225deg,
+    var(--grid-cell-rejected-mark-color, var(--sap-negative)) 6px,
+    transparent 6px
+  );
 }

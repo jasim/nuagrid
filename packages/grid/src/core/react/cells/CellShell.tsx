@@ -1,6 +1,7 @@
 import type { MouseEvent, ReactNode } from "react";
 import type { CellSelectionStatus } from "../../types/selection";
 import type { ColumnSchema } from "../../types/schema";
+import type { CellWriteState } from "../../data-sources/types";
 import { gridCellIdentityAttrs } from "../internal/dom-targets";
 
 // Wraps cell content with focus/selection chrome.
@@ -14,6 +15,8 @@ export function CellShell(props: {
   status: CellSelectionStatus;
   column: ColumnSchema;
   rowHeader?: boolean;
+  // The cell's last write, when it is still saving or was refused.
+  write?: CellWriteState | null;
   children: ReactNode;
   onMouseDown?: (e: MouseEvent) => void;
   onClick?: (e: MouseEvent) => void;
@@ -25,6 +28,13 @@ export function CellShell(props: {
       {...gridCellIdentityAttrs(props.column.id)}
       data-row-header-kind={props.rowHeader ? "column" : undefined}
       data-cell-status={props.status}
+      data-cell-write={props.write?.kind}
+      aria-invalid={props.write?.kind === "rejected" ? true : undefined}
+      title={
+        props.write?.kind === "rejected"
+          ? `Not saved: ${props.write.reason}`
+          : undefined
+      }
       onMouseDown={props.onMouseDown}
       onClick={props.onClick}
       onDoubleClick={props.onDoubleClick}
