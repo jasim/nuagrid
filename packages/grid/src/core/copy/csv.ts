@@ -1,0 +1,146 @@
+import { csvRow } from "./csv-row";
+import type { GridRuntime } from "../runtime/runtime";
+import type { GridPath } from "../types/identity";
+import type { LevelRow } from "../types/level-row";
+import type { ColumnSchema, GridCopyColumn } from "../types/schema";
+import { resolveCellSelectionRectangle } from "../types/selection";
+import type { GridCopyTarget } from "./target";
+import { tsvRow } from "./tsv";
+
+export type GridCopyCsvOptions = {
+  includeHeaders: boolean;
+};
+
+type GridCopySelection = {
+  path: GridPath;
+  rows: readonly LevelRow[];
+  columns: readonly ColumnSchema[];
+};
+
+type GridClipboardTable = {
+  headers: readonly string[];
+  rows: readonly (readonly unknown[])[];
+};
+
+export async function serializeGridCopyTargetToCsv(
+  runtime: GridRuntime,
+  target: GridCopyTarget,
+  options: GridCopyCsvOptions,
+): Promise<string | null> {
+  const selection = readGridCopySelection(runtime, target);
+  if (!selection) return null;
+
+  const table = await buildGridClipboardTable(selection);
+  return serializeGridClipboardTableToCsv(table, options);
+}
+
+/**
+ * Serializes the copy target as tab-separated text, the format spreadsheets
+ * read when the text is pasted into them. Keyboard copy writes this text.
+ */
+export async function serializeGridCopyTargetToTsv(
+  runtime: GridRuntime,
+  target: GridCopyTarget,
+  options: GridCopyCsvOptions,
+): Promise<string | null> {
+  const selection = readGridCopySelection(runtime, target);
+  if (!selection) return null;
+
+  const table = await buildGridClipboardTable(selection);
+  const lines: string[] = [];
+  if (options.includeHeaders) lines.push(tsvRow(table.headers));
+  for (const row of table.rows) lines.push(tsvRow(row));
+  return lines.join("\n");
+}
+
+function readGridCopySelection(
+  runtime: GridRuntime,
+  target: GridCopyTarget,
+): GridCopySelection | null {
+  const level = safeRead(() => runtime.level(target.path));
+  if (!level) return null;
+  const displayed = level.displayedRows();
+  const columns = level.schema.columns;
+  const selection = resolveCellSelectionRectangle(
+    target.selection,
+    displayed,
+    columns,
+  );
+  if (!selection) return null;
+
+  return {
+    path: target.path,
+    rows: selection.rows,
+    columns: selection.columns,
+  };
+}
+
+async function buildGridClipboardTable(
+  selection: GridCopySelection,
+): Promise<GridClipboardTable> {
+  const copyColumns: GridCopyColumn[] = [];
+
+  for (const column of selection.columns) {
+    const copy = column.copy ?? defaultGridCopyColumns;
+    const produced = await copy({
+      path: selection.path,
+      column,
+      rows: selection.rows,
+    });
+    copyColumns.push(...produced);
+  }
+
+  return {
+    headers: uniqueCopyHeaders(
+      copyColumns.map((copyColumn) => copyColumn.header),
+    ),
+    rows: selection.rows.map((row, rowIndex) =>
+      copyColumns.map((copyColumn) => copyColumn.valueAt(row, rowIndex)),
+    ),
+  };
+}
+
+function serializeGridClipboardTableToCsv(
+  table: GridClipboardTable,
+  options: GridCopyCsvOptions,
+): string {
+  const lines: string[] = [];
+  if (options.includeHeaders) {
+    lines.push(csvRow(table.headers));
+  }
+  for (const row of table.rows) {
+    lines.push(csvRow(row));
+  }
+  return lines.join("\n");
+}
+
+function defaultGridCopyColumns({
+  column,
+}: {
+  column: ColumnSchema;
+}): readonly GridCopyColumn[] {
+  return [
+    {
+      header: column.id,
+      valueAt: (row) => row.columns[column.id],
+    },
+  ];
+}
+
+function uniqueCopyHeaders(headers: readonly string[]): string[] {
+  const countsByHeader = new Map<string, number>();
+  return headers.map((header) => {
+    const count = countsByHeader.get(header) ?? 0;
+    const nextCount = count + 1;
+    countsByHeader.set(header, nextCount);
+    return count === 0 ? header : `${header}_${nextCount}`;
+  });
+}
+
+function safeRead<T>(read: () => T): T | null {
+  try {
+    return read();
+  } catch {
+    return null;
+  }
+}

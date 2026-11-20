@@ -1,0 +1,255 @@
+/* Popovers, menus, tooltips, the checkbox, and the combobox the column
+   preset builds on Base UI.
+
+   These rules sit in the nuagrid.parts layer, below nuagrid.grid, so a class
+   the preset passes in (a popover's width or padding, say) takes precedence
+   over them. An app's own unlayered CSS overrides both. Every rule sets the
+   box model it relies on, so the parts look the same with or without a CSS
+   reset in the app. */
+
+@layer nuagrid.theme, nuagrid.parts, nuagrid.grid;
+
+@layer nuagrid.parts {
+  .positioner {
+    isolation: isolate;
+    outline-style: none;
+    z-index: var(--nua-z-popover);
+  }
+
+  /* The surface shared by popovers, menus, and the combobox list. */
+  .floatingSurface {
+    background-color: var(--nua-surface);
+    border: 1px solid var(--nua-border);
+    box-shadow: var(--nua-shadow-elevated);
+    box-sizing: border-box;
+    color: var(--nua-fg);
+    outline-style: none;
+  }
+
+  /* Popups fade in and out. Scale, and for a sliding popup the offset toward
+     its anchor, are set while Base UI marks the popup as starting or ending,
+     but only opacity is transitioned. */
+  .animatedPopup {
+    transition-duration: 150ms;
+    transition-property: opacity, transform;
+    transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  }
+
+  .animatedPopup[data-starting-style],
+  .animatedPopup[data-ending-style] {
+    opacity: 0;
+    scale: 0.95;
+  }
+
+  .slidingPopup[data-side="bottom"]:is(
+      [data-starting-style],
+      [data-ending-style]
+    ) {
+    translate: 0 -0.5rem;
+  }
+
+  .slidingPopup[data-side="left"]:is(
+      [data-starting-style],
+      [data-ending-style]
+    ) {
+    translate: 0.5rem 0;
+  }
+
+  .slidingPopup[data-side="right"]:is(
+      [data-starting-style],
+      [data-ending-style]
+    ) {
+    translate: -0.5rem 0;
+  }
+
+  .slidingPopup[data-side="top"]:is(
+      [data-starting-style],
+      [data-ending-style]
+    ) {
+    translate: 0 0.5rem;
+  }
+
+  .popoverContent {
+    border-radius: var(--nua-radius-xl);
+    padding: 16px;
+    width: 18rem;
+    z-index: var(--nua-z-popover);
+  }
+
+  .contextMenuContent {
+    border-radius: var(--nua-radius-lg);
+    min-width: 9rem;
+    overflow: hidden;
+    padding: 4px;
+    z-index: var(--nua-z-popover);
+  }
+
+  .tooltipContent {
+    background-color: var(--nua-tooltip-background);
+    border-radius: var(--nua-radius-lg);
+    box-shadow: var(--nua-shadow-elevated);
+    box-sizing: border-box;
+    color: var(--nua-tooltip-color);
+    font-size: var(--nua-font-size-meta);
+    outline-style: none;
+    overflow: hidden;
+    padding: 6px 12px;
+    z-index: var(--nua-z-popover);
+  }
+
+  /* A row in a menu or a combobox list. */
+  .menuItem {
+    align-items: center;
+    border-radius: var(--nua-radius-sm);
+    box-sizing: border-box;
+    cursor: default;
+    display: flex;
+    font-size: var(--nua-font-size-menu);
+    outline-style: none;
+    padding: 6px 8px;
+    position: relative;
+    user-select: none;
+  }
+
+  .menuItem[data-highlighted] {
+    background-color: var(--nua-row-hover);
+    color: var(--nua-fg);
+  }
+
+  .menuItem[data-disabled] {
+    opacity: 0.5;
+    pointer-events: none;
+  }
+
+  .checkbox {
+    background-color: transparent;
+    border: 1px solid var(--nua-checkbox-color);
+    border-radius: var(--nua-radius-sm);
+    box-sizing: border-box;
+    color: inherit;
+    flex-shrink: 0;
+    height: 16px;
+    margin: 0;
+    padding: 0;
+    width: 16px;
+  }
+
+  .checkbox:focus-visible {
+    box-shadow: 0 0 0 1px var(--nua-accent);
+    outline-style: none;
+  }
+
+  .checkbox[data-disabled] {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+
+  .checkbox[data-checked],
+  .checkbox[data-indeterminate] {
+    background-color: var(--nua-checkbox-color);
+    color: var(--nua-checkbox-check-color);
+  }
+
+  .checkboxIndicator {
+    align-items: center;
+    color: currentColor;
+    display: flex;
+    justify-content: center;
+  }
+
+  .checkboxIcon {
+    height: 16px;
+    width: 16px;
+  }
+
+  /* The combobox a cell editor opens. Its input fills the cell, so the input
+     group drops a standalone control's height, border, and rounding. */
+  .comboboxInputGroup {
+    align-items: center;
+    background-color: transparent;
+    border: 0 solid var(--nua-border);
+    border-radius: 0;
+    box-shadow: none;
+    box-sizing: border-box;
+    display: flex;
+    height: 100%;
+    transition-duration: 150ms;
+    transition-property:
+      color, background-color, border-color, outline-color,
+      text-decoration-color, fill, stroke;
+    transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+    width: 100%;
+  }
+
+  .comboboxInputGroup:focus-within {
+    box-shadow: 0 0 0 1px var(--nua-accent);
+  }
+
+  .comboboxInputGroup[data-disabled] {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+
+  .comboboxInput {
+    background-color: transparent;
+    box-sizing: border-box;
+    flex: 1 1 0%;
+    font-size: var(--nua-font-size);
+    height: 100%;
+    min-width: 0;
+    outline-style: none;
+    padding: 0 12px;
+  }
+
+  .comboboxInput::placeholder {
+    color: var(--nua-fg-muted);
+  }
+
+  .comboboxInput:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+
+  .comboboxPopup {
+    border-radius: var(--nua-radius-lg);
+    min-width: var(--anchor-width);
+    overflow: hidden;
+    padding: 0;
+    width: auto;
+  }
+
+  .comboboxEmpty {
+    font-size: var(--nua-font-size);
+    padding-block: 24px;
+    text-align: center;
+  }
+
+  .comboboxEmpty:empty {
+    padding-block: 0;
+  }
+
+  .comboboxList {
+    box-sizing: border-box;
+    max-height: 16rem;
+    overflow-x: hidden;
+    overflow-y: auto;
+    padding: 4px;
+  }
+
+  .comboboxItem {
+    gap: 8px;
+    padding-right: 32px;
+    width: 100%;
+  }
+
+  .comboboxItemIndicator {
+    color: var(--nua-fg-muted);
+    position: absolute;
+    right: 8px;
+  }
+
+  .comboboxItemIndicator svg {
+    height: 14px;
+    width: 14px;
+  }
+}

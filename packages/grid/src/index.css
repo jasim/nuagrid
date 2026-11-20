@@ -1,0 +1,146 @@
+/* Nuagrid's stylesheet: theme tokens, then the grid's own rules.
+
+   Import this file once, from the app's CSS or its entry module:
+
+     @import "@nuagrid/grid/index.css";
+
+   The grid needs no CSS framework and no reset. Every rule sits in a cascade
+   layer named nuagrid, so an app's own unlayered CSS overrides any of them,
+   whatever the selector's specificity. Inside it, nuagrid.theme holds the
+   token defaults below, nuagrid.parts the popovers, menus, and cell bodies,
+   and nuagrid.grid the grid's layout and chrome, each taking precedence over
+   the one before.
+
+   Theme tokens are the --nua-* custom properties below. Override them on
+   :root, or on any element that contains a grid:
+
+     :root {
+       --nua-accent: #2563eb;
+       --nua-font-size: 14px;
+     }
+
+   The colors follow the operating system's dark mode. Set data-theme="dark"
+   or class="dark" on an element to force the dark colors inside it, and
+   data-theme="light" or class="light" to force the light ones. */
+
+@layer nuagrid.theme, nuagrid.parts, nuagrid.grid;
+
+@layer nuagrid.theme {
+  :root {
+    /* Type */
+    --nua-font-mono: ui-monospace, monospace;
+    --nua-font-size: 13px; /* cell text */
+    --nua-font-size-data: 12px; /* dates, numbers, ids, nested level labels */
+    --nua-font-size-menu: 11.5px; /* menu and list items */
+    --nua-font-size-meta: 11px; /* tooltips */
+    --nua-font-size-label: 10.5px; /* column headers */
+    --nua-font-size-tiny: 9px; /* sort indicators, summary labels */
+    --nua-header-font-weight: 760;
+    --nua-header-letter-spacing: 0.06em;
+
+    /* Density */
+    --nua-row-height: 32px;
+    --nua-header-height: 29px;
+    --nua-cell-padding: 0 10px;
+    --nua-header-cell-padding: 0 10px;
+    --nua-row-header-column-width: 40px;
+    --nua-nested-row-header-column-width: 30px;
+    --nua-nested-cell-min-height: 31px;
+    --nua-nested-indent: 58px; /* the first nested level */
+    --nua-nested-indent-deep: 46px; /* every level below that */
+    --nua-tree-indent: 18px;
+
+    /* Shape */
+    --nua-radius-sm: 3px;
+    --nua-radius-lg: 8px;
+    --nua-radius-xl: 10px;
+
+    /* Stacking, within the grid and for the popups it opens */
+    --nua-z-row-indicator: 1;
+    --nua-z-cell-focus: 2;
+    --nua-z-editor: 10;
+    --nua-z-header: 20;
+    --nua-z-header-popover: 30;
+    --nua-z-popover: 50;
+  }
+
+  :root,
+  [data-theme="light"],
+  .light {
+    --nua-surface: #ffffff;
+    --nua-fg: #111111;
+    --nua-fg-muted: #71717a;
+    --nua-fg-subtle: #a1a1aa;
+    --nua-border: #e4e4e7;
+    --nua-border-strong: #d4d4d8;
+    --nua-border-soft: #eeeeef;
+    --nua-row-hover: #f4f4f5;
+    --nua-selection: #eeeeee;
+    --nua-accent: #8b5d3c;
+    --nua-focus-ring: rgb(139 93 60 / 0.42);
+    --nua-link: #1f6fb0;
+    --nua-loading-bar: #2f6f9f;
+    --nua-positive: #1a4d2e;
+    --nua-negative: #8b2f2f;
+    --nua-numeric-negative: var(--nua-negative);
+    --nua-tooltip-background: var(--nua-fg);
+    --nua-tooltip-color: var(--nua-surface);
+    --nua-checkbox-color: var(--nua-fg);
+    --nua-checkbox-check-color: var(--nua-surface);
+    --nua-shadow-elevated:
+      0 8px 24px rgb(0 0 0 / 0.12), 0 1px 2px rgb(0 0 0 / 0.08);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"], .light) {
+      --nua-surface: #14150f;
+      --nua-fg: #e8e6d8;
+      --nua-fg-muted: #9a998a;
+      --nua-fg-subtle: #6a6a5c;
+      --nua-border: #2a2b22;
+      --nua-border-strong: #3d3e32;
+      --nua-border-soft: #202119;
+      --nua-row-hover: #1a1b13;
+      --nua-selection: #3a2a1e;
+      --nua-accent: #dca86b;
+      --nua-focus-ring: rgb(220 168 107 / 0.42);
+      --nua-link: #6dc0e0;
+      --nua-loading-bar: #6fb6df;
+      --nua-positive: #7bc67b;
+      --nua-negative: #e08070;
+      --nua-numeric-negative: var(--nua-negative);
+      --nua-tooltip-background: var(--nua-fg);
+      --nua-tooltip-color: var(--nua-surface);
+      --nua-checkbox-color: var(--nua-fg);
+      --nua-checkbox-check-color: var(--nua-surface);
+      --nua-shadow-elevated:
+        0 8px 24px rgb(0 0 0 / 0.5), 0 1px 2px rgb(0 0 0 / 0.4);
+    }
+  }
+
+  [data-theme="dark"],
+  .dark {
+    --nua-surface: #14150f;
+    --nua-fg: #e8e6d8;
+    --nua-fg-muted: #9a998a;
+    --nua-fg-subtle: #6a6a5c;
+    --nua-border: #2a2b22;
+    --nua-border-strong: #3d3e32;
+    --nua-border-soft: #202119;
+    --nua-row-hover: #1a1b13;
+    --nua-selection: #3a2a1e;
+    --nua-accent: #dca86b;
+    --nua-focus-ring: rgb(220 168 107 / 0.42);
+    --nua-link: #6dc0e0;
+    --nua-loading-bar: #6fb6df;
+    --nua-positive: #7bc67b;
+    --nua-negative: #e08070;
+    --nua-numeric-negative: var(--nua-negative);
+    --nua-tooltip-background: var(--nua-fg);
+    --nua-tooltip-color: var(--nua-surface);
+    --nua-checkbox-color: var(--nua-fg);
+    --nua-checkbox-check-color: var(--nua-surface);
+    --nua-shadow-elevated:
+      0 8px 24px rgb(0 0 0 / 0.5), 0 1px 2px rgb(0 0 0 / 0.4);
+  }
+}
