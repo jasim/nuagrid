@@ -1,6 +1,10 @@
 import type {
+  FilterQueryCapability,
   GridDataSource,
   LevelDataSource,
+  LevelQueryCapabilities,
+  SortQueryCapability,
+  WriteCapability,
 } from "../src/core/data-sources/types";
 import type { GridEvents } from "../src/core/runtime/emitter";
 import type { GridRuntime } from "../src/core/runtime/runtime";
@@ -12,7 +16,6 @@ export type BenchCounters = {
   sourceSubscribeCalls: number;
   sourceSubscriberFires: number;
   sourceDisposeCalls: number;
-  sourceSetCellCalls: number;
   sourceApplyChangesCalls: number;
   sourceCreateNodeCalls: number;
   sourceRemoveNodeCalls: number;
@@ -36,6 +39,8 @@ export type BenchCounters = {
   hostPhantomRowCommittedEvents: number;
   hostPhantomRowCreateFailedEvents: number;
   hostCellActivationErrorEvents: number;
+  hostRowActivatedEvents: number;
+  hostTreeExpansionChangedEvents: number;
 };
 
 export function createBenchCounters(): BenchCounters {
@@ -46,7 +51,6 @@ export function createBenchCounters(): BenchCounters {
     sourceSubscribeCalls: 0,
     sourceSubscriberFires: 0,
     sourceDisposeCalls: 0,
-    sourceSetCellCalls: 0,
     sourceApplyChangesCalls: 0,
     sourceCreateNodeCalls: 0,
     sourceRemoveNodeCalls: 0,
@@ -70,6 +74,8 @@ export function createBenchCounters(): BenchCounters {
     hostPhantomRowCommittedEvents: 0,
     hostPhantomRowCreateFailedEvents: 0,
     hostCellActivationErrorEvents: 0,
+    hostRowActivatedEvents: 0,
+    hostTreeExpansionChangedEvents: 0,
   };
 }
 
@@ -88,6 +94,9 @@ export function instrumentGridDataSource(
         source.resolveChild(parentPath, parentRowKey, childLevelName),
         counters,
       );
+    },
+    canHaveChildRows(parentPath, node, childLevelName) {
+      return source.canHaveChildRows(parentPath, node, childLevelName);
     },
     dispose() {
       source.dispose();
@@ -122,6 +131,12 @@ export function eventCounters(counters: BenchCounters): {
     },
     cellActivationError: () => {
       counters.hostCellActivationErrorEvents++;
+    },
+    rowActivated: () => {
+      counters.hostRowActivatedEvents++;
+    },
+    treeExpansionChanged: () => {
+      counters.hostTreeExpansionChangedEvents++;
     },
   };
 }
@@ -174,7 +189,7 @@ function instrumentLevelDataSource(
   source: LevelDataSource,
   counters: BenchCounters,
 ): LevelDataSource {
-  const instrumented: LevelDataSource = {
+  const instrumented = {
     state() {
       counters.sourceStateCalls++;
       return source.state();
@@ -190,65 +205,70 @@ function instrumentLevelDataSource(
       counters.sourceDisposeCalls++;
       source.dispose();
     },
-  };
+  } satisfies LevelDataSource;
 
   const sourceQuery = source.query;
-  if (sourceQuery) {
-    const query: NonNullable<LevelDataSource["query"]> = {};
-    if (sourceQuery.sort) {
-      const sort = sourceQuery.sort;
-      query.sort = {
-        current: () => sort.current(),
-        set: (nextSort) => sort.set(nextSort),
-      };
-    }
-    if (sourceQuery.filter) {
-      const filter = sourceQuery.filter;
-      query.filter = {
-        current: () => filter.current(),
-        set: (nextFilter) => filter.set(nextFilter),
-      };
-    }
-    if (sourceQuery.refetch) {
-      const refetch = sourceQuery.refetch;
-      query.refetch = () => refetch();
-    }
-    if (query.sort || query.filter || query.refetch) {
-      instrumented.query = query;
-    }
-  }
-
   const sourceWrite = source.write;
-  if (sourceWrite) {
-    instrumented.write = {
-      setCell(rowKey, colId, value) {
-        counters.sourceSetCellCalls++;
-        sourceWrite.setCell(rowKey, colId, value);
-      },
-      applyChanges(changes) {
-        counters.sourceApplyChangesCalls++;
-        sourceWrite.applyChanges(changes);
-      },
-      createNode(node, atIndex) {
-        counters.sourceCreateNodeCalls++;
-        return sourceWrite.createNode(node, atIndex);
-      },
-      removeNode(rowKey) {
-        counters.sourceRemoveNodeCalls++;
-        return sourceWrite.removeNode(rowKey);
-      },
-      onReconcile(fn) {
-        counters.reconcileSubscribeCalls++;
-        return sourceWrite.onReconcile((event) => {
-          counters.reconcileSubscriberFires++;
-          fn(event);
-        });
-      },
-      ...(sourceWrite.canAppendRow
-        ? { canAppendRow: () => sourceWrite.canAppendRow!() }
-        : {}),
-    };
-  }
+  return {
+    ...instrumented,
+    ...(sourceQuery ? { query: instrumentQuery(sourceQuery) } : {}),
+    ...(sourceWrite ? { write: instrumentWrite(sourceWrite, counters) } : {}),
+  };
+}
 
-  return instrumented;
+function instrumentQuery(
+  query: LevelQueryCapabilities,
+): LevelQueryCapabilities {
+  const { sort, filter, refetch } = query;
+  return {
+    ...(sort
+      ? {
+          sort: {
+            current: () => sort.current(),
+            set: (nextSort) => sort.set(nextSort),
+          } satisfies SortQueryCapability,
+        }
+      : {}),
+    ...(filter
+      ? {
+          filter: {
+            current: () => filter.current(),
+            set: (nextFilter) => filter.set(nextFilter),
+          } satisfies FilterQueryCapability<unknown>,
+        }
+      : {}),
+    ...(refetch ? { refetch: () => refetch() } : {}),
+  };
+}
+
+function instrumentWrite(
+  write: WriteCapability,
+  counters: BenchCounters,
+): WriteCapability {
+  const { addSavedNode, canAppendRow } = write;
+  return {
+    applyChanges(changes) {
+      counters.sourceApplyChangesCalls++;
+      write.applyChanges(changes);
+    },
+    createNode(node, atIndex) {
+      counters.sourceCreateNodeCalls++;
+      return write.createNode(node, atIndex);
+    },
+    removeNode(rowKey) {
+      counters.sourceRemoveNodeCalls++;
+      return write.removeNode(rowKey);
+    },
+    onReconcile(fn) {
+      counters.reconcileSubscribeCalls++;
+      return write.onReconcile((event) => {
+        counters.reconcileSubscriberFires++;
+        fn(event);
+      });
+    },
+    ...(addSavedNode
+      ? { addSavedNode: (node, atIndex) => addSavedNode(node, atIndex) }
+      : {}),
+    ...(canAppendRow ? { canAppendRow: () => canAppendRow() } : {}),
+  };
 }

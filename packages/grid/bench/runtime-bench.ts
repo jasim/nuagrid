@@ -12,6 +12,8 @@ import { inMemoryGridDataSource } from "../src/core/data-sources/memory/in-memor
 import { childPath } from "../src/core/types/identity";
 import { CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION } from "../src/core/types/interaction";
 import type { RowId } from "../src/core/types/identity";
+import { rowCanExpand } from "../src/core/types/capabilities";
+import type { TreeNode } from "../src/core/types/level-row";
 import {
   buildBenchDataset,
   type BenchDataset,
@@ -348,7 +350,7 @@ function expandFirstBranch(runtime: GridRuntime): void {
   const root = runtime.root;
   const first = firstRowId(root);
   if (!first) return;
-  root.expand(first);
+  root.childLevels?.expand(first);
 }
 
 function expandAll(runtime: GridRuntime): void {
@@ -357,8 +359,8 @@ function expandAll(runtime: GridRuntime): void {
     const level = queue[cursor];
     if (level.schema.childLevels.length === 0) continue;
     for (const row of level.displayedRows().rows) {
-      if (row.kind !== "data" || !row.hasChildren) continue;
-      level.expand(row.id);
+      if (!rowCanExpand(row) || !hasChildRows(row.source)) continue;
+      level.childLevels?.expand(row.id);
       for (const childLevelName of level.schema.childLevels) {
         queue.push(
           runtime.level(
@@ -368,6 +370,14 @@ function expandAll(runtime: GridRuntime): void {
       }
     }
   }
+}
+
+// The datasets are read-only, so a row can expand only when the in-memory
+// source holds child rows for it.
+function hasChildRows(node: TreeNode): boolean {
+  return Object.values(node.children ?? {}).some((rows) =>
+    Array.isArray(rows) ? rows.length > 0 : rows !== undefined,
+  );
 }
 
 function performMoveCell(runtime: GridRuntime): void {
@@ -470,9 +480,11 @@ function performExpansionLifecycle(runtime: GridRuntime): void {
   const level = runtime.root;
   const row = firstRowId(level);
   if (!row) return;
-  level.toggleExpand(row);
-  level.toggleExpand(row);
-  level.toggleExpand(row);
+  const childLevels = level.childLevels;
+  if (!childLevels) return;
+  childLevels.toggle(row);
+  childLevels.toggle(row);
+  childLevels.toggle(row);
   expandAll(runtime);
 }
 

@@ -1,0 +1,9 @@
+{
+  // The benchmarks run in Node through tsx, so they typecheck with Node's
+  // globals; the package's own sources do not.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": ["."]
+}
