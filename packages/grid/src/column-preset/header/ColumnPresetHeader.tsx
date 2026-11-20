@@ -15,7 +15,8 @@ import {
   useLevelSnapshot,
 } from "../../core/react/GridRuntimeProvider";
 import { titleCaseIdentifier } from "@sapporta/shared/labels";
-import { cn, Popover, PopoverContent, PopoverTrigger } from "@sapporta/ui";
+import { cn } from "../../core/react/internal/class-names";
+import { Popover, PopoverContent, PopoverTrigger } from "../primitives/popover";
 import { meta, preset, presetRuntime } from "../preset";
 import {
   clampColumnPixelWidth,

@@ -16,29 +16,29 @@ import {
 import { createPortal } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { GridCopyContextMenu } from "./GridCopyContextMenu";
-import { GridRuntimeProvider } from "./GridRuntimeProvider";
+import { GridRuntimeProvider } from "../core/react/GridRuntimeProvider";
 import {
   createGridRuntime,
   runtimeInternalsFor,
   type GridRuntime,
-} from "../runtime/runtime";
-import { inMemoryGridDataSource } from "../data-sources/memory/in-memory-grid-source";
-import { rootPath } from "../types/identity";
-import { makeRowId, type ColId, type RowId } from "../types/identity";
-import type { ColumnSchema, GridSchema } from "../types/schema";
-import type { TreeNode } from "../types/level-row";
-import { CELL_GRID_WITH_ACTIVE_ROW } from "../types/interaction";
+} from "../core/runtime/runtime";
+import { inMemoryGridDataSource } from "../core/data-sources/memory/in-memory-grid-source";
+import { rootPath } from "../core/types/identity";
+import { makeRowId, type ColId, type RowId } from "../core/types/identity";
+import type { ColumnSchema, GridSchema } from "../core/types/schema";
+import type { TreeNode } from "../core/types/level-row";
+import { CELL_GRID_WITH_ACTIVE_ROW } from "../core/types/interaction";
 import {
   gridCellIdentityAttrs,
   gridRootIdentityAttrs,
   gridRowIdentityAttrs,
-} from "./internal/dom-targets";
+} from "../core/react/internal/dom-targets";
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-vi.mock("@sapporta/ui/context-menu", async () => {
+vi.mock("./primitives/context-menu", async () => {
   const { createElement: h } =
     await vi.importActual<typeof import("react")>("react");
 

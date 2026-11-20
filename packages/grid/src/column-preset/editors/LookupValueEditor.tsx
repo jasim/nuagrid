@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check } from "lucide-react";
 import type { CellEditorProps } from "../../core/types/schema";
-import { Combobox, comboboxClassNames } from "@sapporta/ui";
-import { cn } from "@sapporta/ui/cn";
+import { Combobox, editorComboboxClassNames } from "../primitives/combobox";
 import {
   isLookupValue,
   lookupValueEquals,
@@ -109,21 +108,13 @@ export function LookupValueEditor(props: CellEditorProps) {
           if (!open && details.reason === "escape-key") props.cancel();
         }}
       >
-        <Combobox.InputGroup
-          className={cn(
-            comboboxClassNames.inputGroup,
-            "h-full rounded-none border-0 bg-transparent shadow-none",
-          )}
-        >
+        <Combobox.InputGroup className={editorComboboxClassNames.inputGroup}>
           <Combobox.Input
             ref={inputRef}
             // The current value is the first option; the placeholder names it
             // too, so the cell keeps showing it while the search is empty.
             placeholder={selectedEntry?.label ?? "Search…"}
-            className={cn(
-              comboboxClassNames.input,
-              "h-full py-0 text-sap-body",
-            )}
+            className={editorComboboxClassNames.input}
             data-grid-part="editor-input"
           />
         </Combobox.InputGroup>
@@ -131,26 +122,19 @@ export function LookupValueEditor(props: CellEditorProps) {
           <Combobox.Positioner
             align="start"
             sideOffset={4}
-            className={comboboxClassNames.positioner}
+            className={editorComboboxClassNames.positioner}
           >
-            <Combobox.Popup
-              className={cn(
-                comboboxClassNames.popup,
-                "w-auto min-w-(--anchor-width)",
-              )}
-            >
-              <Combobox.Empty className={comboboxClassNames.empty}>
+            <Combobox.Popup className={editorComboboxClassNames.popup}>
+              <Combobox.Empty className={editorComboboxClassNames.empty}>
                 No results.
               </Combobox.Empty>
-              <Combobox.List
-                className={cn(comboboxClassNames.list, "max-h-64")}
-              >
+              <Combobox.List className={editorComboboxClassNames.list}>
                 {(entry: LookupEntry) => (
                   <Combobox.Item
                     key={lookupValueKey(entry.value)}
                     value={entry}
                     disabled={entry.disabled}
-                    className={comboboxClassNames.item}
+                    className={editorComboboxClassNames.item}
                   >
                     {renderEntry
                       ? renderEntry({
@@ -164,7 +148,7 @@ export function LookupValueEditor(props: CellEditorProps) {
                         })
                       : entry.label}
                     <Combobox.ItemIndicator
-                      className={comboboxClassNames.itemIndicator}
+                      className={editorComboboxClassNames.itemIndicator}
                     >
                       <Check aria-hidden />
                     </Combobox.ItemIndicator>

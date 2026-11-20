@@ -75,8 +75,8 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@base-ui/react": "^1.6.0",
     "@sapporta/shared": "workspace:*",
-    "@sapporta/ui": "workspace:*",
     "lucide-react": "^1.21.0"
   },
   "peerDependencies": {

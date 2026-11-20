@@ -380,6 +380,11 @@
 //     menus). Consumer-side: they live outside `grid/`, attach data via
 //     `column.meta`, and supply `renderCell` / `edit` / activation /
 //     context-menu contributors.
+//   - UI library components (menus, popovers, tooltips). GridCore renders
+//     plain DOM. A copy menu attaches from outside: it resolves the cells
+//     under the pointer with `prepareGridCopyTarget` and writes them with
+//     `serializeGridCopyTargetToCsv`. ColumnPreset's `GridCopyContextMenu`
+//     is one such menu.
 //
 // =====================================================================
 
@@ -405,7 +410,6 @@ export {
 
 export {
   GridRuntimeProvider,
-  GridCopyContextMenu,
   useGridRuntimeEffect,
   useGridActiveRow,
   useActiveCell,
@@ -438,10 +442,10 @@ export {
   type GridSelectionSummaryContext,
   type GridLevelChrome,
   type GridPresentation,
-  type GridCopyContextMenuProps,
 } from "./react";
 
 export {
+  prepareGridCopyTarget,
   serializeGridCopyTargetToCsv,
   serializeGridCopyTargetToTsv,
   parseClipboardTable,

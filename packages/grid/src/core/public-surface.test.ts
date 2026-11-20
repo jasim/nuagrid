@@ -121,7 +121,8 @@ describe("grid public surface", () => {
 
     expect(typeof mod.createGridRuntime).toBe("function");
     expect(typeof mod.GridRuntimeProvider).toBe("function");
-    expect(typeof mod.GridCopyContextMenu).toBe("function");
+    expect(typeof mod.prepareGridCopyTarget).toBe("function");
+    expect(mod).not.toHaveProperty("GridCopyContextMenu");
     expect(typeof mod.serializeGridCopyTargetToCsv).toBe("function");
     expect(typeof mod.resolveCellSelectionRectangle).toBe("function");
     expect(typeof mod.useGridRuntimeEffect).toBe("function");

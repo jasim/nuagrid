@@ -2,7 +2,7 @@ import type { ColId } from "../core/types/identity";
 import type { ColumnSchema } from "../core/types/schema";
 import type { ColumnWidth } from "./types";
 import { column } from "./columns";
-import { Checkbox } from "@sapporta/ui";
+import { Checkbox } from "./primitives/checkbox";
 import { useGridRuntime } from "../core/react/GridRuntimeProvider";
 import { useCurrentRowInteractionStatus } from "../core/react/cells/GridRow";
 import styles from "./sapporta-preset.module.css";

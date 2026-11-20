@@ -74,5 +74,9 @@ export {
   type PresetCellProps,
 } from "./cells/TextCell";
 export { CellTooltip, type CellTooltipProps } from "./cells/CellTooltip";
+export {
+  GridCopyContextMenu,
+  type GridCopyContextMenuProps,
+} from "./GridCopyContextMenu";
 export { chrome } from "./header/chrome";
 export { ColumnPresetHeader } from "./header/ColumnPresetHeader";

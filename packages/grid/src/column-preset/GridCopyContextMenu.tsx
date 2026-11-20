@@ -4,11 +4,13 @@ import {
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuTrigger,
-} from "@sapporta/ui/context-menu";
-import { serializeGridCopyTargetToCsv, type GridCopyTarget } from "../copy";
-import { prepareGridCopyTarget } from "../copy/target";
-import { useGridRuntime } from "./GridRuntimeProvider";
-import { eventTargetIsWithin } from "./internal/dom-targets";
+} from "./primitives/context-menu";
+import {
+  prepareGridCopyTarget,
+  serializeGridCopyTargetToCsv,
+  useGridRuntime,
+  type GridCopyTarget,
+} from "../core";
 
 export type GridCopyContextMenuProps = {
   children: ReactNode;
@@ -105,5 +107,19 @@ export function GridCopyContextMenu({
         {renderExtraItems?.(menuTarget)}
       </ContextMenuContent>
     </ContextMenu>
+  );
+}
+
+// A dialog opened from a cell is rendered elsewhere in the document, yet React
+// still sends its events through the grid. Only targets inside the trigger's
+// own DOM subtree belong to the grid.
+function eventTargetIsWithin(
+  target: EventTarget | null,
+  currentTarget: Node,
+): boolean {
+  return (
+    typeof Node !== "undefined" &&
+    target instanceof Node &&
+    currentTarget.contains(target)
   );
 }

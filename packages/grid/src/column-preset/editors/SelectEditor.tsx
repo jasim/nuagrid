@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Check } from "lucide-react";
-import { Combobox, comboboxClassNames } from "@sapporta/ui";
-import { cn } from "@sapporta/ui/cn";
+import { Combobox, editorComboboxClassNames } from "../primitives/combobox";
 import type { CellEditorProps } from "../../core/types/schema";
 import { presetRuntime } from "../preset";
 
@@ -60,19 +59,11 @@ export function SelectEditor(props: CellEditorProps) {
           if (!open && details.reason === "escape-key") props.cancel();
         }}
       >
-        <Combobox.InputGroup
-          className={cn(
-            comboboxClassNames.inputGroup,
-            "h-full rounded-none border-0 bg-transparent shadow-none",
-          )}
-        >
+        <Combobox.InputGroup className={editorComboboxClassNames.inputGroup}>
           <Combobox.Input
             ref={inputRef}
             placeholder="Search…"
-            className={cn(
-              comboboxClassNames.input,
-              "h-full py-0 text-sap-body",
-            )}
+            className={editorComboboxClassNames.input}
             data-grid-part="editor-input"
           />
         </Combobox.InputGroup>
@@ -80,29 +71,22 @@ export function SelectEditor(props: CellEditorProps) {
           <Combobox.Positioner
             align="start"
             sideOffset={4}
-            className={comboboxClassNames.positioner}
+            className={editorComboboxClassNames.positioner}
           >
-            <Combobox.Popup
-              className={cn(
-                comboboxClassNames.popup,
-                "w-auto min-w-(--anchor-width)",
-              )}
-            >
-              <Combobox.Empty className={comboboxClassNames.empty}>
+            <Combobox.Popup className={editorComboboxClassNames.popup}>
+              <Combobox.Empty className={editorComboboxClassNames.empty}>
                 No results.
               </Combobox.Empty>
-              <Combobox.List
-                className={cn(comboboxClassNames.list, "max-h-64")}
-              >
+              <Combobox.List className={editorComboboxClassNames.list}>
                 {(option, index) => (
                   <Combobox.Item
                     key={index}
                     value={option}
-                    className={comboboxClassNames.item}
+                    className={editorComboboxClassNames.item}
                   >
                     {option.label}
                     <Combobox.ItemIndicator
-                      className={comboboxClassNames.itemIndicator}
+                      className={editorComboboxClassNames.itemIndicator}
                     >
                       <Check aria-hidden />
                     </Combobox.ItemIndicator>

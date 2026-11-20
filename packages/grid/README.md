@@ -1,9 +1,10 @@
 # @nuagrid/grid
 
 `@nuagrid/grid` provides the Sapporta grid runtime, React grid components,
-column presets, and lookup cache primitives. The package uses `@sapporta/ui`
-for generic UI primitives. Application routes and server contracts remain in
-the host application.
+column presets, and lookup cache primitives. GridCore renders plain DOM and
+uses no UI library; the column presets build their menus, popovers, tooltips,
+checkboxes, and comboboxes on `@base-ui/react`. Application routes and server
+contracts remain in the host application.
 
 ## Runtime
 

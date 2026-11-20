@@ -13,7 +13,7 @@ import {
   gridRootIdentityAttrs,
 } from "./internal/dom-targets";
 import styles from "./grid.module.css";
-import { cn } from "@sapporta/ui";
+import { cn } from "./internal/class-names";
 import { runtimeInternalsFor } from "../runtime/runtime";
 import { useGridClipboard } from "./internal/use-grid-clipboard";
 

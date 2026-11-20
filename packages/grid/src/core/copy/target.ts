@@ -38,6 +38,14 @@ export function resolveGridCopyTargetFromActiveCell(
   return selectionTargetForCursor(runtime, context) ?? singleCellTarget(cursor);
 }
 
+/**
+ * The cells a copy command opened on `eventTarget` takes, such as from a
+ * context menu: the selected range when the target cell is inside it,
+ * otherwise that cell alone, which becomes the active cell. A target outside
+ * every cell falls back to the active cell. Null when the grid is not in
+ * cell-grid mode or no cell applies. Pass the result to
+ * `serializeGridCopyTargetToCsv` when the command runs.
+ */
 export function prepareGridCopyTarget(
   runtime: GridRuntime,
   eventTarget: EventTarget | null,
