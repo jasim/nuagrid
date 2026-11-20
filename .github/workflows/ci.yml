@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Node that engines.node allows (pnpm 11 needs 22.13), and the
+        # current LTS.
+        node: ["22.13.0", "24"]
+    steps:
+      - uses: actions/checkout@v4
+
+      # Installs the pnpm version named by packageManager in package.json.
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm typecheck
+      - run: pnpm test
+      - name: Build the example
+        run: pnpm --filter @nuagrid/example-plain-vite build
+      - name: Build the documentation site
+        run: pnpm --filter site build
