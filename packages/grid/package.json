@@ -37,26 +37,26 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "sapporta:source": "./src/index.ts",
+      "nuagrid:source": "./src/index.ts",
       "default": "./dist/index.js"
     },
     "./column-preset": {
       "types": "./dist/column-preset/index.d.ts",
-      "sapporta:source": "./src/column-preset/index.ts",
+      "nuagrid:source": "./src/column-preset/index.ts",
       "default": "./dist/column-preset.js"
     },
     "./lookup": {
       "types": "./dist/lookup/index.d.ts",
-      "sapporta:source": "./src/lookup/index.ts",
+      "nuagrid:source": "./src/lookup/index.ts",
       "default": "./dist/lookup.js"
     },
     "./lookup/react": {
       "types": "./dist/lookup/react/index.d.ts",
-      "sapporta:source": "./src/lookup/react/index.ts",
+      "nuagrid:source": "./src/lookup/react/index.ts",
       "default": "./dist/lookup/react.js"
     },
     "./index.css": {
-      "sapporta:source": "./src/index.css",
+      "nuagrid:source": "./src/index.css",
       "default": "./dist/index.css"
     },
     "./package.json": "./package.json"

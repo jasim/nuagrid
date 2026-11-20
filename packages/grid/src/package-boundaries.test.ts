@@ -24,22 +24,6 @@ const distDir = path.join(packageRoot, "dist");
 const SOURCE_EXTENSIONS = /\.(?:[cm]?[jt]sx?|css)$/;
 const IGNORED_DIRS = new Set(["node_modules", "dist", "coverage", ".turbo"]);
 
-// Relative imports that leave the package today, each with the reason it is
-// allowed. The test fails when an entry no longer matches an import, so the
-// list cannot outlive the code it excuses.
-const ALLOWED_ESCAPING_IMPORTS: ReadonlyArray<{
-  readonly file: string;
-  readonly specifier: string;
-  readonly reason: string;
-}> = [
-  {
-    file: "vite.config.ts",
-    specifier: "../../scripts/sapporta-source-resolution",
-    reason:
-      "build tooling shared with the monorepo; it is not part of the published package",
-  },
-];
-
 type ImportRef = {
   /** Path relative to the package root, with `/` separators. */
   readonly file: string;
@@ -169,26 +153,11 @@ describe("package boundaries", () => {
   });
 
   it("keeps relative imports inside the package", () => {
-    const allowed = (ref: ImportRef) =>
-      ALLOWED_ESCAPING_IMPORTS.some(
-        (entry) => entry.file === ref.file && entry.specifier === ref.specifier,
-      );
     const escaping = packageImports.filter((ref) => {
       const target = resolvedTarget(ref);
       return target !== null && !isInside(target, packageRoot);
     });
-
-    expect(escaping.filter((ref) => !allowed(ref)).map(describeRef)).toEqual(
-      [],
-    );
-    for (const entry of ALLOWED_ESCAPING_IMPORTS) {
-      expect(
-        escaping.some(
-          (ref) => ref.file === entry.file && ref.specifier === entry.specifier,
-        ),
-        `stale allowance: ${entry.file} no longer imports "${entry.specifier}"`,
-      ).toBe(true);
-    }
+    expect(escaping.map(describeRef)).toEqual([]);
   });
 
   it("keeps GridCore free of ColumnPreset, lookup, and UI libraries", () => {

@@ -3,10 +3,10 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",
-    // Resolve workspace @sapporta/* imports through package.json exports.
-    // The private sapporta:source branch points TypeScript at source files;
-    // published consumers still use the normal built default branch.
-    "customConditions": ["sapporta:source"],
+    // Resolve the package's own @nuagrid/grid imports through package.json
+    // exports. The private nuagrid:source branch points TypeScript at source
+    // files; published consumers still use the normal built default branch.
+    "customConditions": ["nuagrid:source"],
     "jsx": "react-jsx",
     "strict": true,
     "esModuleInterop": true,
