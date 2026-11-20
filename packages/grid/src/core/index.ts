@@ -461,8 +461,11 @@ export {
   filterTreeSourceNodes,
   sortSourceNodes,
   sliceSourceNodes,
+  ancestor,
 } from "./data-sources";
 export type {
+  AncestorEntry,
+  AncestorChain,
   GridDataSource,
   LevelStatus,
   LevelSnapshot,

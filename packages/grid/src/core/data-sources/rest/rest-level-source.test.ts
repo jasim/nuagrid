@@ -578,14 +578,37 @@ describe("restLevelSource — read-only / writable discrimination", () => {
     expect("applyChanges" in src).toBe(false);
   });
 
-  it("supplying any edit endpoint without all of {patchCells, insertNode, removeNode} throws at construction", () => {
+  it("patchCells alone exposes a write capability that refuses row changes", async () => {
+    const src = restLevelSource(
+      baseOpts({
+        patchCell: async () => ({ kind: "value", value: 0 }),
+      }),
+    );
+    const write = requireWrite(src);
+    expect(write.canAppendRow?.()).toBe(false);
+    await expect(
+      write.createNode({ rowKey: "n", levelName: "rows", columns: {} }),
+    ).rejects.toThrow(/no insertNode endpoint/);
+    await expect(write.removeNode("a")).rejects.toThrow(
+      /no removeNode endpoint/,
+    );
+  });
+
+  it("row endpoints without patchCells throw at construction", () => {
+    expect(() =>
+      restLevelSource(baseOpts({ removeNode: async () => {} })),
+    ).toThrow(/insertNode and removeNode require patchCells/);
+  });
+
+  it("canAppendRow without insertNode throws at construction", () => {
     expect(() =>
       restLevelSource(
         baseOpts({
           patchCell: async () => ({ kind: "value", value: 0 }),
+          canAppendRow: () => true,
         }),
       ),
-    ).toThrow(/all of \{patchCells, insertNode, removeNode\} must be wired/);
+    ).toThrow(/canAppendRow requires insertNode/);
   });
 
   it("patchCells with insertNode and removeNode exposes a write capability", () => {

@@ -196,19 +196,19 @@ export type RestLevelSourceOpts<F = unknown> = {
 export function restLevelSource<F = unknown>(
   opts: RestLevelSourceOpts<F>,
 ): LevelDataSource {
-  const editEndpoints = [
-    ["patchCells", opts.patchCells],
-    ["insertNode", opts.insertNode],
-    ["removeNode", opts.removeNode],
-  ] as const;
-  const present = editEndpoints.filter(([, e]) => e !== undefined);
-  const missing = editEndpoints.filter(([, e]) => e === undefined);
-  const writable = present.length > 0;
-  if (writable && missing.length > 0) {
-    const names = (endpoints: readonly (typeof editEndpoints)[number][]) =>
-      endpoints.map(([name]) => name).join(", ");
+  // `patchCells` makes a source writable. `insertNode` and `removeNode` are
+  // optional on top of it, so a grid that only edits cells needs no row
+  // endpoints. Both row endpoints and `canAppendRow` build on cell writes,
+  // and a new row needs `insertNode` to be saved.
+  const writable = opts.patchCells !== undefined;
+  if (!writable && (opts.insertNode || opts.removeNode)) {
     throw new Error(
-      `restLevelSource: when any edit endpoint is supplied, all of {${names(editEndpoints)}} must be wired (got ${names(present)}; missing ${names(missing)})`,
+      "restLevelSource: insertNode and removeNode require patchCells, because rows that can be added or removed must also be editable",
+    );
+  }
+  if (opts.canAppendRow && !opts.insertNode) {
+    throw new Error(
+      "restLevelSource: canAppendRow requires insertNode, because an appended row is saved through insertNode",
     );
   }
 
@@ -831,7 +831,12 @@ export function restLevelSource<F = unknown>(
   const createNode: WriteCapability["createNode"] = async (node, atIndex) => {
     const requestedNode = snapshotTreeNode(node, structuralSnapshots);
     rowKeyOfTreeNode(requestedNode, "restLevelSource.createNode input");
-    const responseNode = await opts.insertNode!({
+    if (!opts.insertNode) {
+      throw new Error(
+        "restLevelSource: this level has no insertNode endpoint, so rows cannot be added",
+      );
+    }
+    const responseNode = await opts.insertNode({
       node: requestedNode,
       atIndex,
     });
@@ -868,7 +873,12 @@ export function restLevelSource<F = unknown>(
   };
 
   const removeNode: WriteCapability["removeNode"] = async (rowKey) => {
-    await opts.removeNode!({ rowKey });
+    if (!opts.removeNode) {
+      throw new Error(
+        "restLevelSource: this level has no removeNode endpoint, so rows cannot be removed",
+      );
+    }
+    await opts.removeNode({ rowKey });
     if (disposed) return;
     const idx = findConfirmedIdx(rowKey);
     if (idx < 0) return;
