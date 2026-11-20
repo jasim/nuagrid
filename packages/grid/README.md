@@ -1,6 +1,6 @@
-# @sapporta/grid
+# @nuagrid/grid
 
-`@sapporta/grid` provides the Sapporta grid runtime, React grid components,
+`@nuagrid/grid` provides the Sapporta grid runtime, React grid components,
 column presets, and lookup cache primitives. The package uses `@sapporta/ui`
 for generic UI primitives. Application routes and server contracts remain in
 the host application.
@@ -23,7 +23,7 @@ import {
   makeRowId,
   type GridSchema,
   type TreeNode,
-} from "@sapporta/grid";
+} from "@nuagrid/grid";
 
 const schema = {
   rootLevel: "orders",
@@ -129,7 +129,7 @@ the field of `TreeNode.columns` that holds the parent's row key. A `null`,
 column the tree column: it adds the indentation and the chevron.
 
 ```ts
-import { withTreeColumn, type GridSchema } from "@sapporta/grid";
+import { withTreeColumn, type GridSchema } from "@nuagrid/grid";
 
 const schema = {
   rootLevel: "accounts",
@@ -208,7 +208,7 @@ import {
   rootPath,
   useGridActiveRow,
   type GridRuntime,
-} from "@sapporta/grid";
+} from "@nuagrid/grid";
 
 function OrdersGrid({ runtime }: { runtime: GridRuntime }) {
   const activeRow = useGridActiveRow(runtime);
@@ -232,11 +232,11 @@ and row selection events remain separate from derived selection snapshots.
 
 ## Advanced composition
 
-`@sapporta/grid/advanced` provides cursor and controller helpers for custom
+`@nuagrid/grid/advanced` provides cursor and controller helpers for custom
 grid renderers and interaction layers.
 
 ```ts
-import { controllerFor, cursorManagerFor } from "@sapporta/grid/advanced";
+import { controllerFor, cursorManagerFor } from "@nuagrid/grid/advanced";
 
 const cursors = cursorManagerFor(runtime);
 cursors.moveCellCursorTo({

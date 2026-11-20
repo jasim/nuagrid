@@ -1,7 +1,7 @@
 /* Sapporta grid Tailwind source hints.
 
    This package renders grid and column-preset components whose className
-   strings live inside @sapporta/grid rather than inside the consuming app.
+   strings live inside @nuagrid/grid rather than inside the consuming app.
    Tailwind v4 excludes node_modules from automatic content detection, so
    generated apps import this file to make their Tailwind pipeline scan the
    package's compiled JS for those utilities.

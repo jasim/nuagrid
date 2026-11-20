@@ -1,7 +1,7 @@
 # Grid Benchmarks
 
 The `bench` directory contains headless runtime benchmarks for
-`@sapporta/grid`. The package build reads production modules from `src`. The
+`@nuagrid/grid`. The package build reads production modules from `src`. The
 benchmark runner reads its datasets and instrumentation from this directory.
 Each generated `TreeNode` carries a stable path-derived `rowKey`.
 
@@ -10,13 +10,13 @@ Each generated `TreeNode` carries a stable path-derived `rowKey`.
 Run the headless runtime suite:
 
 ```bash
-pnpm --filter @sapporta/grid bench:runtime:gc -- --dataset regular
+pnpm --filter @nuagrid/grid bench:runtime:gc -- --dataset regular
 ```
 
 Emit JSON for plotting or regression checks:
 
 ```bash
-pnpm --filter @sapporta/grid bench:runtime:gc -- --dataset medium --bench interaction.commitCell --format json
+pnpm --filter @nuagrid/grid bench:runtime:gc -- --dataset medium --bench interaction.commitCell --format json
 ```
 
 Available datasets:

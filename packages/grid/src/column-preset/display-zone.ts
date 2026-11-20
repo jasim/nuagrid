@@ -37,7 +37,7 @@ export function displayTimeZone(): TimeZone {
         "was published. Call setDisplayTimeZone() once, before the first " +
         "grid renders. For example, setDisplayTimeZone(deviceTimeZone()) " +
         "shows times in the browser's own zone; both functions are exported " +
-        "from @sapporta/grid/column-preset.",
+        "from @nuagrid/grid/column-preset.",
     );
   }
   return zone;

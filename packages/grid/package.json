@@ -1,11 +1,12 @@
 {
-  "name": "@sapporta/grid",
+  "name": "@nuagrid/grid",
   "version": "0.10.1",
   "type": "module",
-  "description": "Sapporta grid runtime, React grid components, column presets, and lookup primitives.",
+  "description": "Nuagrid: a backend-agnostic React data grid — GridCore, column presets, and lookup primitives.",
   "keywords": [
-    "sapporta",
+    "nuagrid",
     "grid",
+    "data-grid",
     "react",
     "typescript"
   ],
@@ -14,9 +15,9 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/jasim/sapporta.git",
-    "directory": "packages/grid"
+    "directory": "packages/nuagrid"
   },
-  "homepage": "https://github.com/jasim/sapporta/tree/main/packages/grid#readme",
+  "homepage": "https://github.com/jasim/sapporta/tree/main/packages/nuagrid#readme",
   "bugs": {
     "url": "https://github.com/jasim/sapporta/issues"
   },

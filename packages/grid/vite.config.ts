@@ -20,8 +20,9 @@ export default defineConfig(({ command }) => {
         entryRoot: "src",
         include: ["src"],
         bundleTypes: false,
-        // Keep @sapporta/* imports as public package subpaths in emitted .d.ts.
-        aliasesExclude: [/^@sapporta\//],
+        // Keep @sapporta/* and @nuagrid/* imports as public package subpaths
+        // in emitted .d.ts.
+        aliasesExclude: [/^@(sapporta|nuagrid)\//],
       }),
     ],
     resolve: {
