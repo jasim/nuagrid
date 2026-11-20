@@ -1,4 +1,3 @@
-import { lookupEntryMatches } from "@sapporta/shared";
 import type {
   LookupEntry,
   LookupSubscription,
@@ -39,6 +38,66 @@ export type SearchLookup<
     request?: LookupSearchRequest,
   ): Promise<LookupSearchPage<TValue, TMeta>>;
 };
+
+/**
+ * Whether one entry matches the text typed into a search.
+ *
+ * `searchText` is the typed text with surrounding whitespace removed, and it
+ * is never empty: an empty search shows every entry without asking. `fields`
+ * names the `meta` fields the requesting picker displays beside the label,
+ * so a matcher can search the text a reader sees.
+ */
+export type LookupEntryMatcher<
+  TValue extends LookupValue = LookupValue,
+  TMeta = unknown,
+> = (
+  entry: LookupEntry<TValue, TMeta>,
+  searchText: string,
+  fields: readonly string[],
+) => boolean;
+
+export type StaticSearchLookupOptions<
+  TValue extends LookupValue = LookupValue,
+  TMeta = unknown,
+> = {
+  /**
+   * Decides which entries a search returns. Defaults to
+   * `lookupEntryContainsText`. Pass the rule your server's search follows,
+   * so that a list searched in the browser finds the same entries.
+   */
+  matches?: LookupEntryMatcher<TValue, TMeta>;
+};
+
+/**
+ * The default search rule: the text, ignoring case, appears inside the
+ * entry's label or inside one of the named `fields` of its `meta`. A field
+ * is searched when it holds a string, a number, a boolean or a bigint. For
+ * example, `"ada"` matches the label `"Ada Lovelace"`, and `"41"` matches an
+ * entry whose `meta.accountNumber` is `4102` when `fields` is
+ * `["accountNumber"]`.
+ */
+export function lookupEntryContainsText(
+  entry: LookupEntry,
+  searchText: string,
+  fields: readonly string[],
+): boolean {
+  const text = searchText.toLocaleLowerCase();
+  if (entry.label.toLocaleLowerCase().includes(text)) return true;
+  const meta = entry.meta;
+  if (typeof meta !== "object" || meta === null || Array.isArray(meta)) {
+    return false;
+  }
+  return fields.some((field) => {
+    const value: unknown = Reflect.get(meta, field);
+    return (
+      (typeof value === "string" ||
+        typeof value === "number" ||
+        typeof value === "boolean" ||
+        typeof value === "bigint") &&
+      String(value).toLocaleLowerCase().includes(text)
+    );
+  });
+}
 
 type LoadEntriesForSearch<TValue extends LookupValue, TMeta> = (
   request: Required<Pick<LookupSearchRequest, "searchText" | "limit">> &
@@ -117,14 +176,19 @@ export class StaticSearchLookup<
   implements SearchLookup<TValue, TMeta>
 {
   private readonly entries: readonly LookupEntry<TValue, TMeta>[];
+  private readonly matches: LookupEntryMatcher<TValue, TMeta>;
   private readonly entriesBySearchScope = new Map<
     string,
     readonly LookupEntry<TValue, TMeta>[]
   >();
 
-  constructor(entries: readonly LookupEntry<TValue, TMeta>[]) {
+  constructor(
+    entries: readonly LookupEntry<TValue, TMeta>[],
+    options: StaticSearchLookupOptions<TValue, TMeta> = {},
+  ) {
     super();
     this.entries = entries;
+    this.matches = options.matches ?? lookupEntryContainsText;
   }
 
   cachedSearchResults(
@@ -155,7 +219,7 @@ export class StaticSearchLookup<
     if (cached) return cached;
 
     const entries = this.entries.filter((entry) =>
-      lookupEntryMatches(entry, searchText, fields),
+      this.matches(entry, searchText, fields),
     );
     this.entriesBySearchScope.set(scopeKey, entries);
     return entries;

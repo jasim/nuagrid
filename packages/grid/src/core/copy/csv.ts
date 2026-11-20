@@ -1,4 +1,4 @@
-import { csvRow } from "@sapporta/shared/csv";
+import { csvRow } from "./csv-row";
 import type { GridRuntime } from "../runtime/runtime";
 import type { GridPath } from "../types/identity";
 import type { LevelRow } from "../types/level-row";

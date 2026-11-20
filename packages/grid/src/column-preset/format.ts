@@ -3,7 +3,7 @@ import {
   formatTemporalForDisplay,
   type TemporalDisplayPrecision,
   type TimeZone,
-} from "@sapporta/shared/temporal";
+} from "./temporal";
 
 import { finiteNumericValue } from "./numeric";
 

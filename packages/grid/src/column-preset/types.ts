@@ -1,5 +1,4 @@
 import type { ComponentType, ReactNode } from "react";
-import type { TextDisplay } from "@sapporta/shared";
 import type {
   CellActivation,
   CellEditBehavior,
@@ -125,6 +124,11 @@ export type PresetChromeOptions<TMeta = unknown, TFilter = unknown> = {
     level: HeaderLevelState<TFilter>,
   ) => Partial<GridLevelCommands<TFilter>>;
   /**
+   * The text of a nested level's label, the row above its column headers.
+   * Defaults to `defaultLevelLabel(levelName)`.
+   */
+  levelLabel?: (context: { path: GridPath; levelName: string }) => string;
+  /**
    * Renders a control after a nested level's label, such as a link that opens
    * the level's rows on a page of their own. Return null to render nothing.
    */
@@ -190,15 +194,23 @@ export type NumberColumnOptions<TMeta = unknown> =
     strong?: boolean;
   };
 
+/**
+ * How a text column shows its text.
+ *
+ * - `"singleLine"`, the default: the cell shows one line, cut off with an
+ *   ellipsis, and the editor is a one-line input.
+ * - `"multiLine"`: the cell keeps line breaks and clamps the text to a few
+ *   lines (`.multiLineTextCell` in sapporta-preset.module.css), and the
+ *   editor is a multi-line text area.
+ *
+ * Text that needs formatting, such as markdown, is shown as plain text;
+ * supply `renderCell` to render it.
+ */
+export type TextColumnDisplay = "singleLine" | "multiLine";
+
 export type TextColumnOptions<TMeta = unknown> = ColumnPresetOptions<TMeta> & {
-  /**
-   * How the cell shows the text. With either value the cell keeps line
-   * breaks and clamps the text to a few lines (`.multiLineTextCell` in
-   * sapporta-preset.module.css), and the editor is a multi-line text area.
-   * `"markdown"` shows as plain text, the same as `"multiLine"`; supply
-   * `renderCell` to render it.
-   */
-  display?: TextDisplay;
+  /** How the cell shows the text. Defaults to `"singleLine"`. */
+  display?: TextColumnDisplay;
 };
 
 export type SelectColumnOptions<TMeta = unknown> =

@@ -1,4 +1,4 @@
-import { cellToCsvString } from "@sapporta/shared/csv";
+import { cellToCsvString } from "./csv-row";
 
 // Tab-separated text is what spreadsheets put on the clipboard and what they
 // read back when we paste. A field that holds a tab, a line break or a double

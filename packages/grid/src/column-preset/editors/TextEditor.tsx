@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { isMultiLineTextDisplay } from "@sapporta/shared";
 import type { CellEditorProps, CellEditorStart } from "../../core/types/schema";
 import { presetRuntime } from "../preset";
 import styles from "../sapporta-preset.module.css";
@@ -16,7 +15,7 @@ export function TextEditor(props: CellEditorProps) {
   const multiLine =
     columnPreset != null &&
     "text" in columnPreset &&
-    isMultiLineTextDisplay(columnPreset.text.display);
+    columnPreset.text.display === "multiLine";
 
   useEffect(() => {
     const node = multiLine ? textareaRef.current : inputRef.current;

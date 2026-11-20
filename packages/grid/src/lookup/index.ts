@@ -1,9 +1,12 @@
 export {
   CachedSearchLookup,
   StaticSearchLookup,
+  lookupEntryContainsText,
+  type LookupEntryMatcher,
   type LookupSearchPage,
   type LookupSearchRequest,
   type SearchLookup,
+  type StaticSearchLookupOptions,
 } from "./cache/search-lookup";
 export {
   CachedValueLookup,

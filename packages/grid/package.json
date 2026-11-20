@@ -75,7 +75,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@sapporta/shared": "workspace:*",
+    "@js-temporal/polyfill": "^0.5.1",
     "@sapporta/ui": "workspace:*",
     "lucide-react": "^1.21.0"
   },

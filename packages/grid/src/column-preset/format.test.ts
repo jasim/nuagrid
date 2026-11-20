@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseTimeZone } from "@sapporta/shared/temporal";
+import { parseTimeZone } from "./temporal";
 import {
   describeInstant,
   formatCurrency,

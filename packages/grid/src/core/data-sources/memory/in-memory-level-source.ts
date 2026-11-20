@@ -53,7 +53,7 @@ import {
 import type { ColumnSchema } from "../../types/schema";
 import type { FooterRow, TreeNode } from "../../types/level-row";
 import type { RowPredicate, SortDescriptor } from "../../pipeline/types";
-import { assertBoundedInteger } from "@sapporta/shared/validation";
+import { assertIntegerAtLeast } from "../integer-at-least";
 import {
   assertTreeNodeCanBeInserted,
   assertUniqueTreeNodeRowKeys,
@@ -545,17 +545,9 @@ export function inMemoryReadonlyLevelSource<F = unknown>(
 }
 
 function assertPageWindow(page: number, pageSize: number): void {
-  assertBoundedInteger(page, {
-    name: "page",
-    min: 0,
-    makeError: (message) => new Error(message),
-  });
+  assertIntegerAtLeast(page, "page", 0);
   if (pageSize !== Number.POSITIVE_INFINITY) {
-    assertBoundedInteger(pageSize, {
-      name: "pageSize",
-      min: 1,
-      makeError: (message) => new Error(message),
-    });
+    assertIntegerAtLeast(pageSize, "pageSize", 1);
   }
 }
 

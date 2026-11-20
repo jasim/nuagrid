@@ -15,12 +15,12 @@
  * `defaults.ts`.
  *
  * The zone is a checked `TimeZone`, not a string, so nothing here validates
- * and nothing here can be told an id it cannot render. `@sapporta/frontend`
- * publishes it as `appTimeZone()` from the workspace the reader is signed in
- * to; an application driving the grid itself publishes its own.
+ * and nothing here can be told an id it cannot render. The application
+ * publishes it, for example from a setting its user chose, checked with
+ * `parseTimeZone()`.
  */
 
-import type { TimeZone } from "@sapporta/shared/temporal";
+import type { TimeZone } from "./temporal";
 
 let zone: TimeZone | null = null;
 
@@ -35,9 +35,9 @@ export function displayTimeZone(): TimeZone {
     throw new Error(
       "A date or timestamp column was rendered before a display time zone " +
         "was published. Call setDisplayTimeZone() once, before the first " +
-        "grid renders. For example, setDisplayTimeZone(deviceTimeZone()) " +
-        "shows times in the browser's own zone; both functions are exported " +
-        "from @nuagrid/grid/column-preset.",
+        "grid renders, with a zone checked by parseTimeZone(). For example, " +
+        'setDisplayTimeZone(parseTimeZone("America/New_York")). Both ' +
+        "functions are exported from @nuagrid/grid/column-preset.",
     );
   }
   return zone;
