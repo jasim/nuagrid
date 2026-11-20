@@ -1,0 +1,16 @@
+/*
+ * The site stylesheet: Tailwind (the grid build still emits Tailwind
+ * utilities), the grid's own CSS, and the agent-docs Starlight theme.
+ */
+@import "tailwindcss";
+@import "./grid-legacy-tokens.css";
+@import "@nuagrid/grid/index.css";
+@import "nuaj-agent-docs/theme.css";
+
+/*
+ * TEMPORARY: the grid renders a few components from the Sapporta UI kit
+ * (context menu, checkbox). Their Tailwind classes live in that package's
+ * build, which Tailwind doesn't scan on its own. Remove with
+ * grid-legacy-tokens.css once the grid no longer depends on it.
+ */
+@source "../../node_modules/@nuagrid/grid/node_modules/@sapporta/ui/dist";

@@ -1,0 +1,194 @@
+---
+// A live grid with its source beside it. The grid goes in the default slot;
+// `source` should be the same file imported with `?raw`, so the code on screen
+// is the code that runs. When the source marks `#region excerpt` parts, only
+// those show, and a toggle in the code header shows the whole file.
+import { Code } from "astro:components";
+import { codeThemes } from "../../lib/code-themes.mjs";
+import { excerpt, lineCount, withoutMarkers } from "./excerpt";
+// The code panel styles (.code-sample) live in code-sample.css.
+import "../../styles/code-sample.css";
+
+interface Props {
+  file: string;
+  source: string;
+}
+
+const { file, source } = Astro.props;
+const full = withoutMarkers(source);
+const shown = excerpt(source);
+const isExcerpt = shown !== full;
+---
+
+<div class="code-and-grid-frame not-content">
+  <div class="code-and-grid">
+    <div class="code-and-grid__live">
+      <slot />
+    </div>
+
+    <figure class="code-sample code-and-grid__code">
+      <figcaption class="code-sample__header">
+        <span class="code-sample__path">{file}</span>
+      </figcaption>
+      {
+        isExcerpt ? (
+          <details class="code-and-grid__whole">
+            <summary>
+              <span class="code-and-grid__show-whole">Show all {lineCount(source)} lines</span>
+              <span class="code-and-grid__show-excerpt">Show excerpt</span>
+            </summary>
+            <div class="code-sample__body">
+              <Code code={full} lang="tsx" themes={codeThemes} />
+            </div>
+          </details>
+        ) : null
+      }
+      <div class="code-sample__body code-and-grid__excerpt">
+        <Code code={shown} lang="tsx" themes={codeThemes} />
+      </div>
+    </figure>
+  </div>
+</div>
+
+<style is:global>
+  /*
+   * The live grid on the left, its code on the right, in one ruled frame.
+   * The grid sets the height; the code scrolls inside it. When the frame is
+   * narrower than 72rem the code goes under the grid, because a
+   * narrower grid squeezes its fill-width columns to nothing. The frame is measured
+   * rather than the viewport, because the docs sidebar and "On this page"
+   * column take a varying share of the screen.
+   */
+  .code-and-grid-frame {
+    container-type: inline-size;
+    margin-top: 1rem;
+  }
+
+  .code-and-grid {
+    border: 1px solid var(--rule-strong);
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    grid-template-rows: minmax(22rem, auto);
+  }
+
+  .code-and-grid__live {
+    background: var(--sap-surface);
+    font-variant-numeric: tabular-nums;
+    max-height: 28rem;
+    min-width: 0;
+    overflow: auto;
+  }
+
+  .code-and-grid__code.code-sample {
+    border-left: 1px solid var(--rule-strong);
+    height: 0;
+    min-height: 100%;
+    position: relative;
+  }
+
+  /* The whole file fills the panel under the header and scrolls there. */
+  .code-and-grid__code .code-sample__header {
+    box-sizing: border-box;
+    height: 2.4rem;
+  }
+
+  .code-and-grid__whole .code-sample__body {
+    inset: 2.4rem 0 0 0;
+    position: absolute;
+  }
+
+  .code-and-grid__code .code-sample__body > pre {
+    font-size: 0.84rem;
+  }
+
+  @container (max-width: 72rem) {
+    .code-and-grid {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto;
+    }
+
+    .code-and-grid__code.code-sample {
+      border-left: 0;
+      border-top: 1px solid var(--rule-strong);
+      height: auto;
+      min-height: 0;
+    }
+
+    .code-and-grid__code .code-sample__body {
+      max-height: 26rem;
+    }
+
+    .code-and-grid__whole .code-sample__body {
+      position: static;
+    }
+  }
+
+  /* The toggle sits in the code header, on the right. */
+  .code-and-grid__whole > summary {
+    color: var(--link);
+    cursor: pointer;
+    font-size: 0.8125rem;
+    list-style: none;
+    padding: 0.55rem clamp(1.1rem, 2.6vw, 1.6rem);
+    position: absolute;
+    right: 0;
+    top: 0;
+  }
+
+  .code-and-grid__whole > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .code-and-grid__whole > summary:hover {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+
+  .code-and-grid__whole[open] .code-and-grid__show-whole,
+  .code-and-grid__whole:not([open]) .code-and-grid__show-excerpt {
+    display: none;
+  }
+
+  .code-and-grid__code:has(.code-and-grid__whole[open]) .code-and-grid__excerpt {
+    display: none;
+  }
+
+  /* Toolbars that some catalog demos render above their grid. */
+  .catalog-demo-toolbar {
+    align-items: center;
+    border-bottom: 1px solid var(--rule);
+    display: flex;
+    flex-wrap: wrap;
+    font-size: 0.875rem;
+    gap: 0.5rem;
+    padding: 0.5rem 0.625rem;
+  }
+
+  .catalog-demo-toolbar button,
+  .catalog-demo-toolbar input {
+    background: var(--bg);
+    border: 1px solid var(--rule-strong);
+    border-radius: 0;
+    color: var(--ink);
+    font: inherit;
+    padding: 0.2rem 0.5rem;
+  }
+
+  .catalog-demo-toolbar button:not(:disabled) {
+    cursor: pointer;
+  }
+
+  .catalog-demo-toolbar button:not(:disabled):hover {
+    background: var(--surface);
+  }
+
+  .catalog-demo-toolbar button[aria-pressed="true"] {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: var(--bg);
+  }
+
+  .catalog-demo-toolbar button:disabled {
+    opacity: 0.5;
+  }
+</style>

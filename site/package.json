@@ -1,0 +1,27 @@
+{
+  "name": "site",
+  "private": true,
+  "type": "module",
+  "version": "0.0.0",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "astro": "astro"
+  },
+  "dependencies": {
+    "@astrojs/react": "^5.0.7",
+    "@astrojs/starlight": "^0.38.4",
+    "@nuagrid/grid": "link:../../sapporta/.claude/worktrees/nuagrid/packages/nuagrid",
+    "astro": "^6.1.9",
+    "nuaj-agent-docs": "github:jasim/nuaj-agent-docs#ecf2880515e6a3a207b77b13adcfe3cd52972e48",
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
+    "sharp": "^0.34.5",
+    "zustand": "^5.0.14"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.0",
+    "tailwindcss": "^4.3.0"
+  }
+}

@@ -1,0 +1,356 @@
+---
+// The site index (/), the first page of the Nuagrid documentation. It renders in the
+// Starlight docs frame, so it has the grid sidebar and an "On this page" list.
+// Its basic demo is a React island, which is why this is an .astro page rather
+// than a Markdown entry. The feature demos run in the guide pages; the feature
+// index here links to each one.
+import StarlightPage from "@astrojs/starlight/components/StarlightPage.astro";
+import CodeAndGrid from "../components/grid-page/CodeAndGrid.astro";
+import TaskGrid from "../components/grid-page/TaskGrid";
+import taskGridSource from "../components/grid-page/TaskGrid.tsx?raw";
+import { catalogEntryHref, catalogGroups } from "../components/grid-page/catalog";
+
+const description =
+  "Nuagrid is a keyboard-first React data grid for business applications: spreadsheet-style editing, tree and master-detail rows, totals, and copy and paste. Its behavior lives in a UI-free core, and React components render it.";
+
+const headings = [
+  { depth: 2, slug: "core-and-view", text: "A grid core and a React view" },
+  { depth: 2, slug: "basic-demo", text: "A basic demo" },
+  { depth: 2, slug: "layers", text: "GridCore and ColumnPreset" },
+  { depth: 2, slug: "features", text: "Features" },
+];
+
+const layers = [
+  {
+    name: "GridCore",
+    importPath: "@nuagrid/grid",
+    summary:
+      "The core, the data-source contract and a basic React view. You write the schema, the data source and each column’s renderer and editor yourself.",
+    useFor: "A renderer or editor that ColumnPreset doesn’t provide.",
+  },
+  {
+    name: "ColumnPreset",
+    importPath: "@nuagrid/grid/column-preset",
+    summary:
+      "Typed column constructors for text, number, currency, date, boolean, select, lookup and selection columns, with their editors, formatting and copying.",
+    useFor: "Most grids. The basic demo on this page uses ColumnPreset.",
+  },
+];
+---
+
+<StarlightPage
+  frontmatter={{
+    title: "Nuagrid",
+    description,
+    tableOfContents: { minHeadingLevel: 2, maxHeadingLevel: 3 },
+  }}
+  headings={headings}
+>
+  <div class="grid-overview">
+    <p class="grid-overview__lede">
+      Nuagrid is a keyboard-first data grid for React, made for business applications where
+      people enter and review rows of data. It edits cells the way a spreadsheet does, shows tree
+      and master-detail rows, adds calculated columns and summary rows, and copies and pastes to
+      and from spreadsheets. It runs on its own in any React app, with in-memory rows or your own
+      API.
+    </p>
+
+    <h2 id="core-and-view">A grid core and a React view</h2>
+    <p>
+      A data grid does two separate jobs. First, it computes state: which rows show and in what
+      order, where the cursor is, which cells are selected, what an edit or a paste changes, and
+      which rows are expanded. Second, it draws that state on screen and turns clicks and key
+      presses into actions.
+    </p>
+    <p>
+      Nuagrid keeps these jobs apart. Its core is a JavaScript runtime with no UI code, and
+      it holds all of the grid’s state and behavior. The React components read the state from the
+      core, render it, and send each click and key press back to the core as an action. So tests
+      can run the grid’s behavior without rendering anything, and a view written in another UI
+      framework would behave the same as the React one.
+    </p>
+    <div class="not-content">
+      <dl class="grid-split" aria-label="The two parts of the grid">
+        <div class="grid-split__row">
+          <dt>Core</dt>
+          <dd>
+            Rows, sort order, cursor, selection, edits, expanded rows and the data source. Plain
+            JavaScript, with no DOM.
+          </dd>
+        </div>
+        <div class="grid-split__row">
+          <dt>React view</dt>
+          <dd>
+            Renders the core’s state, and sends clicks and key presses to the core as actions.
+          </dd>
+        </div>
+      </dl>
+    </div>
+
+    <h2 id="basic-demo">A basic demo</h2>
+    <p>
+      Click a cell and move around with the arrow keys. Press <kbd class="demo-key">Enter</kbd>
+      to edit a cell, click a header to sort by that column, or right-click to copy.
+    </p>
+    <CodeAndGrid file="TaskGrid.tsx" source={taskGridSource}>
+      <TaskGrid client:only="react" />
+    </CodeAndGrid>
+    <p class="grid-overview__note">
+      The code beside the grid is its complete source. The grid uses an in-memory data source and
+      four ColumnPreset columns, so it doesn’t call a server. Install it with
+      <code>pnpm add @nuagrid/grid</code>, and import <code>@nuagrid/grid/index.css</code> once in
+      your app for the grid’s styles.
+    </p>
+
+    <h2 id="layers">GridCore and ColumnPreset</h2>
+    <p>
+      The core, together with the data-source contract and a basic React view, makes up GridCore.
+      ColumnPreset builds on GridCore and adds typed columns. Most grids start with ColumnPreset
+      columns and use raw GridCore columns only for a renderer or editor that ColumnPreset doesn’t
+      provide.
+    </p>
+    <div class="not-content">
+      <ol class="grid-layers" aria-label="Grid layers, from the bottom up">
+        {
+          layers.map((layer) => (
+            <li class="grid-layers__row">
+              <div class="grid-layers__name">
+                <span>{layer.name}</span>
+                <code>{layer.importPath}</code>
+              </div>
+              <p class="grid-layers__summary">{layer.summary}</p>
+              <p class="grid-layers__when">
+                <span>Use it for:</span> {layer.useFor}
+              </p>
+            </li>
+          ))
+        }
+      </ol>
+    </div>
+    <p class="grid-overview__links">
+      <a href="/start/install-and-render-the-first-grid/">Install and render the first grid</a>
+      <a href="/start/choose-a-grid-layer/">Choose a grid layer</a>
+      <a href="/guides/core-model/">Core model</a>
+    </p>
+
+    <h2 id="features">Features</h2>
+    <p>
+      Each feature below links to its section in the guides, where a live demo runs next to the part
+      of its source that sets up the feature. The demos use only <code>@nuagrid/grid</code>, with
+      in-memory rows or a simulated API.
+    </p>
+    <div class="not-content">
+      <nav class="grid-catalog-index" aria-label="Features">
+        {
+          catalogGroups.map((group) => (
+            <div class="grid-catalog-index__group">
+              <p class="grid-catalog-index__title">{group.title}</p>
+              <ul>
+                {group.entries.map((entry) => (
+                  <li>
+                    <a href={catalogEntryHref(entry)}>{entry.title}</a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))
+        }
+      </nav>
+    </div>
+  </div>
+</StarlightPage>
+
+<style is:global>
+  /*
+   * The demos need more width than prose, so on screens wide enough for the
+   * "On this page" column this page widens Starlight's content column into
+   * whatever space is left beside the two sidebars, up to 80rem. The prose
+   * keeps a reading measure inside it.
+   */
+  @media (min-width: 72rem) {
+    :root:has(.grid-overview) {
+      --sl-content-width: clamp(
+        45rem,
+        100vw - 2 * var(--sl-sidebar-width) - 2 * var(--sl-content-pad-x),
+        80rem
+      );
+    }
+  }
+
+  .grid-overview > :is(p, ul, h2),
+  .grid-overview .grid-split {
+    max-width: 44rem;
+  }
+
+  .grid-overview .grid-overview__lede {
+    color: var(--ink-soft);
+    font-size: clamp(1.0625rem, 1rem + 0.3vw, 1.1875rem);
+    line-height: 1.55;
+  }
+
+  .grid-overview .grid-overview__note {
+    color: var(--dim);
+    margin-top: 0.9rem;
+    font-size: 0.875rem;
+    line-height: 1.55;
+  }
+
+  .grid-overview .grid-overview__links {
+    margin-top: 1.25rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.4rem;
+    font-size: 0.9375rem;
+  }
+
+  /* Core and view: two definition rows on hairlines. */
+  .grid-overview .grid-split {
+    margin: 1.75rem 0 0;
+  }
+
+  .grid-overview .grid-split__row {
+    border-top: 1px solid var(--rule-strong);
+    display: grid;
+    gap: 0.25rem 2rem;
+    grid-template-columns: 9rem minmax(0, 1fr);
+    padding: 0.85rem 0 0.95rem;
+  }
+
+  .grid-overview .grid-split__row:last-child {
+    border-bottom: 1px solid var(--rule-strong);
+  }
+
+  .grid-overview .grid-split dt {
+    color: var(--ink);
+    font-family: var(--font-display);
+    font-weight: var(--weight-display);
+  }
+
+  .grid-overview .grid-split dd {
+    color: var(--ink-soft);
+    line-height: 1.6;
+    margin: 0;
+  }
+
+  /* Layer table: definition rows on hairlines, bottom layer last. */
+  .grid-overview .grid-layers {
+    display: flex;
+    flex-direction: column-reverse;
+    list-style: none;
+    margin: 1.75rem 0 0;
+    max-width: 52rem;
+    padding: 0;
+  }
+
+  .grid-overview .grid-layers__row {
+    border-top: 1px solid var(--rule-strong);
+    display: grid;
+    gap: 0.35rem 2rem;
+    grid-template-columns: 14rem minmax(0, 1fr);
+    padding: 1.1rem 0 1.2rem;
+  }
+
+  .grid-overview .grid-layers__row:first-child {
+    border-bottom: 1px solid var(--ink);
+  }
+
+  .grid-overview .grid-layers__row:last-child {
+    border-top-color: var(--ink);
+  }
+
+  .grid-overview .grid-layers__name {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    grid-row: span 2;
+  }
+
+  .grid-overview .grid-layers__name span {
+    color: var(--ink);
+    font-family: var(--font-display);
+    font-weight: var(--weight-display);
+  }
+
+  .grid-overview .grid-layers__name code {
+    background: none;
+    border: 0;
+    color: var(--dim);
+    padding: 0;
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+  }
+
+  .grid-overview .grid-layers__summary,
+  .grid-overview .grid-layers__when {
+    color: var(--ink-soft);
+    font-size: 1rem;
+    line-height: 1.6;
+    margin: 0;
+  }
+
+  .grid-overview .grid-layers__when {
+    color: var(--dim);
+    font-size: 0.9375rem;
+  }
+
+  .grid-overview .grid-layers__when span {
+    color: var(--ink);
+    font-weight: var(--weight-emphasis);
+  }
+
+  @media (max-width: 40rem) {
+    .grid-overview .grid-split__row,
+    .grid-overview .grid-layers__row {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .grid-overview .grid-layers__name {
+      grid-row: auto;
+    }
+  }
+
+  /* Feature index: one column per group, on hairlines. */
+  .grid-overview .grid-catalog-index {
+    border-top: 1px solid var(--rule-strong);
+    display: grid;
+    gap: 1.5rem 2rem;
+    grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+    margin-top: 1.5rem;
+    padding-top: 1.25rem;
+  }
+
+  .grid-overview .grid-catalog-index__title {
+    color: var(--ink);
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 0.75rem;
+    font-weight: var(--weight-display-label);
+    letter-spacing: 0.045em;
+    text-decoration: none;
+    text-transform: uppercase;
+  }
+
+  .grid-overview .grid-catalog-index ul {
+    list-style: none;
+    margin: 0.5rem 0 0;
+    padding: 0;
+  }
+
+  .grid-overview .grid-catalog-index li {
+    font-size: 0.875rem;
+    line-height: 1.45;
+    margin-top: 0.4rem;
+  }
+
+  .grid-overview .grid-catalog-index li a {
+    color: var(--ink-soft);
+    text-decoration: none;
+  }
+
+  .grid-overview .grid-catalog-index a:hover {
+    color: var(--link);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+
+</style>

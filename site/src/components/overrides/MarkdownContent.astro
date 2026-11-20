@@ -1,0 +1,27 @@
+---
+// Starlight's MarkdownContent, plus live grid demos. A page whose Markdown has
+// `<!-- grid-demo: <id> -->` lines is rendered to HTML, split at those lines,
+// and a GridDemo is rendered in each one's place. Every other page renders
+// exactly as Starlight renders it.
+import Default from "@astrojs/starlight/components/MarkdownContent.astro";
+import GridDemo from "../grid-page/GridDemo.astro";
+import { hasDemoMarker, splitAtDemoMarkers } from "../grid-page/demo-markers";
+
+const body = Astro.locals.starlightRoute.entry.body;
+const parts =
+  typeof body === "string" && hasDemoMarker(body)
+    ? splitAtDemoMarkers(await Astro.slots.render("default"))
+    : undefined;
+---
+
+<Default>
+  {
+    parts ? (
+      parts.map((part) =>
+        part.kind === "html" ? <Fragment set:html={part.html} /> : <GridDemo id={part.id} />,
+      )
+    ) : (
+      <slot />
+    )
+  }
+</Default>

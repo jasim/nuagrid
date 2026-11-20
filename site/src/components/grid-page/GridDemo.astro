@@ -1,0 +1,138 @@
+---
+// One grid feature demo inside a guide page: what to try, then the live grid
+// with the part of its source that sets the feature up. A guide places it with
+// a `<!-- grid-demo: <id> -->` line under the feature's heading (see the
+// MarkdownContent override), and the heading and prose around it come from
+// the guide's Markdown.
+//
+// Every demo is imported here and rendered by an explicit `id ===` branch,
+// because Astro only hydrates a component it can see imported and named.
+import CodeAndGrid from "./CodeAndGrid.astro";
+import { catalogEntry } from "./catalog";
+import ProductCatalog from "../grid-catalog/product-catalog";
+import productCatalogSource from "../grid-catalog/product-catalog.tsx?raw";
+import StatusPills from "../grid-catalog/status-pills";
+import statusPillsSource from "../grid-catalog/status-pills.tsx?raw";
+import CustomerLookup from "../grid-catalog/customer-lookup";
+import customerLookupSource from "../grid-catalog/customer-lookup.tsx?raw";
+import CandidateRatings from "../grid-catalog/candidate-ratings";
+import candidateRatingsSource from "../grid-catalog/candidate-ratings.tsx?raw";
+import InvoiceLines from "../grid-catalog/invoice-lines";
+import invoiceLinesSource from "../grid-catalog/invoice-lines.tsx?raw";
+import BankStatement from "../grid-catalog/bank-statement";
+import bankStatementSource from "../grid-catalog/bank-statement.tsx?raw";
+import OrdersAndLines from "../grid-catalog/orders-and-lines";
+import ordersAndLinesSource from "../grid-catalog/orders-and-lines.tsx?raw";
+import ChartOfAccounts from "../grid-catalog/chart-of-accounts";
+import chartOfAccountsSource from "../grid-catalog/chart-of-accounts.tsx?raw";
+import CustomerInvoices from "../grid-catalog/customer-invoices";
+import customerInvoicesSource from "../grid-catalog/customer-invoices.tsx?raw";
+import InventoryCounts from "../grid-catalog/inventory-counts";
+import inventoryCountsSource from "../grid-catalog/inventory-counts.tsx?raw";
+import TimeLogDrafts from "../grid-catalog/time-log-drafts";
+import timeLogDraftsSource from "../grid-catalog/time-log-drafts.tsx?raw";
+import BulkActions from "../grid-catalog/bulk-actions";
+import bulkActionsSource from "../grid-catalog/bulk-actions.tsx?raw";
+import SupportInbox from "../grid-catalog/support-inbox";
+import supportInboxSource from "../grid-catalog/support-inbox.tsx?raw";
+import BudgetPaste from "../grid-catalog/budget-paste";
+import budgetPasteSource from "../grid-catalog/budget-paste.tsx?raw";
+import ColumnResizing from "../grid-catalog/column-resizing";
+import columnResizingSource from "../grid-catalog/column-resizing.tsx?raw";
+import SelectionModes from "../grid-catalog/selection-modes";
+import selectionModesSource from "../grid-catalog/selection-modes.tsx?raw";
+import SearchFilter from "../grid-catalog/search-filter";
+import searchFilterSource from "../grid-catalog/search-filter.tsx?raw";
+import ServerSort from "../grid-catalog/server-sort";
+import serverSortSource from "../grid-catalog/server-sort.tsx?raw";
+
+interface Props {
+  id: string;
+}
+
+const { id } = Astro.props;
+const entry = catalogEntry(id);
+
+const sources: Record<string, string> = {
+  "column-types": productCatalogSource,
+  "custom-cells": statusPillsSource,
+  "column-resizing": columnResizingSource,
+  "selection-modes": selectionModesSource,
+  "row-activation": supportInboxSource,
+  "row-selection": bulkActionsSource,
+  "search": searchFilterSource,
+  "server-sort": serverSortSource,
+  "custom-editor": candidateRatingsSource,
+  "lookup-columns": customerLookupSource,
+  "adding-rows": timeLogDraftsSource,
+  "server-writes": inventoryCountsSource,
+  "tree-data": chartOfAccountsSource,
+  "master-detail": ordersAndLinesSource,
+  "lazy-children": customerInvoicesSource,
+  "calculated-columns": invoiceLinesSource,
+  "summary-rows": bankStatementSource,
+  "copy-paste": budgetPasteSource,
+};
+---
+
+<div class="grid-demo not-content" data-grid-demo={id}>
+  <p class="grid-demo__try"><span>Try it:</span> {entry.tryIt}</p>
+  <CodeAndGrid file={entry.file} source={sources[id]}>
+      {id === "column-types" && <ProductCatalog client:only="react" />}
+      {id === "custom-cells" && <StatusPills client:only="react" />}
+      {id === "column-resizing" && <ColumnResizing client:only="react" />}
+      {id === "selection-modes" && <SelectionModes client:only="react" />}
+      {id === "row-activation" && <SupportInbox client:only="react" />}
+      {id === "row-selection" && <BulkActions client:only="react" />}
+      {id === "search" && <SearchFilter client:only="react" />}
+      {id === "server-sort" && <ServerSort client:only="react" />}
+      {id === "custom-editor" && <CandidateRatings client:only="react" />}
+      {id === "lookup-columns" && <CustomerLookup client:only="react" />}
+      {id === "adding-rows" && <TimeLogDrafts client:only="react" />}
+      {id === "server-writes" && <InventoryCounts client:only="react" />}
+      {id === "tree-data" && <ChartOfAccounts client:only="react" />}
+      {id === "master-detail" && <OrdersAndLines client:only="react" />}
+      {id === "lazy-children" && <CustomerInvoices client:only="react" />}
+      {id === "calculated-columns" && <InvoiceLines client:only="react" />}
+      {id === "summary-rows" && <BankStatement client:only="react" />}
+      {id === "copy-paste" && <BudgetPaste client:only="react" />}
+  </CodeAndGrid>
+</div>
+
+<style is:global>
+  /*
+   * A page with demos widens Starlight's content column into the space left
+   * beside the two sidebars, up to 80rem, so a demo can sit beside its code.
+   * Everything else on the page keeps the usual reading measure.
+   */
+  @media (min-width: 72rem) {
+    :root:has(.grid-demo) {
+      --sl-content-width: clamp(
+        45rem,
+        100vw - 2 * var(--sl-sidebar-width) - 2 * var(--sl-content-pad-x),
+        80rem
+      );
+    }
+  }
+
+  :root:has(.grid-demo) .sl-markdown-content > :not(.grid-demo) {
+    max-width: 45rem;
+  }
+
+  .sl-markdown-content .grid-demo {
+    margin: 1.25rem 0 2rem;
+  }
+
+  .sl-markdown-content .grid-demo .grid-demo__try {
+    color: var(--ink-soft);
+    font-size: 0.9375rem;
+    line-height: 1.55;
+    margin: 0 0 0.75rem;
+    max-width: 45rem;
+  }
+
+  .sl-markdown-content .grid-demo .grid-demo__try > span {
+    color: var(--ink);
+    font-weight: var(--weight-emphasis);
+  }
+</style>

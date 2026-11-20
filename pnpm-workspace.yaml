@@ -1,0 +1,9 @@
+packages:
+  # The grid package (@nuagrid/grid) moves here from the Sapporta repository,
+  # with its history, as packages/grid.
+  - "packages/*"
+  - "site"
+
+allowBuilds:
+  esbuild: true
+  sharp: true

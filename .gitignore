@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.astro/
+*.tsbuildinfo
+.DS_Store
+.env
+.env.*
+!.env.example
+.idea/
+.vscode/
+*.log

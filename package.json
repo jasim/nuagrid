@@ -1,0 +1,9 @@
+{
+  "name": "nuagrid-monorepo",
+  "private": true,
+  "packageManager": "pnpm@11.9.0",
+  "scripts": {
+    "dev": "pnpm --filter site dev",
+    "build": "pnpm --filter site build"
+  }
+}

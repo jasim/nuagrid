@@ -1,0 +1,90 @@
+/*
+ * The code panel beside each live grid demo (CodeAndGrid.astro), and the
+ * keycap used in demo hints. Dual-theme Shiki output carries the dark colours
+ * in `--shiki-dark`; the rule at the bottom promotes them under the dark theme.
+ */
+
+/* The hint names a physical key, so it gets a keycap, not bold prose. */
+.demo-key {
+  background: var(--surface);
+  border: 1px solid var(--rule-strong);
+  color: var(--ink);
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 0.78em;
+  font-weight: var(--weight-emphasis);
+  line-height: 1;
+  padding: 0.28em 0.42em;
+  white-space: nowrap;
+}
+
+.code-sample {
+  height: clamp(30rem, 58vw, 44rem);
+}
+
+.code-sample {
+  background: var(--bg);
+  border: 0;
+  border-radius: 0;
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  width: 100%;
+}
+
+.code-sample__header {
+  align-items: center;
+  background: var(--bg);
+  border-bottom: 1px solid var(--sap-border);
+  color: var(--dim);
+  display: flex;
+  min-height: 2.25rem;
+  padding: 0.55rem clamp(1.1rem, 2.6vw, 1.6rem);
+}
+
+.code-sample__path {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: var(--weight-emphasis);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.code-sample__body {
+  background: var(--bg);
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+}
+
+.code-sample__body > pre {
+  background: var(--bg) !important;
+  border: 0;
+  border-radius: 0;
+  font-size: clamp(0.72rem, 1vw, 0.84rem);
+  line-height: 1.58;
+  margin: 0;
+  min-height: 100%;
+  min-width: 100%;
+  padding: clamp(1rem, 2vw, 1.35rem);
+  tab-size: 2;
+  width: max-content;
+}
+
+.code-sample__body > pre > code {
+  font-family: var(--font-mono);
+}
+
+/*
+ * Dark mode syntax colors. The dual-theme <Code> emits each token as
+ * `color:<light>` with the dark value alongside in `--shiki-dark`; under the
+ * dark theme we promote those variables to the live color. The panel keeps its
+ * own background (var(--bg)), which matches github-dark-default's canvas.
+ */
+:root[data-theme="dark"] .code-sample__body > pre,
+:root[data-theme="dark"] .code-sample__body > pre span {
+  color: var(--shiki-dark, inherit) !important;
+}
