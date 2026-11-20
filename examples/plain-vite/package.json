@@ -6,7 +6,7 @@
   "description": "An editable Nuagrid grid in a plain Vite + React app, with no CSS framework.",
   "scripts": {
     "dev": "vite",
-    "build:example": "vite build",
+    "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit"
   },

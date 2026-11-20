@@ -14,12 +14,12 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/jasim/sapporta.git",
-    "directory": "packages/nuagrid"
+    "url": "git+https://github.com/jasim/nuagrid.git",
+    "directory": "packages/grid"
   },
-  "homepage": "https://github.com/jasim/sapporta/tree/main/packages/nuagrid#readme",
+  "homepage": "https://nuagrid.dev",
   "bugs": {
-    "url": "https://github.com/jasim/sapporta/issues"
+    "url": "https://github.com/jasim/nuagrid/issues"
   },
   "main": "./dist/index.js",
   "module": "./dist/index.js",
@@ -64,11 +64,13 @@
   "scripts": {
     "build": "vite build",
     "build:watch": "vite build --watch",
+    "bench": "tsx bench/runtime-bench.ts --dataset regular --bench interaction.moveCell",
     "bench:runtime": "tsx bench/runtime-bench.ts",
     "bench:runtime:gc": "tsx --expose-gc bench/runtime-bench.ts",
     "typecheck": "tsc --noEmit",
     "typecheck:watch": "tsc --noEmit --watch --preserveWatchOutput",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:watch": "vitest"
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",
@@ -81,11 +83,14 @@
     "zustand": "^5.0.5"
   },
   "devDependencies": {
+    "@types/node": "^26.0.1",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.3",
+    "happy-dom": "^20.10.6",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
+    "tsx": "^4.23.0",
     "typescript": "^6.0.3",
     "vite": "^8.1.0",
     "vite-plugin-dts": "^5.0.3",

@@ -1,7 +1,8 @@
 packages:
-  # The grid package (@nuagrid/grid) moves here from the Sapporta repository,
-  # with its history, as packages/grid.
   - "packages/*"
+  # Private example apps; never published.
+  - "examples/*"
+  # The documentation site; never published.
   - "site"
 
 allowBuilds:
