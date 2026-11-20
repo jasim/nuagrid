@@ -7,9 +7,9 @@ import type {
   ColumnWidth,
   NumberColorRule,
   SelectOption,
+  TextColumnDisplay,
   ZeroDisplay,
 } from "./types";
-import type { TextDisplay } from "@sapporta/shared";
 import type { LookupCapabilities } from "../lookup";
 import type { LookupEntryRenderer } from "./types";
 import type { ColumnPresetRuntime } from "./runtime";
@@ -35,7 +35,7 @@ export type IdentifierPreset = PresetBase & { kind: "identifier" };
 
 export type TextPreset = PresetBase & {
   kind: "text";
-  text: { display?: TextDisplay };
+  text: { display?: TextColumnDisplay };
 };
 
 export type NumberDisplay = {

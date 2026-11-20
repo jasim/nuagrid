@@ -89,6 +89,29 @@ describe("StaticSearchLookup", () => {
     );
   });
 
+  it("searches with the rule the caller passes", () => {
+    const startsWith = vi.fn(
+      (entry: { label: string }, searchText: string) =>
+        entry.label.startsWith(searchText),
+    );
+    const lookup = new StaticSearchLookup(
+      [
+        { value: "draft", label: "Draft invoice" },
+        { value: "redraft", label: "Redraft invoice" },
+      ],
+      { matches: startsWith },
+    );
+
+    expect(
+      lookup.cachedSearchResults({ searchText: " Draft ", fields: ["note"] }),
+    ).toEqual([{ value: "draft", label: "Draft invoice" }]);
+    expect(startsWith).toHaveBeenCalledWith(
+      { value: "draft", label: "Draft invoice" },
+      "Draft",
+      ["note"],
+    );
+  });
+
   it("keeps local searching synchronous even when callers use the loading API", async () => {
     const lookup = new StaticSearchLookup([
       { value: "draft", label: "Draft" },

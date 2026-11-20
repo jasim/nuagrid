@@ -14,7 +14,6 @@ import {
   useGridRuntime,
   useLevelSnapshot,
 } from "../../core/react/GridRuntimeProvider";
-import { titleCaseIdentifier } from "@sapporta/shared/labels";
 import { cn } from "../../core/react/internal/class-names";
 import { Popover, PopoverContent, PopoverTrigger } from "../primitives/popover";
 import { meta, preset, presetRuntime } from "../preset";
@@ -77,7 +76,11 @@ export function ColumnPresetHeader<TMeta = unknown, TFilter = unknown>({
     ...options.commandOverrides?.(levelState),
   };
   // Child levels get a compact label row above their column headers.
-  const levelLabel = nestedLevelLabel(path, levelName);
+  const levelLabel =
+    decomposePath(path).edges.length === 0
+      ? null
+      : (options.levelLabel?.({ path, levelName }) ??
+        defaultLevelLabel(levelName));
 
   return (
     <div data-grid-part="header" role="rowgroup">
@@ -366,12 +369,18 @@ function LevelLabelRow({
   );
 }
 
-function nestedLevelLabel(path: GridPath, levelName: string): string | null {
-  if (decomposePath(path).edges.length === 0) return null;
-  return titleCaseIdentifier(compactLevelName(levelName));
-}
-
-function compactLevelName(levelName: string): string {
-  const dot = levelName.lastIndexOf(".");
-  return dot >= 0 ? levelName.slice(dot + 1) : levelName;
+/**
+ * The label a nested level shows when the chrome is given no `levelLabel`:
+ * the part of the level name after its last dot, with underscores and
+ * hyphens read as spaces and the first letter capitalized. For example,
+ * `orders.order_lines` reads `Order lines`.
+ */
+export function defaultLevelLabel(levelName: string): string {
+  const words = levelName
+    .slice(levelName.lastIndexOf(".") + 1)
+    .split(/[_-]+/)
+    .filter((word) => word.length > 0)
+    .join(" ");
+  if (words.length === 0) return levelName;
+  return words[0].toLocaleUpperCase() + words.slice(1);
 }

@@ -56,7 +56,7 @@
 // host sees `agreed` or `diverged`. After a reload, the edit stays pending
 // until the next published fetch, whose value for the cell settles it.
 
-import { assertBoundedInteger } from "@sapporta/shared/validation";
+import { assertIntegerAtLeast } from "../integer-at-least";
 import type { ColId, RowKey } from "../../types/identity";
 import type { FooterRow, TreeNode } from "../../types/level-row";
 import type { SortDescriptor } from "../../pipeline/types";
@@ -964,16 +964,8 @@ export function restLevelSource<F = unknown>(
 }
 
 function assertPageWindow(page: number, pageSize: number): void {
-  assertBoundedInteger(page, {
-    name: "page",
-    min: 0,
-    makeError: (message) => new Error(message),
-  });
-  assertBoundedInteger(pageSize, {
-    name: "pageSize",
-    min: 1,
-    makeError: (message) => new Error(message),
-  });
+  assertIntegerAtLeast(page, "page", 0);
+  assertIntegerAtLeast(pageSize, "pageSize", 1);
 }
 
 function identityRowsRequest<F>(query: RowQuery<F>): FetchPageRequest<F> {

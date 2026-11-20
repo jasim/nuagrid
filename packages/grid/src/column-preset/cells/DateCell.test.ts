@@ -3,7 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { parseTimeZone, type TimeZone } from "@sapporta/shared/temporal";
+import { parseTimeZone, type TimeZone } from "../temporal";
 import { setDisplayTimeZone } from "../display-zone";
 import { columnPreset } from "../index";
 import { makeRowId, rootPath } from "../../core/types/identity";

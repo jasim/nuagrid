@@ -5,7 +5,7 @@ import {
   type ReactNode,
 } from "react";
 import { describe, expect, it } from "vitest";
-import { parseTimeZone } from "@sapporta/shared/temporal";
+import { parseTimeZone } from "./temporal";
 import { setDisplayTimeZone } from "./display-zone";
 import type { LevelRow } from "../core/types/level-row";
 import type { CellTextContext } from "../core/types/schema";
@@ -189,33 +189,31 @@ describe("columnPreset columns", () => {
     expect(copyColumns[0].valueAt(row, 0)).toBe("open");
   });
 
-  it("text display opts the preset renderer into four-line clamping", () => {
-    for (const mode of ["multiLine", "markdown"] as const) {
-      const column = columnPreset.text({
-        id: "quote",
-        name: "Quote",
-        display: mode,
-      });
-      const p = preset(column);
+  it("multi-line display opts the preset renderer into four-line clamping", () => {
+    const column = columnPreset.text({
+      id: "quote",
+      name: "Quote",
+      display: "multiLine",
+    });
+    const p = preset(column);
 
-      expect(p?.kind).toBe("text");
-      if (!p || !("text" in p)) throw new Error("expected text preset");
-      expect(p.text.display).toBe(mode);
+    expect(p?.kind).toBe("text");
+    if (!p || !("text" in p)) throw new Error("expected text preset");
+    expect(p.text.display).toBe("multiLine");
 
-      const rendered = TextCell({
-        value: "line 1\nline 2\nline 3\nline 4\nline 5",
-        runtime: presetRuntime(column)!,
-        column,
-        path: rootPath("books"),
-        row: levelRow({ quote: "line 1" }),
-        activation: null,
-      });
+    const rendered = TextCell({
+      value: "line 1\nline 2\nline 3\nline 4\nline 5",
+      runtime: presetRuntime(column)!,
+      column,
+      path: rootPath("books"),
+      row: levelRow({ quote: "line 1" }),
+      activation: null,
+    });
 
-      const className = findElementByClassName(rendered, "textCell")?.props
-        .className;
-      expect(className).toEqual(expect.stringContaining("textCell"));
-      expect(className).toEqual(expect.stringContaining("multiLineTextCell"));
-    }
+    const className = findElementByClassName(rendered, "textCell")?.props
+      .className;
+    expect(className).toEqual(expect.stringContaining("textCell"));
+    expect(className).toEqual(expect.stringContaining("multiLineTextCell"));
   });
 
   it("plain text cells keep single-line truncation", () => {

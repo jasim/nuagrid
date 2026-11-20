@@ -1,5 +1,4 @@
 import type { CellRenderProps } from "../../core/types/schema";
-import { isMultiLineTextDisplay } from "@sapporta/shared";
 import { cn } from "../../core/react/internal/class-names";
 import type { ColumnPreset } from "../preset";
 import type { ColumnPresetCellRenderRuntime } from "../runtime";
@@ -29,12 +28,12 @@ export const presetCellClassNames = {
 } as const;
 
 function textCellClassName(preset: ColumnPreset): string {
-  const textMode = "text" in preset ? preset.text.display : undefined;
+  const display = "text" in preset ? preset.text.display : undefined;
   return cn(
     preset.kind === "identifier"
       ? presetCellClassNames.identifier
       : presetCellClassNames.text,
-    isMultiLineTextDisplay(textMode) && presetCellClassNames.multiLine,
+    display === "multiLine" && presetCellClassNames.multiLine,
   );
 }
 
