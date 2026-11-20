@@ -20,7 +20,7 @@ pnpm add @nuagrid/grid react react-dom zustand
 
 - The [package README](packages/grid/README.md) has a quick start and an
   overview of the API.
-- The documentation site, [nuagrid.dev](https://nuagrid.dev), has the guides,
+- The documentation site, [nuagrid.com](https://nuagrid.com), has the guides,
   the reference, and live demos. Its source is in [`site/`](site/).
 - [`examples/plain-vite/`](examples/plain-vite/) is an editable grid in a plain
   Vite and React app.

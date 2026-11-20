@@ -1,5 +1,5 @@
 {
-  "$comment": "Old sapporta.com Nuagrid documentation paths (keys) and their paths on the Nuagrid site (values). Values are paths relative to the Nuagrid site origin (NUAGRID_SITE_ORIGIN, default https://nuagrid.dev). Includes each page's Markdown twin (.md). The old per-section llms-full.txt bundle has no single equivalent; it maps to the root llms.txt index, which links the /start, /guides and /reference bundles.",
+  "$comment": "Old sapporta.com Nuagrid documentation paths (keys) and their paths on the Nuagrid site (values). Values are paths relative to the Nuagrid site origin (NUAGRID_SITE_ORIGIN, default https://nuagrid.com). Includes each page's Markdown twin (.md). The old per-section llms-full.txt bundle has no single equivalent; it maps to the root llms.txt index, which links the /start, /guides and /reference bundles.",
   "redirects": {
     "/grid/": "/",
     "/grid/guides/advanced-rows/": "/guides/advanced-rows/",

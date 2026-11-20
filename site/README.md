@@ -28,7 +28,7 @@ pnpm site:build   # builds the grid, then static output in site/dist
   their paths on this site, for the Sapporta site to serve as redirects.
 
 The public origin is set in one place, `astro.config.mjs`, from the
-`NUAGRID_SITE_ORIGIN` environment variable (default `https://nuagrid.dev`).
+`NUAGRID_SITE_ORIGIN` environment variable (default `https://nuagrid.com`).
 
 ## The grid dependency
 

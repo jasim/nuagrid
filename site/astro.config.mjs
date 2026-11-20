@@ -12,7 +12,7 @@ import docsSidebar from "./sidebar.mjs";
  * so this is the one place it is set: canonical URLs, the sitemap and the
  * agent-docs indexes all read Astro's `site`.
  */
-const siteOrigin = process.env.NUAGRID_SITE_ORIGIN || "https://nuagrid.dev";
+const siteOrigin = process.env.NUAGRID_SITE_ORIGIN || "https://nuagrid.com";
 
 /*
  * The grid docs sit at the root of the site, under three path prefixes. Each
