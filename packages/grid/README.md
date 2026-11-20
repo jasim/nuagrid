@@ -31,7 +31,7 @@ The package has three layers:
   caches for columns whose values refer to records elsewhere, such as a
   customer column that stores a customer id and shows the customer's name.
 
-The full documentation is at [nuagrid.dev](https://nuagrid.dev).
+The full documentation is at [nuagrid.com](https://nuagrid.com).
 
 ## Installation
 
