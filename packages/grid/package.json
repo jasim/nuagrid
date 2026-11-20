@@ -67,7 +67,7 @@
     "bench": "tsx bench/runtime-bench.ts --dataset regular --bench interaction.moveCell",
     "bench:runtime": "tsx bench/runtime-bench.ts",
     "bench:runtime:gc": "tsx --expose-gc bench/runtime-bench.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p bench",
     "typecheck:watch": "tsc --noEmit --watch --preserveWatchOutput",
     "test": "vitest run",
     "test:watch": "vitest"

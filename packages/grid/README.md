@@ -1,10 +1,208 @@
-# @nuagrid/grid
+# Nuagrid
 
-`@nuagrid/grid` provides the grid runtime, React grid components,
-column presets, and lookup cache primitives. GridCore renders plain DOM and
-uses no UI library; the column presets build their menus, popovers, tooltips,
-checkboxes, and comboboxes on `@base-ui/react`. Application routes and server
-contracts remain in the host application.
+Nuagrid (`@nuagrid/grid`) is a data grid for React applications. It edits data
+the way a spreadsheet does: the arrow keys move a cell cursor, typing starts an
+edit, Enter and Tab commit it, and ranges of cells can be selected, copied, and
+filled. It also shows hierarchical data: a row can open nested grids of related
+rows, called child levels, and a level can show a tree of rows that refer to
+each other.
+
+Nuagrid does not assume any particular backend. The grid reads rows from a data
+source. The package includes an in-memory source, for data the browser already
+holds, and a REST source, which calls functions you write to fetch pages of rows
+and to save edited cells. You can also write a source of your own.
+
+The package is aimed at teams who build data-heavy business applications, such
+as admin tools, back-office screens, and accounting or inventory software, and
+who want keyboard editing that behaves like a spreadsheet without adopting a
+particular server or framework.
+
+The package has three layers:
+
+- **GridCore**, in `@nuagrid/grid`, is the grid itself: the runtime that holds
+  rows, cursors, selections, edits, and expansion, the data sources, and the
+  React components that render a level as plain DOM.
+- **Column presets**, in `@nuagrid/grid/column-preset`, are typed column
+  constructors (`text`, `number`, `currency`, `percentage`, `date`,
+  `timestamp`, `boolean`, `select`, `lookupValue`, `foreignKey`) with their
+  formatting, cells, editors, header menus, column sizing, and a copy context
+  menu.
+- **Lookups**, in `@nuagrid/grid/lookup` and `@nuagrid/grid/lookup/react`, are
+  caches for columns whose values refer to records elsewhere, such as a
+  customer column that stores a customer id and shows the customer's name.
+
+The full documentation is at [nuagrid.dev](https://nuagrid.dev).
+
+## Installation
+
+Nuagrid needs React 19 and Zustand 5, which the package lists as peer
+dependencies:
+
+```bash
+pnpm add @nuagrid/grid react react-dom zustand
+```
+
+Import the stylesheet once, from the app's entry module or its main CSS file.
+The JavaScript entry points do not import it for you:
+
+```ts
+import "@nuagrid/grid/index.css";
+```
+
+## Quick start
+
+The example below renders an editable grid of orders from rows held in memory.
+It works in a new Vite project created with `pnpm create vite my-app --template
+react-ts`; replace `src/main.tsx` with this file.
+
+```tsx
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION,
+  GridLevel,
+  GridRuntimeProvider,
+  createGridRuntime,
+  inMemoryGridDataSource,
+  rootPath,
+  useGridRuntimeEffect,
+  type GridSchema,
+  type TreeNode,
+} from "@nuagrid/grid";
+import {
+  columnPreset,
+  deviceTimeZone,
+  setDisplayTimeZone,
+} from "@nuagrid/grid/column-preset";
+import "@nuagrid/grid/index.css";
+
+// Date and timestamp columns show times in this zone. Set it once, before the
+// first grid renders; a date column throws if no zone is set.
+setDisplayTimeZone(deviceTimeZone());
+
+const schema = {
+  rootLevel: "orders",
+  levels: {
+    orders: {
+      name: "orders",
+      rowHeaderColumn: "none",
+      columns: [
+        columnPreset.text({ id: "customer", name: "Customer" }),
+        columnPreset.number({ id: "quantity", name: "Quantity" }),
+        columnPreset.date({ id: "ordered_on", name: "Ordered on" }),
+        columnPreset.select({
+          id: "status",
+          name: "Status",
+          options: ["Draft", "Paid", "Shipped"],
+        }),
+      ],
+      options: {},
+      childLevels: [],
+    },
+  },
+} satisfies GridSchema;
+
+const orders: TreeNode[] = [
+  {
+    rowKey: "1",
+    levelName: "orders",
+    columns: {
+      customer: "Ada Lovelace",
+      quantity: 3,
+      ordered_on: "2026-11-02",
+      status: "Paid",
+    },
+  },
+  {
+    rowKey: "2",
+    levelName: "orders",
+    columns: {
+      customer: "Grace Hopper",
+      quantity: 1,
+      ordered_on: "2026-11-05",
+      status: "Draft",
+    },
+  },
+];
+
+const chrome = columnPreset.chrome();
+
+function OrdersGrid() {
+  // The hook creates the runtime after the component mounts and disposes of
+  // it when the component unmounts, so it returns null on the first render.
+  const runtime = useGridRuntimeEffect(
+    () =>
+      createGridRuntime({
+        schema,
+        interaction: CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION,
+        dataSource: inMemoryGridDataSource({
+          schema,
+          tree: orders,
+          levels: {
+            orders: {
+              sortMode: "client",
+              filterMode: "none",
+              paginationMode: "none",
+            },
+          },
+        }),
+      }),
+    [],
+  );
+  if (!runtime) return null;
+  return (
+    <GridRuntimeProvider runtime={runtime}>
+      <GridLevel
+        path={rootPath(schema.rootLevel)}
+        chrome={chrome}
+        presentation="tabular"
+      />
+    </GridRuntimeProvider>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <OrdersGrid />
+  </StrictMode>,
+);
+```
+
+The schema describes the levels and their columns. Each row is a `TreeNode`
+with a `rowKey` that stays the same while the row is sorted, filtered, or
+edited. The runtime holds the grid's state, and `GridLevel` renders one level
+of it, as a table (`presentation="tabular"`) or as a list of cards
+(`"cards"`). `columnPreset.chrome()` adds the column headers, the column
+widths, the loading and empty states, and a summary of the selected cells.
+
+A larger version of this example, with a theme switch, is in
+[`examples/plain-vite`](https://github.com/jasim/nuagrid/tree/main/examples/plain-vite).
+
+## Data sources
+
+`inMemoryGridDataSource` takes the whole tree of rows. It sorts, filters, and
+paginates in the browser, according to each level's `sortMode`, `filterMode`,
+and `paginationMode`, and it applies edits to its own copy of the rows.
+
+`restGridDataSource` takes one endpoint factory per level. An endpoint fetches
+a page of rows for a query, and saves edited cells through `patchCells`, which
+receives every change of a batch and returns one result per change. The grid
+shows the server's value in each cell after a write, and the value the user
+typed while the write is in flight.
+
+A custom source implements `GridDataSource`. The level-source builders
+`restLevelSource`, `inMemoryLevelSource`, and `inMemoryReadonlyLevelSource` are
+exported, so a custom source can, for example, combine a REST root level with
+in-memory child levels.
+
+## Time zones
+
+Date and timestamp columns format their values in one display time zone for
+the whole page. Set it with `setDisplayTimeZone` before the first grid renders:
+`setDisplayTimeZone(deviceTimeZone())` uses the browser's zone, and
+`setDisplayTimeZone(parseTimeZone("America/New_York"))` uses a fixed one. All
+three functions come from `@nuagrid/grid/column-preset`. A date or timestamp
+cell throws if no zone has been set.
 
 ## Styling
 
@@ -270,7 +468,10 @@ function OrdersGrid({ runtime }: { runtime: GridRuntime }) {
   return (
     <section>
       <GridRuntimeProvider runtime={runtime}>
-        <GridLevel path={rootPath(runtime.schema.rootLevel)} />
+        <GridLevel
+          path={rootPath(runtime.schema.rootLevel)}
+          presentation="tabular"
+        />
       </GridRuntimeProvider>
       <output>{String(activeRow?.row.columns.status ?? "")}</output>
     </section>
@@ -326,13 +527,17 @@ with `createPhantomChannel(initialDraftsByPath)` and pass it as
 
 | Import                        | Contents                                                                                                       |
 | ----------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `@nuagrid/grid`               | GridCore: the runtime, React components, data sources, cursor and controller commands; imports the stylesheet  |
+| `@nuagrid/grid`               | GridCore: the runtime, React components, data sources, cursor and controller commands                          |
 | `@nuagrid/grid/column-preset` | Typed column constructors, formatting, cells, editors, header chrome, column sizing, and the copy context menu |
 | `@nuagrid/grid/lookup`        | Lookup value and search caches                                                                                 |
 | `@nuagrid/grid/lookup/react`  | React hooks for the lookup caches                                                                              |
 | `@nuagrid/grid/index.css`     | The compiled stylesheet                                                                                        |
 
-The package imports no `@sapporta/*` package and nothing outside its own
-directory. GridCore imports neither ColumnPreset, lookup, nor a UI library,
-and the lookup caches do not import React. `src/package-boundaries.test.ts`
-checks these rules on every test run.
+GridCore imports neither the column presets, the lookups, nor a UI library,
+and the lookup caches do not import React. An app that writes its own columns
+can therefore use GridCore alone. `src/package-boundaries.test.ts` checks these
+rules on every test run.
+
+## Licence
+
+MIT
