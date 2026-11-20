@@ -14,6 +14,7 @@
     "site:build": "pnpm build && pnpm --filter site build",
     "example:dev": "pnpm --filter @nuagrid/example-plain-vite dev",
     "example:build": "pnpm build && pnpm --filter @nuagrid/example-plain-vite build",
+    "check:duplicates": "node scripts/check-duplicates.mjs",
     "changeset": "changeset",
     "release:status": "node scripts/release.mjs status",
     "release:version": "node scripts/release.mjs version",
