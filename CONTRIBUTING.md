@@ -144,11 +144,16 @@ should see also needs a changeset (`pnpm changeset`); see
 
 ## Importing history from Sapporta
 
-The grid was developed in the Sapporta repository until it moved here.
-`scripts/import-from-sapporta.sh` rebuilds that history: it clones Sapporta,
-keeps the paths the grid lived at (`packages/ui/src/{grid,column-preset,lookup}`,
-`packages/grid`, `packages/nuagrid`), renames them into `packages/grid/` with
-`git-filter-repo`, and fetches the result as the branch
-`import/sapporta-grid`. The output is deterministic, so running it again after
-more commits in Sapporta adds only those commits, and the branch can be merged
-again.
+The grid was developed in the Sapporta repository until it moved here. The
+move is finished: Sapporta no longer carries the package and depends on
+`@nuagrid/grid` from npm, or links a Nuagrid checkout with
+`pnpm package-sources use:local --nuagrid <path>`. Changes to the grid are
+made here, with their changesets here.
+
+`scripts/import-from-sapporta.sh` did the one-time import and is kept for
+reference. It cloned Sapporta, kept the paths the grid lived at
+(`packages/ui/src/{grid,column-preset,lookup}`, `packages/grid`,
+`packages/nuagrid`), renamed them into `packages/grid/` with
+`git-filter-repo`, and fetched the result as the branch
+`import/sapporta-grid`, which was merged into `main`. Running it again finds
+no new grid commits in Sapporta.
