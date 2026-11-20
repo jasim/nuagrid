@@ -115,12 +115,6 @@ const dataSource = () =>
             }),
           ),
         // #endregion
-        insertNode: async () => {
-          throw new Error("Items are created in the catalog.");
-        },
-        removeNode: async () => {
-          throw new Error("Items are retired in the catalog.");
-        },
       }),
     },
   });
@@ -144,10 +138,9 @@ export default function InventoryCounts() {
           setMessage(`Saved ${event.rowKey}.`);
           return;
         }
-        // A rejected edit stays on screen until the host acts. Here the
-        // host explains why and reloads the server's rows.
+        // The cell already shows the last value the server reported, with
+        // a rejected mark. The host explains why.
         setMessage(`Not saved: ${event.reason}`);
-        void runtime.root.data.query?.refetch?.();
       }),
     [runtime],
   );

@@ -24,23 +24,42 @@ In a React application, install @nuagrid/grid and build a small local task grid 
 
 ## Code approach
 
-Install the standalone package in a React app:
+The steps below start from a new Vite app with React and TypeScript. In an
+existing React app, skip the first command.
 
 ```bash
-pnpm add @nuagrid/grid
+pnpm create vite my-grid --template react-ts
+cd my-grid
+pnpm add @nuagrid/grid react react-dom zustand
 ```
 
-Import the Grid CSS once, usually next to the rest of your app styles:
+`@nuagrid/grid` needs React 19 and Zustand 5, which it lists as peer
+dependencies.
 
-```ts
+Import the grid's stylesheet once, in `src/main.tsx`. The stylesheet is plain
+CSS, so the app needs no CSS framework:
+
+```tsx
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
 import "@nuagrid/grid/index.css";
+import { TaskGrid } from "./TaskGrid";
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <TaskGrid />
+  </StrictMode>,
+);
 ```
 
-Then create a schema, rows, a runtime, and a React surface:
+The Vite template's `src/index.css` and `src/App.css` style the template's
+own page; remove their imports, or keep them if the page needs them.
+
+Then create `src/TaskGrid.tsx` with a schema, rows, a runtime, and a React
+surface:
 
 ```tsx
 import {
-  GridCopyContextMenu,
   GridLevel,
   GridRuntimeProvider,
   createGridRuntime,
@@ -49,7 +68,12 @@ import {
   type GridSchema,
   type TreeNode,
 } from "@nuagrid/grid";
-import { chrome, select, text } from "@nuagrid/grid/column-preset";
+import {
+  GridCopyContextMenu,
+  chrome,
+  select,
+  text,
+} from "@nuagrid/grid/column-preset";
 
 const schema: GridSchema = {
   rootLevel: "tasks",
@@ -128,8 +152,9 @@ export function TaskGrid() {
 ```
 
 `chrome()` gives the level ColumnPreset's header, column widths, and styling;
-without it `GridLevel` renders unstyled. `GridCopyContextMenu` gives the
-standalone grid the standard right-click copy menu. Right-click the active cell
+without it `GridLevel` renders no header row and no column layout.
+`GridCopyContextMenu`, from `@nuagrid/grid/column-preset`, gives the grid the
+standard right-click copy menu. Right-click the active cell
 or a selected range, choose `Copy` to write CSV values, or choose
 `Copy with headers` to include stable column ids. The `status` select column
 contributes both the stored value and label, so copying it with headers produces
@@ -141,8 +166,8 @@ cells, and Cmd/Ctrl+V pastes cells copied from a spreadsheet into the grid.
 
 This grid has no date columns. Before you add a `date` or `timestamp` column,
 publish the time zone the grid shows dates in. Call `setDisplayTimeZone()` once,
-before the first grid renders, for example at the top of the module that mounts
-the app:
+before the first grid renders, for example in `src/main.tsx` before
+`createRoot`:
 
 ```ts
 import {
@@ -166,7 +191,7 @@ handlers.
 
 ## Observe and verify
 
-The build passes. Arrow keys move the active cell, editing updates the local
+`pnpm dev` serves the grid, and `pnpm build` passes. Arrow keys move the active cell, editing updates the local
 row, and Copy with headers writes the expected task columns.
 
 ## What you built

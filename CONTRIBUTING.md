@@ -38,10 +38,9 @@ dataset. The full suite runs with:
 pnpm --filter @nuagrid/grid bench:runtime:gc -- --dataset regular
 ```
 
-Some benchmarks call runtime methods that the grid no longer has
-(`GridLevelRuntime.expand` and `toggleExpand`, and `WriteCapability.setCell`),
-so the full suite stops at the first tree-expansion benchmark, and `bench/` is
-not type-checked. They need to be ported to the current runtime API.
+`--dataset all` runs every benchmark on every dataset; the `large` dataset
+takes about a minute. `pnpm typecheck` type-checks `bench/` with Node's types,
+through `bench/tsconfig.json`.
 
 ## Package layout and boundaries
 

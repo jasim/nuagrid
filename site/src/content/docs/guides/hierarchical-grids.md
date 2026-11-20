@@ -183,7 +183,22 @@ In a row list (`mode: "row-list"`), set `activeRow.keyboard.expansion` to
 collapses it, and Space toggles it. `ROW_PRIMARY_MASTER_DETAIL` enables this. A
 row list needs no expansion column.
 
-Code can expand a row in either mode with `runtime.level(path).expand(rowId)`.
+Code can expand a row in either mode with
+`runtime.level(path).childLevels?.expand(rowId)`. `childLevels` also has
+`collapse`, `toggle`, `isExpanded`, `expandAll`, and `collapseAll`; it is `null`
+on a level without child levels.
+
+To open every row when the grid loads, set `defaultExpanded: true` on the
+parent level. Rows that load later, after a refetch or a page change, open as
+well. Each expanded row registers its child levels, so a lazy child level sends
+one fetch per parent row on each page.
+
+A row shows an expand control only when its data source says that at least one
+of its child levels can hold rows (`GridDataSource.canHaveChildRows`). The
+in-memory source says so when the child level has children or footer rows for
+the row, or is writable, so a read-only row without children shows no expand
+control. The REST source cannot know before it fetches, so every row can
+expand.
 
 Path-like level ids such as `projects.tasks` can make a larger hierarchy easier
 to read, but they are still grid level ids. They do not have to match route
@@ -265,7 +280,7 @@ const dataSource = inMemoryGridDataSource({
 
 The source delivers a flat list that is already sorted and filtered. The grid
 keeps the source order among siblings, so a sort orders the siblings at every
-depth. Rows start expanded unless `tree.defaultExpanded` is `false`.
+depth. Rows start expanded unless the level's `defaultExpanded` is `false`.
 
 A row whose parent is not in the list, for example because it was filtered out,
 is shown at the top level. A loop of parent keys is cut at its first row in

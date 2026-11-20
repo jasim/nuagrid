@@ -43,7 +43,4 @@ Tailwind only because `nuaj-agent-docs/theme.css` needs it.
 - Port the generated API reference (`packages/api-reference` in the Sapporta
   homepage repository, which produced `/api-reference/llms.txt` and a Markdown
   page per export path) for the `@nuagrid/grid` export paths only.
-- The guides still name `--sap-grid-*` and `--sap-*` CSS variables and
-  `text-sap-*` / `h-sap-*` Tailwind tiers; update them when the grid's tokens
-  are renamed.
 - `src/components/grid-message.tsx` is not used by any demo yet.

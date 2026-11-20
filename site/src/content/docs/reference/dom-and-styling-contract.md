@@ -7,9 +7,14 @@ description:
 ## Identity
 
 `@nuagrid/grid/index.css` and public DOM state attributes. GridCore renders
-grid mechanics and stable DOM state. It does not own product visuals. Style
-rows, cells, nested levels, and editing state with `data-grid-part`,
-`data-row-*`, and `data-cell-*` selectors.
+grid mechanics and stable DOM state. Style rows, cells, nested levels, and
+editing state with `data-grid-part`, `data-row-*`, and `data-cell-*` selectors,
+and set colors, type, and density with the `--nua-*` theme tokens.
+
+The stylesheet is plain CSS and needs no CSS framework. Every rule sits in the
+`nuagrid` cascade layer, with `nuagrid.theme`, `nuagrid.parts`, and
+`nuagrid.grid` inside it. An application's unlayered CSS therefore overrides
+any grid rule, whatever the specificity of the selectors.
 
 This page enumerates the stable DOM attributes application CSS may target. For
 complete selectors and styling recipes, use the
@@ -40,6 +45,10 @@ complete selectors and styling recipes, use the
 | `data-row-interaction-status` | Combined row cursor and row selection status.        |
 | `data-row-selectable`         | Whether row-operation selection can target this row. |
 | `aria-selected="true"`        | Present when the row is selected.                    |
+
+A data row also carries one `data-app-<key>` attribute for each fact that the
+level's `rowAttributes` returns for it; see
+[Style rows by their data](#style-rows-by-their-data).
 
 Prefer `data-row-active` and `data-row-selected` for styling. Use
 `data-row-interaction-status` only when one combined status value is genuinely
@@ -103,15 +112,15 @@ cell is edited again.
 
 The ColumnPreset stylesheet styles both states with two CSS variables:
 
-| Variable                          | Default          | Effect                                                               |
-| --------------------------------- | ---------------- | -------------------------------------------------------------------- |
-| `--grid-cell-pending-opacity`     | `0.6`            | Opacity of a pending cell's `cell-content`.                          |
-| `--grid-cell-rejected-mark-color` | `--sap-negative` | Colour of the triangular mark in a rejected cell's top-right corner. |
+| Variable                              | Default          | Effect                                                               |
+| ------------------------------------- | ---------------- | -------------------------------------------------------------------- |
+| `--nua-grid-cell-pending-opacity`     | `0.6`            | Opacity of a pending cell's `cell-content`.                          |
+| `--nua-grid-cell-rejected-mark-color` | `--nua-negative` | Colour of the triangular mark in a rejected cell's top-right corner. |
 
 ```css
 .inventoryGrid {
-  --grid-cell-pending-opacity: 0.4;
-  --grid-cell-rejected-mark-color: #b42318;
+  --nua-grid-cell-pending-opacity: 0.4;
+  --nua-grid-cell-rejected-mark-color: #b42318;
 }
 ```
 
@@ -135,6 +144,32 @@ that sets the cell's `background` shorthand also removes the mark.
 | `data-grid-path`        | Stable logical path for this level.        |
 | `data-grid-depth`       | Nesting depth, with root at `0`.           |
 | `data-active`           | Whether this level owns the active cursor. |
+
+The level's container element carries the class that
+`columnPreset.chrome({ levelClassName })` passes, and the level's
+`--nua-grid-*` variables, such as `--nua-grid-background`,
+`--nua-grid-row-background`, `--nua-grid-header-background`, and
+`--nua-grid-template-columns`. The chrome sets them from the theme tokens; set
+them on the level class to change one grid or one nested level.
+
+### Style rows by their data
+
+`LevelSchema.rowAttributes` receives each data row and returns facts about it.
+The row element carries each fact as a `data-app-<key>` attribute:
+
+```ts
+rowAttributes: (row) => ({ status: String(row.columns.status) }),
+```
+
+```css
+[data-grid-part="row"][data-app-status="overdue"] {
+  color: var(--nua-negative);
+}
+```
+
+Footer, subtotal, and draft rows are not passed, and a fact whose value is
+`undefined` renders no attribute. A key uses lowercase letters, digits, and
+hyphens; any other key throws while the row renders.
 
 ### Part Hooks
 
@@ -176,9 +211,11 @@ When multiple rules can apply, order application CSS from broad to specific:
 7. active cell
 8. editing cell
 
-The default stylesheet, `@nuagrid/grid/index.css`, follows the same visual order with low-specificity
-selectors, so normal application selectors such as
-`.projectGrid [data-grid-part="row"][data-row-active="true"]` override it.
+The default stylesheet, `@nuagrid/grid/index.css`, follows the same visual
+order. Its rules sit in the `nuagrid` cascade layer, so unlayered application
+selectors such as
+`.projectGrid [data-grid-part="row"][data-row-active="true"]` override it
+whatever their specificity.
 
 ## Related documentation
 

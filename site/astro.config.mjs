@@ -52,6 +52,10 @@ export default defineConfig({
   base: "/",
   output: "static",
   trailingSlash: "ignore",
+  redirects: {
+    "/reference/grid-core/advanced-composition":
+      "/reference/grid-core/cursor-and-controller-commands",
+  },
   vite: {
     plugins: [tailwindcss()],
   },

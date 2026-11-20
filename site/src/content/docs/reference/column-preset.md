@@ -16,6 +16,7 @@ import {
   currency,
   date,
   foreignKey,
+  GridCopyContextMenu,
   identifier,
   lookupValue,
   number,
@@ -165,6 +166,32 @@ search read it again. Both keep the old results readable until the new ones
 arrive, and an answer to a request sent before the reload never replaces a newer
 one.
 
+For a short list of choices held in the browser, `StaticSearchLookup` from
+`@nuagrid/grid/lookup` serves searches from a fixed array of entries. Its
+second argument, `{ matches }`, is the rule that decides which entries a search
+returns:
+
+```ts
+import {
+  StaticSearchLookup,
+  type LookupEntryMatcher,
+} from "@nuagrid/grid/lookup";
+
+const startsWith: LookupEntryMatcher = (entry, searchText) =>
+  entry.label.toLowerCase().startsWith(searchText.toLowerCase());
+
+const countries = new StaticSearchLookup(countryEntries, {
+  matches: startsWith,
+});
+```
+
+A matcher receives the entry, the typed text with surrounding whitespace
+removed (never empty), and the `meta` fields the picker displays beside the
+label. The default, `lookupEntryContainsText`, matches when the text, ignoring
+case, appears inside the label or inside one of those `meta` fields. Pass the
+rule the server's search follows, so that a list searched in the browser finds
+the same entries.
+
 ### Loading Lookup Labels
 
 A `foreignKey` or `lookupValue` cell shows its stored value, such as `cus_101`,
@@ -250,6 +277,30 @@ it: `{ numeric: 128 }` turns the numeric track into `minmax(128px, 128px)`, and
 `{ content: 120 }` gives `content` a floor, `minmax(120px, max-content)`. An
 object width or a `track` width is used as given.
 
+### Text Columns
+
+```ts
+type TextColumnDisplay = "singleLine" | "multiLine";
+
+type TextColumnOptions<TMeta = unknown> = ColumnPresetOptions<TMeta> & {
+  display?: TextColumnDisplay; // default "singleLine"
+};
+```
+
+`display` sets how a `text` column shows its value:
+
+- `"singleLine"`, the default, shows one line, cut off with an ellipsis, and
+  edits in a one-line input.
+- `"multiLine"` keeps the line breaks, clamps the text to a few lines, and
+  edits in a multi-line text area.
+
+```ts
+const notes = text({ id: "notes", name: "Notes", display: "multiLine" });
+```
+
+Text that needs formatting, such as markdown, shows as plain text. To render
+it, supply `renderCell`.
+
 ### Select Columns
 
 ```ts
@@ -310,11 +361,12 @@ const completion = percentage({
 ```
 
 `colorRule` colours a numeric cell. `"positive"` paints the value with
-`--sap-positive` and `"negative"` with `--sap-numeric-negative`. `"signed"`
-paints values above zero with `--sap-positive`, values below zero with
-`--sap-numeric-negative`, and zero in the default ink. `--sap-numeric-negative`
-follows `--sap-negative` unless the application sets it, so negative figures can
-stay in ink while errors stay red.
+`--nua-positive` and `"negative"` with `--nua-numeric-negative`. `"signed"`
+paints values above zero with `--nua-positive`, values below zero with
+`--nua-numeric-negative`, and zero in the default ink. `--nua-numeric-negative`
+follows `--nua-negative` unless the application sets it, so negative figures can
+stay in ink while errors stay red. The tokens are described in the
+[Styling guide](/guides/styling/#theme-tokens).
 
 Number, currency, and percentage editors retain raw text until commit. Their
 default parser accepts commas and surrounding whitespace, returns `null` for
@@ -369,8 +421,10 @@ function parseTimeZone(zone: string): TimeZone;
 
 `TimeZone` is a checked IANA zone id. `parseTimeZone()` throws for an id the
 browser does not know. `deviceTimeZone()`, `parseTimeZone()`, and the `TimeZone`
-type are exported from `@nuagrid/grid/column-preset`, so a standalone grid does
-not need another package to publish a zone.
+type are exported from `@nuagrid/grid/column-preset`, so the grid needs no other
+package to publish a zone. A zone id that another library has already checked
+is a different type; pass the id through `parseTimeZone()` to get the grid's
+`TimeZone`.
 
 A `date` column edits with a date picker. A `timestamp` column has no date
 picker, because a date input cannot hold the time of day; it edits as text.
@@ -508,12 +562,15 @@ function chrome<TMeta = unknown, TFilter = unknown>(
 
 type PresetChromeOptions<TMeta = unknown, TFilter = unknown> = {
   columnSizing?: ColumnSizingOptions;
+  levelClassName?:
+    string | ((context: GridChromeContext) => string | undefined);
   renderColumnHeaderMenu?: (
     props: ColumnHeaderMenuProps<TMeta, TFilter>,
   ) => ReactNode;
   commandOverrides?: (
     level: HeaderLevelState<TFilter>,
   ) => Partial<GridLevelCommands<TFilter>>;
+  levelLabel?: (context: { path: GridPath; levelName: string }) => string;
   renderLevelLabelAction?: (context: {
     path: GridPath;
     levelName: string;
@@ -557,11 +614,19 @@ const presetChrome = columnPreset.chrome({
 - `minPx` is the narrowest a column can be dragged to, `48` by default.
 - `minWidths` raises the floors of the named widths for columns nobody has
   dragged.
-- `renderLevelLabelAction` renders a control after a nested level's caption,
-  such as a link that opens that level's rows on their own page. The generated
-  grids use it for the related-rows link; return `null` to render nothing. The
-  caption itself is the level's title-cased name, at the data size, so
-  `JOURNAL_ENTRIES` reads as `Journal Entries`.
+- `levelClassName` adds a class to each level's container element, beside the
+  preset's own: a string for every level, or a function of the level's chrome
+  context that returns one. Style a grid or one nested level through it, for
+  example by setting its `--nua-grid-*` variables; see
+  [Styling](/guides/styling/#put-a-class-on-the-grid).
+- `levelLabel` returns the text of a nested level's label, the row above its
+  column headers. The default, `defaultLevelLabel(levelName)`, takes the part
+  of the level name after its last dot, reads underscores and hyphens as
+  spaces, and capitalizes the first letter, so `orders.order_lines` reads
+  `Order lines`.
+- `renderLevelLabelAction` renders a control after a nested level's label,
+  such as a link that opens that level's rows on their own page. Return `null`
+  to render nothing.
 
 Give `GridLevel` a stable chrome: build it at module level or in `useMemo`.
 `GridLevel` also requires `presentation`; the header row renders only for
@@ -594,6 +659,35 @@ const countingChrome: GridLevelChrome = {
   ),
 };
 ```
+
+### Copy Context Menu
+
+`GridCopyContextMenu` wraps rendered levels and adds the right-click copy menu,
+with `Copy` and `Copy with headers`:
+
+```tsx
+<GridRuntimeProvider runtime={runtime}>
+  <GridCopyContextMenu>
+    <GridLevel
+      path={runtime.root.path}
+      chrome={presetChrome}
+      presentation="tabular"
+    />
+  </GridCopyContextMenu>
+</GridRuntimeProvider>
+```
+
+```ts
+type GridCopyContextMenuProps = {
+  children: ReactNode;
+  renderExtraItems?: (target: GridCopyTarget | null) => ReactNode;
+};
+```
+
+`renderExtraItems` adds application items to the menu. The menu is built on
+`@base-ui/react`. An application that wants a menu of its own builds it on
+`prepareGridCopyTarget` and `serializeGridCopyTargetToCsv` from
+`@nuagrid/grid`; see the [Clipboard API](/reference/clipboard/).
 
 ## Related documentation
 

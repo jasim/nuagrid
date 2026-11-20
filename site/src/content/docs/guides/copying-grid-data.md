@@ -5,11 +5,14 @@ description:
   values."
 ---
 
-Clipboard and copy-menu exports are available from `@nuagrid/grid`. This guide
-covers the copy behavior every grid built on GridCore shares.
+The clipboard functions are exported from `@nuagrid/grid`. This guide covers
+the copy behavior every grid built on GridCore shares.
 
 A grid gets a right-click copy menu when it wraps the rendered levels in
-`GridCopyContextMenu`.
+`GridCopyContextMenu`, which is exported from `@nuagrid/grid/column-preset`.
+An application that wants its own menu builds it on `prepareGridCopyTarget`
+and `serializeGridCopyTargetToCsv`; see the
+[Clipboard API](/reference/clipboard/).
 
 The menu has two commands:
 
@@ -197,7 +200,8 @@ const personColumn: ColumnSchema = {
 };
 ```
 
-Standalone GridCore screens also need the context menu wrapper:
+The right-click menu comes from the context menu wrapper, imported from
+`@nuagrid/grid/column-preset`:
 
 ```tsx
 <GridRuntimeProvider runtime={runtime}>

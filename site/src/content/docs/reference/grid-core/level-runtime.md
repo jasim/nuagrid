@@ -1,8 +1,8 @@
 ---
 title: "GridLevelRuntime"
 description:
-  "Look up path-local displayed rows, interaction, expansion, tree rows, writes,
-  and drafts."
+  "Look up path-local displayed rows, interaction, child-level expansion, tree
+  rows, writes, and drafts."
 ---
 
 Resolve a level once, then use its path-bound reads, subscriptions, and
@@ -18,6 +18,7 @@ type GridLevelRuntime = {
   displayedRowSequence(): DisplayedRowSequence;
   displayedRow(rowId: RowId): LevelRow | undefined;
   dataRowTarget(rowId: RowId): RowOperationTarget<"data"> | undefined;
+  subscribeDisplayedRows(listener: () => void): () => void;
   subscribeDisplayedRowSequence(listener: () => void): () => void;
   subscribeDisplayedRow(rowId: RowId, listener: () => void): () => void;
 
@@ -35,19 +36,16 @@ type GridLevelRuntime = {
   toggleRowSelection(rowId: RowId): void;
   extendRowSelectionTo(rowId: RowId): void;
   clearRowSelection(): void;
+  focusRow(rowKey: RowKey, options?: { readonly colId?: ColId }): boolean;
 
-  isExpanded(rowId: RowId): boolean;
-  subscribeExpansion(listener: () => void): () => void;
-  expand(rowId: RowId): void;
-  collapse(rowId: RowId): void;
-  toggleExpand(rowId: RowId): void;
-
+  readonly childLevels: GridLevelChildLevels | null;
   readonly tree: GridLevelTree | null;
 
   writeCell(coord: Coord, value: unknown): void;
   applyChanges(changes: readonly CellChange[]): void;
   pasteCells(block: readonly (readonly string[])[]): void;
   createRow(node: TreeNode, atIndex?: number): Promise<CreateNodeResult>;
+  addSavedRow(node: TreeNode, atIndex?: number): boolean;
   removeRow(rowKey: RowKey): Promise<void>;
 
   readonly drafts: {
@@ -82,8 +80,55 @@ await level.createRow({
 await level.removeRow("project-2");
 ```
 
-`isExpanded()`, `expand()`, `collapse()`, and `toggleExpand()` concern child
-levels mounted under a row. Same-level tree rows use `level.tree`.
+`focusRow(rowKey)` puts the cursor on a loaded data row and scrolls it into
+view; on a tree level it opens the branches above the row first. It returns
+`false`, and leaves the cursor alone, when the level's loaded rows do not
+include the row.
+
+`addSavedRow(node)` adds a row that was saved elsewhere, such as by a form, to
+the loaded rows without saving it again. It returns `false` when the source
+cannot add rows this way.
+
+## Child levels
+
+`level.childLevels` expands and collapses rows into the nested grids of their
+[child levels](/guides/hierarchical-grids/). It is `null` on a level whose
+schema declares no `childLevels`:
+
+```ts
+type GridLevelChildLevels = {
+  isExpanded(rowId: RowId): boolean;
+  expand(rowId: RowId): void;
+  collapse(rowId: RowId): void;
+  toggle(rowId: RowId): void;
+  expandAll(): void;
+  collapseAll(): void;
+  subscribe(listener: () => void): () => void;
+};
+```
+
+```ts
+const orders = runtime.root;
+orders.childLevels?.expand(makeRowId(orders.path, "order-42"));
+```
+
+- `expand()` registers the row's child levels, which starts their fetches, and
+  then shows them. Expanding a row that is already expanded does nothing.
+- `collapse()` hides the child levels but keeps them registered, so expanding
+  the row again does not fetch them again. A row that leaves the loaded rows,
+  for example on a page change, is collapsed and its child levels are
+  released; they are fetched again if the row comes back.
+- `expand()`, `collapse()`, and `toggle()` throw for a row that is not loaded
+  on the level, or that cannot expand: a draft, footer, or subtotal row, or a
+  row for which the data source reports that none of its child levels can hold
+  rows (`GridDataSource.canHaveChildRows`).
+- `isExpanded()` reads `false` for a row that cannot expand and for a row id
+  that is not displayed.
+- `expandAll()` and `collapseAll()` apply to every row, including rows that
+  load later. `LevelSchema.defaultExpanded` sets the starting state.
+- `subscribe()` observes expansion changes on this level only.
+
+Same-level tree rows use `level.tree`.
 
 ## Pasting cells
 

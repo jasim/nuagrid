@@ -58,7 +58,7 @@ const projects = runtimeForScript.root;
 const project = projects.displayedRows().rows[0];
 
 if (project?.kind === "data") {
-  projects.expand(project.id);
+  projects.childLevels?.expand(project.id);
   const tasks = runtimeForScript.level(
     childPath(projects.path, project.source.rowKey, "tasks"),
   );

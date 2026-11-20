@@ -88,7 +88,7 @@ export default [
             slug: "reference/grid-core/react-api",
           },
           {
-            slug: "reference/grid-core/advanced-composition",
+            slug: "reference/grid-core/cursor-and-controller-commands",
           },
         ],
       },

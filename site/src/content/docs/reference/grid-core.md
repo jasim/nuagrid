@@ -1,11 +1,11 @@
 ---
 title: "GridCore reference"
-description: "Choose the narrow standalone schema, runtime, React, or advanced API reference."
+description: "Choose the schema, runtime, React, or cursor and controller API reference."
 ---
 
-GridCore runtime and React primitives are exported from `@nuagrid/grid`.
-Column builders are exported from `@nuagrid/grid/column-preset`. Advanced
-cursor and controller composition is exported from `@nuagrid/grid/advanced`.
+GridCore runtime and React primitives, and the cursor and controller commands,
+are exported from `@nuagrid/grid`. Column builders are exported from
+`@nuagrid/grid/column-preset`.
 
 Choose the reference that matches the coding task:
 
@@ -17,8 +17,8 @@ Choose the reference that matches the coding task:
   rows, path-local state, expansion, writes, and drafts.
 - [GridCore React APIs](/reference/grid-core/react-api/) for runtime
   lifecycle, providers, rendered levels, and hooks.
-- [Advanced Grid composition](/reference/grid-core/advanced-composition/)
-  for supported imperative cursor, controller, and materialization facades.
+- [Cursor and controller commands](/reference/grid-core/cursor-and-controller-commands/)
+  for `cursorManagerFor`, `controllerFor`, and `createPhantomChannel`.
 
 Related API families:
 

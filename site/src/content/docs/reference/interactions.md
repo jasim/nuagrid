@@ -25,7 +25,7 @@ Other interaction surfaces live with their owning APIs:
 
 - [GridRuntime](/reference/grid-core/grid-runtime/) owns cross-path row
   operation targets.
-- [Advanced Grid composition](/reference/grid-core/advanced-composition/)
+- [Cursor and controller commands](/reference/grid-core/cursor-and-controller-commands/)
   owns imperative cursor and controller access.
 - [Grid DOM state contract](/reference/dom-and-styling-contract/) owns
   public interaction-state attributes.

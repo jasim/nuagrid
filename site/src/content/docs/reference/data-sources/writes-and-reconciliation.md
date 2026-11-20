@@ -9,14 +9,17 @@ description:
 
 ```ts
 type WriteCapability = {
-  setCell(rowKey: RowKey, colId: ColId, value: unknown): void;
   applyChanges(changes: readonly CellChange[]): void;
   createNode(node: TreeNode, atIndex?: number): Promise<CreateNodeResult>;
   removeNode(rowKey: RowKey): void | Promise<void>;
+  addSavedNode?: (node: TreeNode, atIndex?: number) => CreateNodeResult;
   onReconcile(listener: (event: ReconcileEvent) => void): () => void;
   canAppendRow?: () => boolean;
 };
 ```
+
+A source receives every cell write through `applyChanges`. The runtime's
+`writeCell` sends it a batch of one change.
 
 ## Writes through GridLevelRuntime
 

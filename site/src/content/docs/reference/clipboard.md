@@ -6,9 +6,9 @@ description:
 
 ## Identity
 
-Clipboard and copy-menu exports are available from `@nuagrid/grid`.
-`GridCopyContextMenu` adds the standard copy commands to a standalone GridCore
-composition. `ColumnSchema.copy` and the ColumnPreset `copy` option define the
+The clipboard functions are exported from `@nuagrid/grid`.
+`GridCopyContextMenu`, exported from `@nuagrid/grid/column-preset`, adds the
+standard right-click copy commands to rendered levels. `ColumnSchema.copy` and the ColumnPreset `copy` option define the
 clipboard columns contributed by one visible column.
 
 In a cell grid, Cmd/Ctrl+C and Cmd/Ctrl+V copy and paste tab-separated text
@@ -24,6 +24,11 @@ type GridCopyTarget = {
 
 type GridCopyCsvOptions = { includeHeaders: boolean };
 
+function prepareGridCopyTarget(
+  runtime: GridRuntime,
+  eventTarget: EventTarget | null,
+): GridCopyTarget | null;
+
 function serializeGridCopyTargetToCsv(
   runtime: GridRuntime,
   target: GridCopyTarget,
@@ -37,6 +42,30 @@ function serializeGridCopyTargetToTsv(
 ): Promise<string | null>;
 
 function parseClipboardTable(text: string): string[][];
+```
+
+`prepareGridCopyTarget()` returns the cells a copy command opened on a DOM
+target takes, such as the element a context menu opened on: the selected range
+when the target cell is inside it, otherwise that cell alone, which becomes the
+active cell. A target outside every cell falls back to the active cell. It
+returns `null` when the grid is not a cell grid or no cell applies. An
+application builds its own copy menu by calling it when the menu opens and
+passing the result to `serializeGridCopyTargetToCsv()` when a command runs:
+
+```ts
+let target: GridCopyTarget | null = null;
+
+function onContextMenu(event: MouseEvent) {
+  target = prepareGridCopyTarget(runtime, event.target);
+}
+
+async function copyWithHeaders() {
+  if (!target) return;
+  const csv = await serializeGridCopyTargetToCsv(runtime, target, {
+    includeHeaders: true,
+  });
+  if (csv != null) await navigator.clipboard.writeText(csv);
+}
 ```
 
 `serializeGridCopyTargetToCsv()` writes the text of the context menu's copy

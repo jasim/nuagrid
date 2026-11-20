@@ -33,6 +33,9 @@ return (
 );
 ```
 
+`GridCopyContextMenu`, from `@nuagrid/grid/column-preset`, adds the
+right-click copy menu; see [Copying grid data](/guides/copying-grid-data/).
+
 `GridLevel` takes three props:
 
 ```ts

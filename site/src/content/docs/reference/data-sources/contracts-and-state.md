@@ -21,13 +21,34 @@ type GridDataSource = {
     parentRowKey: RowKey,
     childLevelName: string,
   ): LevelDataSource;
+  canHaveChildRows(
+    parentPath: GridPath,
+    node: TreeNode,
+    childLevelName: string,
+  ): boolean;
   dispose(): void;
 };
 ```
 
 The runtime calls `rootSource()` during construction. It calls `resolveChild()`
 the first time a row expands. Collapse retains the resolved source for reuse.
-`runtime.dispose()` disposes every level source and then the grid source.
+A row that leaves the level's loaded rows, for example on a page change, is
+collapsed and its child sources are released. `runtime.dispose()` disposes
+every level source and then the grid source.
+
+`canHaveChildRows()` says whether one child level of a row can hold rows. A row
+expands into its child levels only when at least one of them can. Answer from
+`node` and the source's configuration only: the grid asks again when a snapshot
+of the level replaces the node, and then registers or releases that row's child
+levels. A source that learns its child rows by fetching them, or that cannot
+tell, returns `true`. `inMemoryGridDataSource` answers `true` when the child
+level has children or footer rows for the row, or is writable;
+`restGridDataSource` always answers `true`.
+
+To build a custom source from the built-in ones, such as a REST root level with
+in-memory child levels, use the level-source builders `restLevelSource`,
+`inMemoryLevelSource`, and `inMemoryReadonlyLevelSource`, all exported from
+`@nuagrid/grid`.
 
 ## Source state
 

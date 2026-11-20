@@ -50,6 +50,10 @@ type LevelSchema = {
   readonly options: LevelOptions;
   readonly childLevels: readonly string[];
   readonly tree?: LevelTreeConfig;
+  readonly defaultExpanded?: boolean;
+  readonly rowAttributes?: (
+    row: Extract<LevelRow, { kind: "data" }>,
+  ) => Readonly<Record<string, string | undefined>>;
 };
 
 type TreeNode = {
@@ -65,6 +69,16 @@ type TreeNode = {
 
 `TreeNode.rowKey` is required. The schema does not derive row identity from a
 column or array index.
+
+`defaultExpanded` sets whether the level's rows start expanded, including rows
+that load later. A tree level reads it with default `true`. A level with child
+levels reads it with default `false`; with `true`, every parent row opens its
+child levels, and a lazy child level sends one fetch per parent row on each
+page.
+
+`rowAttributes` returns facts about a data row, which the row element carries
+as `data-app-<key>` attributes for styling; see the
+[Grid DOM state contract](/reference/dom-and-styling-contract/#style-rows-by-their-data).
 
 ```ts
 const schema = {
@@ -110,7 +124,6 @@ under one header:
 type LevelTreeConfig = {
   readonly parentKeyField: string;
   readonly parentKeyValue?: (parent: TreeNode) => unknown;
-  readonly defaultExpanded?: boolean; // default true
 };
 ```
 
