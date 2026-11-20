@@ -17,3 +17,4 @@ export type {
   RowInteractionStatus,
 } from "../types/row-selection";
 export type { GridEvents } from "./emitter";
+export { controllerFor, cursorManagerFor } from "./runtime-controls";

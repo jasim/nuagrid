@@ -4,7 +4,10 @@ import {
   type GridRuntime,
 } from "../src/core/runtime/runtime";
 import type { GridLevelRuntime } from "../src/core/runtime/grid-level-runtime";
-import { controllerFor, cursorManagerFor } from "../src/advanced";
+import {
+  controllerFor,
+  cursorManagerFor,
+} from "../src/core/runtime/runtime-controls";
 import { inMemoryGridDataSource } from "../src/core/data-sources/memory/in-memory-grid-source";
 import { childPath } from "../src/core/types/identity";
 import { CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION } from "../src/core/types/interaction";

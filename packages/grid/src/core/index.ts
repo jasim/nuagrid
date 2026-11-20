@@ -393,6 +393,8 @@
 
 export {
   createGridRuntime,
+  controllerFor,
+  cursorManagerFor,
   type GridActiveRow,
   type GridLevelChildLevels,
   type GridLevelRuntime,
@@ -407,6 +409,11 @@ export {
   type RowInteractionStatus,
   type GridEvents,
 } from "./runtime";
+export type {
+  CursorManager,
+  GridController,
+  GridReadonlyStore,
+} from "./interaction";
 
 export {
   GridRuntimeProvider,
@@ -456,6 +463,7 @@ export {
 export { validateLevelRowHeaderColumn, validateLevelTree } from "./schema";
 
 export {
+  createPhantomChannel,
   hostBackedRowQuery,
   inMemoryGridDataSource,
   inMemoryLevelSource,

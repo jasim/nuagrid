@@ -3,7 +3,7 @@ import { useStore } from "zustand";
 import type { ColumnSchema, RowHeaderColumn } from "../types/schema";
 import type { GridPresentation } from "../types/presentation";
 import { decomposePath, type GridPath } from "../types/identity";
-import type { GridControllerPublic } from "../interaction/controller";
+import type { GridController } from "../interaction/controller";
 import { GridHeader } from "./GridHeader";
 import { CellEditorOverlay } from "./cells/CellEditorOverlay";
 import { EffectRunner } from "./EffectRunner";
@@ -72,7 +72,7 @@ export function Grid({
   path: GridPath;
   schema: readonly ColumnSchema[];
   rowHeaderColumn: RowHeaderColumn;
-  controller: GridControllerPublic;
+  controller: GridController;
   presentation: GridPresentation;
   renderHeader?: (ctx: GridChromeContext) => ReactNode;
   levelContainerClassName?: (ctx: GridChromeContext) => string | undefined;

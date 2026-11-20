@@ -39,11 +39,6 @@
       "sapporta:source": "./src/index.ts",
       "default": "./dist/index.js"
     },
-    "./advanced": {
-      "types": "./dist/advanced.d.ts",
-      "sapporta:source": "./src/advanced.ts",
-      "default": "./dist/advanced.js"
-    },
     "./column-preset": {
       "types": "./dist/column-preset/index.d.ts",
       "sapporta:source": "./src/column-preset/index.ts",

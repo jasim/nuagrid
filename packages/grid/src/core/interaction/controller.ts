@@ -73,7 +73,24 @@ import type {
 import type { RowSelection } from "../types/row-selection";
 import { reduceController } from "./reducer";
 
-export interface GridControllerPublicVerbs {
+/**
+ * A read-only external store: the current value, the initial value, and
+ * change notifications. Zustand's `useStore` accepts it as is; with React's
+ * `useSyncExternalStore`, pass `subscribe` and `getState`.
+ */
+export interface GridReadonlyStore<T> {
+  readonly getState: () => T;
+  readonly getInitialState: () => T;
+  /** Calls `listener` after each change. Returns the unsubscribe function. */
+  readonly subscribe: (listener: (state: T, previous: T) => void) => () => void;
+}
+
+/**
+ * The interaction controller of one registered grid level: its cell and row
+ * selection, live focus, and editor, plus the commands that change them.
+ * Obtain it with `controllerFor(runtime, path)`.
+ */
+export interface GridController extends GridReadonlyStore<ControllerState> {
   readonly startEdit: {
     (coord: Coord, trigger: "type", initial: string): void;
     (coord: Coord, trigger: NonTypedCellEditGesture): void;
@@ -116,10 +133,7 @@ export interface GridControllerPublicVerbs {
   readonly flushEffects: () => void;
   // Sibling channel for queued effects. EffectRunner subscribes to this and
   // calls flushEffects() after running them.
-  readonly effects: Pick<
-    StoreApi<readonly GridEffect[]>,
-    "getState" | "getInitialState" | "subscribe"
-  >;
+  readonly effects: GridReadonlyStore<readonly GridEffect[]>;
 }
 
 export interface GridControllerCursorPort {
@@ -131,22 +145,17 @@ export interface GridControllerCursorPort {
   queueEffect: (effect: GridEffect) => void;
 }
 
-type ReadonlyControllerStore = Pick<
-  StoreApi<ControllerState>,
-  "getState" | "getInitialState" | "subscribe"
+type GridControllerVerbs = Omit<
+  GridController,
+  keyof GridReadonlyStore<ControllerState>
 >;
 
-export type GridControllerPublic = ReadonlyControllerStore &
-  GridControllerPublicVerbs;
-
-type MutableGridControllerPublicVerbs = {
-  -readonly [
-    Key in keyof GridControllerPublicVerbs
-  ]: GridControllerPublicVerbs[Key];
+type MutableGridControllerVerbs = {
+  -readonly [Key in keyof GridControllerVerbs]: GridControllerVerbs[Key];
 };
 
 export type GridControllerStore = StoreApi<ControllerState> &
-  MutableGridControllerPublicVerbs &
+  MutableGridControllerVerbs &
   GridControllerCursorPort & {
     dispatch: (action: GridAction) => void;
   };
