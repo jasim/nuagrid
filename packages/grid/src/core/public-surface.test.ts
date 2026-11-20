@@ -1,14 +1,20 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import * as advanced from "./advanced";
 import {
+  controllerFor,
   createGridRuntime,
+  cursorManagerFor,
   inMemoryGridDataSource,
   makeRowId,
   rootPath,
   ROW_MULTISELECT_LIST,
   type CellActivationGesture,
   type CellActivationTrigger,
+  type ControllerState,
+  type CursorManager,
   type GridActiveRow,
+  type GridController,
+  type GridEffect,
+  type GridReadonlyStore,
   type GridSchema,
   type LevelRowOfKind,
 } from "./index";
@@ -165,33 +171,46 @@ describe("grid public surface", () => {
     expect(runtime).not.toHaveProperty("sourceFor");
   });
 
-  it("exposes supported advanced composition without private runtime ports", () => {
-    expect(Object.keys(advanced).sort()).toEqual([
-      "applyCursorContinuation",
-      "cellActivationFor",
-      "controllerFor",
-      "createPhantomChannel",
-      "createPhantomRowLifecycle",
-      "cursorManagerFor",
-      "materializedChildren",
-      "planCursorContinuationForRowRemoval",
-    ]);
-    expect(advanced).not.toHaveProperty("runtimeInternalsFor");
-    expect(advanced).not.toHaveProperty("createGridCoordinator");
-    expect(advanced).not.toHaveProperty("invalidateDisplayedRows");
-    expect(advanced).not.toHaveProperty("requestLoadedRowsBoundary");
+  it("exports cursor and controller commands from the main entry", async () => {
+    const mod = (await import("./index")) as Record<string, unknown>;
+
+    expect(typeof mod.controllerFor).toBe("function");
+    expect(typeof mod.cursorManagerFor).toBe("function");
+    expect(typeof mod.createPhantomChannel).toBe("function");
+    expect(mod).not.toHaveProperty("runtimeInternalsFor");
+    expect(mod).not.toHaveProperty("createGridCoordinator");
+    expect(mod).not.toHaveProperty("createPhantomRowLifecycle");
+    expect(mod).not.toHaveProperty("cellActivationFor");
+    expect(mod).not.toHaveProperty("materializedChildren");
+    expect(mod).not.toHaveProperty("planCursorContinuationForRowRemoval");
+    expect(mod).not.toHaveProperty("applyCursorContinuation");
+    expect(mod).not.toHaveProperty("invalidateDisplayedRows");
+    expect(mod).not.toHaveProperty("requestLoadedRowsBoundary");
 
     const runtime = publicRuntime();
     const path = rootPath("rows");
     const rowId = makeRowId(path, "a");
-    const cursors = advanced.cursorManagerFor(runtime);
+    const cursors = cursorManagerFor(runtime);
     cursors.moveRowCursorTo({ path, rowId });
 
     expect(cursors.currentRowCursor()).toEqual({ path, rowId });
-    expect(advanced.cursorManagerFor(runtime)).toBe(cursors);
-    expect(advanced.controllerFor(runtime, path)).toBe(
-      advanced.controllerFor(runtime, path),
-    );
+    expect(cursorManagerFor(runtime)).toBe(cursors);
+    expect(controllerFor(runtime, path)).toBe(controllerFor(runtime, path));
+    expect(controllerFor(runtime, path).getState().liveRowFocus).toBe(rowId);
+
+    runtime.dispose();
+    expect(() => cursors.currentRowCursor()).toThrow();
+  });
+
+  it("types the cursor and controller commands with public types", () => {
+    expectTypeOf(cursorManagerFor).returns.toEqualTypeOf<CursorManager>();
+    expectTypeOf(controllerFor).returns.toEqualTypeOf<GridController>();
+    expectTypeOf<GridController>().toMatchTypeOf<
+      GridReadonlyStore<ControllerState>
+    >();
+    expectTypeOf<GridController["effects"]>().toEqualTypeOf<
+      GridReadonlyStore<readonly GridEffect[]>
+    >();
   });
 
   it("returns frozen schema and interaction snapshots", () => {

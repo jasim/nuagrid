@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight } from "./chevron-icons";
 import type { CSSProperties, ReactNode } from "react";
 import { treeFactsOf, type LevelRow } from "../../types/level-row";
 import type {

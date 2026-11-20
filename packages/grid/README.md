@@ -284,13 +284,19 @@ Events report discrete commands, outcomes, and defined transitions.
 `rowActivated` reports every successful configured row activation. Stored cell
 and row selection events remain separate from derived selection snapshots.
 
-## Advanced composition
+## Cursor and controller commands
 
-`@nuagrid/grid/advanced` provides cursor and controller helpers for custom
-grid renderers and interaction layers.
+`cursorManagerFor(runtime)` returns the runtime's cursor commands: move or
+clear the cell and row cursors, and set or clear cell ranges and row
+selections on any registered path. `controllerFor(runtime, path)` returns the
+controller of one registered level: its focus, selection, and editing state,
+and the commands that start and commit edits, dispatch keys and pointer
+events, and reveal cells. Use them to drive the grid from a custom renderer,
+a toolbar, or host code; they run the same commands as the grid's own
+keyboard and pointer handling.
 
 ```ts
-import { controllerFor, cursorManagerFor } from "@nuagrid/grid/advanced";
+import { controllerFor, cursorManagerFor } from "@nuagrid/grid";
 
 const cursors = cursorManagerFor(runtime);
 cursors.moveCellCursorTo({
@@ -305,3 +311,28 @@ controller.cancelEdit();
 
 runtime.dispose();
 ```
+
+Both are stable public API. Repeated calls return the same object. After
+`runtime.dispose()`, every cursor command throws. A controller belongs to one
+level registration: collapsing the parent row keeps it, but once the level
+unregisters, its commands throw and its subscriptions stop. Call
+`controllerFor` again after the path is registered anew.
+
+To start a grid with draft rows already in place, create the draft channel
+with `createPhantomChannel(initialDraftsByPath)` and pass it as
+`RuntimeArgs.phantoms`.
+
+## Entry points
+
+| Import                        | Contents                                                                                                       |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `@nuagrid/grid`               | GridCore: the runtime, React components, data sources, cursor and controller commands; imports the stylesheet  |
+| `@nuagrid/grid/column-preset` | Typed column constructors, formatting, cells, editors, header chrome, column sizing, and the copy context menu |
+| `@nuagrid/grid/lookup`        | Lookup value and search caches                                                                                 |
+| `@nuagrid/grid/lookup/react`  | React hooks for the lookup caches                                                                              |
+| `@nuagrid/grid/index.css`     | The compiled stylesheet                                                                                        |
+
+The package imports no `@sapporta/*` package and nothing outside its own
+directory. GridCore imports neither ColumnPreset, lookup, nor a UI library,
+and the lookup caches do not import React. `src/package-boundaries.test.ts`
+checks these rules on every test run.

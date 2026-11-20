@@ -166,7 +166,7 @@ import type { DisplayedRowsInvalidationReason } from "../displayed-rows";
 import { buildSchemaTopology, type SchemaTopology } from "../schema";
 import {
   createGridController,
-  type GridControllerPublic,
+  type GridController,
   type GridControllerStore,
 } from "../interaction/controller";
 import {
@@ -298,7 +298,7 @@ export type GridRuntime = {
   dispose(): void;
 };
 
-/** Package-private runtime surface used by the renderer and advanced entry. */
+/** Package-private runtime surface used by the renderer and runtime controls. */
 export type RuntimeKernel = {
   schema: GridSchema;
   schemaTopology: SchemaTopology;
@@ -353,7 +353,7 @@ export type RuntimeKernel = {
     | "childrenOf"
   >;
   sourceStateFor: (path: GridPath) => LevelSourceState;
-  controllerFor: (path: GridPath) => GridControllerPublic;
+  controllerFor: (path: GridPath) => GridController;
   cellActivationFor: (
     path: GridPath,
     coord: Coord,
@@ -1371,7 +1371,7 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     return { controller, cleanup };
   }
 
-  function controllerFor(path: GridPath): GridControllerPublic {
+  function controllerFor(path: GridPath): GridController {
     assertLive();
     return controllerCursorPortFor(path);
   }

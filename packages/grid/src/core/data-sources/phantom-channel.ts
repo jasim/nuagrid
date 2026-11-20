@@ -22,7 +22,6 @@ import type { PhantomRow } from "../types/level-row";
 import type { PhantomChannel } from "./types";
 import {
   createObserverList,
-  type ObserverErrorReporter,
   type ObserverList,
 } from "../observer-notification";
 
@@ -42,9 +41,19 @@ export function disposePhantomPath(
   internalsByChannel.get(channel)?.disposePath(path);
 }
 
+/**
+ * Creates the draft-row channel a runtime reads its phantom rows from.
+ *
+ * `createGridRuntime` makes one when `RuntimeArgs.phantoms` is omitted. Pass
+ * your own to start the grid with drafts already in place, keyed by path in
+ * `initial`; draft keys must be unique within a path. The runtime takes
+ * ownership: it disposes the channel when it is disposed.
+ * `onObserverError` receives subscriber failures, which do not stop the
+ * other subscribers.
+ */
 export function createPhantomChannel(
   initial?: ReadonlyMap<GridPath, readonly PhantomRow[]>,
-  onObserverError?: ObserverErrorReporter,
+  onObserverError?: (error: unknown) => void,
 ): PhantomChannel {
   const byPath = new Map<GridPath, readonly PhantomRow[]>();
   if (initial) {

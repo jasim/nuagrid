@@ -23,6 +23,8 @@ export type {
   RemoveNodeRequest,
 } from "./types";
 
+export { createPhantomChannel } from "./phantom-channel";
+
 export {
   filterSourceNodes,
   filterTreeSourceNodes,

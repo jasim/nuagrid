@@ -241,7 +241,7 @@ Drafts do not enter the source until `commit` succeeds.
 path.
 It does not wake for expansion changes in another path.
 
-The advanced controller subscription observes the complete path-local
+The `controllerFor(runtime, path)` subscription observes the complete path-local
 controller state. Its `effects` subscription observes queued imperative work
 such as focus and reveal requests. These are separate because controller state
 can change without scheduling DOM work, and DOM work can remain queued while a

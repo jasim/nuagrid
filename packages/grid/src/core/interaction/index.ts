@@ -1,6 +1,7 @@
 export {
   createGridController,
-  type GridControllerPublic,
+  type GridController,
+  type GridReadonlyStore,
   type GridControllerCursorPort,
   type GridControllerStore,
   type CreateControllerArgs,

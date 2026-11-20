@@ -253,7 +253,7 @@ export function disposeGridLevelRuntime(level: GridLevelRuntime): void {
   disposersByLevel.get(level)?.();
 }
 
-/** Package-private bridge for advanced facades tied to a level registration. */
+/** Package-private bridge for public facades tied to a level registration. */
 export function trackGridLevelSubscription(
   level: GridLevelRuntime,
   unsubscribe: () => void,

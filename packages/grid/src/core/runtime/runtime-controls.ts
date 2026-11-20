@@ -1,32 +1,26 @@
-import { createPhantomChannel } from "./data-sources/phantom-channel";
-import type { PhantomChannel } from "./data-sources/types";
-import type {
-  CursorContinuation,
-  RowRemovalRef,
-} from "./interaction/cursor-continuation";
-import type { CursorManager } from "./interaction/cursor-manager";
-import type { GridControllerPublic } from "./interaction/controller";
-import type { CellKeyboardPresentation } from "./interaction/key-handling";
-import { createPhantomRowLifecycle } from "./runtime/phantom-row-lifecycle";
-import { trackGridLevelSubscription } from "./runtime/grid-level-runtime";
-import type {
-  PhantomRowLifecycle,
-  PhantomRowLifecycleDeps,
-} from "./runtime/phantom-row-lifecycle";
-import { runtimeInternalsFor, type GridRuntime } from "./runtime/runtime";
-import type { CellCursor, Coord, GridPath, RowId } from "./types/identity";
-import type { RowCursor, RowSelection } from "./types/row-selection";
+// Command handles over a running grid: the cursor manager, which moves the
+// cell and row cursors across paths, and the per-path controller, which owns
+// selection, editing, and keyboard dispatch inside one level. Both are
+// wrappers over runtime internals. Each command first checks that the runtime
+// (and, for the controller, the level registration) is still live, so a
+// handle kept past disposal or collapse fails loudly instead of acting on
+// stale state.
+
+import type { GridController } from "../interaction/controller";
+import type { CursorManager } from "../interaction/cursor-manager";
+import type { CellKeyboardPresentation } from "../interaction/key-handling";
+import type { CommitTarget } from "../types/action";
+import type { ControllerState } from "../types/controller-state";
+import type { GridEffect } from "../types/effects";
+import type { CellCursor, Coord, GridPath, RowId } from "../types/identity";
+import type { GridPointerInput } from "../types/interaction";
+import type { RowCursor, RowSelection } from "../types/row-selection";
 import type {
   CellActivationTrigger,
-  CellRenderActivation,
   NonTypedCellEditGesture,
-} from "./types/schema";
-import type { CellSelectionState } from "./types/selection";
-import type { PhantomRow } from "./types/level-row";
-import type { CommitTarget } from "./types/action";
-import type { ControllerState } from "./types/controller-state";
-import type { GridEffect } from "./types/effects";
-import type { GridPointerInput } from "./types/interaction";
+} from "../types/schema";
+import { trackGridLevelSubscription } from "./grid-level-runtime";
+import { runtimeInternalsFor, type GridRuntime } from "./runtime";
 
 const cursorWrappers = new WeakMap<GridRuntime, CursorManager>();
 const controllerWrappers = new WeakMap<
@@ -35,17 +29,29 @@ const controllerWrappers = new WeakMap<
     GridPath,
     {
       readonly level: ReturnType<GridRuntime["level"]>;
-      readonly controller: GridControllerPublic;
+      readonly controller: GridController;
     }
   >
 >();
 
 /**
- * Returns advanced cursor commands for a runtime.
+ * Returns the cursor commands of a runtime: move or clear the cell cursor and
+ * the row cursor, and set or clear cell ranges and row selections on any
+ * registered path.
  *
- * The wrapper checks the runtime or target level before every command. It does
- * not let an old cursor manager keep operating after disposal or after a path
- * registration ends.
+ * Use it to drive the grid from outside its cells, for example to place the
+ * cursor after a host-side load or to select rows from a toolbar. The
+ * commands are the ones the grid's own keyboard and pointer handling use, so
+ * a programmatic move updates focus, selection, and events exactly as a user
+ * move would.
+ *
+ * Stability: part of the public API, covered by semver. Repeated calls with
+ * the same runtime return the same object. Every command checks the runtime
+ * first and throws after `runtime.dispose()`; a command that names a path
+ * throws when that path is not registered. Commands that move the cell
+ * cursor or change a cell range throw unless the runtime uses cell-grid
+ * interaction; commands that move the row cursor throw unless it uses
+ * row-list interaction.
  */
 export function cursorManagerFor(runtime: GridRuntime): CursorManager {
   runtime.registeredLevels();
@@ -113,17 +119,30 @@ export function cursorManagerFor(runtime: GridRuntime): CursorManager {
 }
 
 /**
- * Returns the path-local controller for one current level registration.
+ * Returns the controller of one registered level: its interaction state
+ * (live focus, cell and row selection, editing) and the commands that change
+ * it — start, commit, or cancel an edit, activate a cell, dispatch a key or a
+ * pointer event, and reveal a cell or row.
  *
- * Use this surface for editing, raw controller state, keyboard dispatch, and
- * queued effects. Its state and effects subscriptions are different: state
- * describes interaction, while effects describe imperative work waiting for a
- * mounted renderer. Both subscriptions stop when the level unregisters.
+ * Use it when a custom renderer or host control needs to act on one level,
+ * for example to open an editor from a toolbar button or to forward key
+ * events from an element outside the grid. The controller exposes two
+ * read-only stores: the controller itself holds interaction state, and
+ * `effects` holds DOM work (focus, scroll) waiting for a mounted level to
+ * run it.
+ *
+ * Stability: part of the public API, covered by semver. The call throws when
+ * `path` is not registered. Repeated calls return the same object while the
+ * same level registration is live. Collapsing the parent row keeps the
+ * registration. After the level unregisters (its parent row is removed or
+ * leaves the loaded rows), every command throws and its subscriptions stop
+ * notifying; if the path is registered again, a new call returns a controller
+ * for the new registration.
  */
 export function controllerFor(
   runtime: GridRuntime,
   path: GridPath,
-): GridControllerPublic {
+): GridController {
   const level = runtime.level(path);
   let byPath = controllerWrappers.get(runtime);
   if (!byPath) {
@@ -153,7 +172,7 @@ export function controllerFor(
     else raw.startEdit(coord, trigger);
   }
 
-  const wrapper: GridControllerPublic = Object.freeze({
+  const wrapper: GridController = Object.freeze({
     getState() {
       assertLevel();
       return raw.getState();
@@ -262,69 +281,3 @@ export function controllerFor(
   byPath.set(path, { level, controller: wrapper });
   return wrapper;
 }
-
-/**
- * Describes and runs the configured activation for one displayed cell.
- * Returns `null` when the column or row does not provide an activation.
- */
-export function cellActivationFor(
-  runtime: GridRuntime,
-  path: GridPath,
-  coord: Coord,
-  trigger?: CellActivationTrigger,
-): CellRenderActivation | null {
-  runtime.level(path);
-  return runtimeInternalsFor(runtime).cellActivationFor(path, coord, trigger);
-}
-
-/**
- * Returns registered child paths for one parent row in schema declaration
- * order. The result includes collapsed children because collapse retains their
- * registrations.
- */
-export function materializedChildren(
-  runtime: GridRuntime,
-  parentPath: GridPath,
-  rowId: RowId,
-): readonly GridPath[] {
-  runtime.level(parentPath);
-  return Object.freeze([
-    ...runtimeInternalsFor(runtime).materializedChildren(parentPath, rowId),
-  ]);
-}
-
-/**
- * Chooses a valid focus landing from the current visible tree before the
- * listed rows are removed.
- */
-export function planCursorContinuationForRowRemoval(
-  runtime: GridRuntime,
-  removals: readonly RowRemovalRef[],
-): CursorContinuation {
-  runtime.registeredLevels();
-  return runtimeInternalsFor(runtime).planCursorContinuationForRowRemoval(
-    removals,
-  );
-}
-
-/** Applies a previously computed cursor landing and queues reveal work. */
-export function applyCursorContinuation(
-  runtime: GridRuntime,
-  continuation: CursorContinuation,
-): void {
-  runtime.registeredLevels();
-  runtimeInternalsFor(runtime).applyCursorContinuation(continuation);
-}
-
-export { createPhantomChannel, createPhantomRowLifecycle };
-export type {
-  CellSelectionState,
-  CursorContinuation,
-  CursorManager,
-  GridControllerPublic,
-  PhantomChannel,
-  PhantomRow,
-  PhantomRowLifecycle,
-  PhantomRowLifecycleDeps,
-  RowRemovalRef,
-};

@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useStore } from "zustand";
-import type { GridControllerPublic } from "../interaction/controller";
+import type { GridController } from "../interaction/controller";
 import type { GridEffect } from "../types/effects";
 import {
   findGridCellElement,
@@ -22,7 +22,7 @@ export function EffectRunner({
   controller,
   containerRef,
 }: {
-  controller: GridControllerPublic;
+  controller: GridController;
   containerRef: React.RefObject<HTMLDivElement | null>;
 }) {
   const pending = useStore(controller.effects, (s) => s);

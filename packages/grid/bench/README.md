@@ -82,6 +82,7 @@ The JSON `memoryMb` object is a forced-GC heap profile in MB:
 - `afterDatasetRelease`: heap after the benchmark drops its dataset reference
 - `retainedDelta`: `afterDatasetRelease - baseline`, useful as a leak smoke test
 
-The harness imports the runtime and advanced composition modules directly. A
+The harness imports the runtime and its cursor and controller modules
+directly. A
 separate browser fixture can measure React fiber, DOM, layout, paint, and
 browser heap costs.

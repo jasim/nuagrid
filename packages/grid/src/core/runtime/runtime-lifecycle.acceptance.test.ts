@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { controllerFor } from "../advanced";
+import { controllerFor } from "./runtime-controls";
 import type {
   GridDataSource,
   CreateNodeResult,
