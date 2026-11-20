@@ -13,6 +13,13 @@
     "site:dev": "pnpm build && pnpm --filter site dev",
     "site:build": "pnpm build && pnpm --filter site build",
     "example:dev": "pnpm --filter @nuagrid/example-plain-vite dev",
-    "example:build": "pnpm build && pnpm --filter @nuagrid/example-plain-vite build"
+    "example:build": "pnpm build && pnpm --filter @nuagrid/example-plain-vite build",
+    "changeset": "changeset",
+    "release:status": "node scripts/release.mjs status",
+    "release:version": "node scripts/release.mjs version",
+    "release:publish": "node scripts/release.mjs publish"
+  },
+  "devDependencies": {
+    "@changesets/cli": "^3.0.3"
   }
 }
