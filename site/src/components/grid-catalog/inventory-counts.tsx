@@ -102,15 +102,18 @@ const dataSource = () =>
         rowQuery: sourceOwnedRowQuery({ page: 0, pageSize: 100 }),
         fetchPage: async () => ({ nodes: (await listItems()).map(toNode) }),
         // #region excerpt
-        // The server answers with a patch: the accepted count and the time
-        // it was taken. A thrown error rejects the edit.
-        patchCell: async ({ rowKey, value }) => {
-          const saved = await saveCount(rowKey, value);
-          return {
-            kind: "patch",
-            patch: { counted: saved.counted, countedAt: saved.countedAt },
-          };
-        },
+        // The server answers each change with a patch: the accepted count
+        // and the time it was taken. A thrown error rejects that edit.
+        patchCells: (requests) =>
+          Promise.allSettled(
+            requests.map(async ({ rowKey, value }) => {
+              const saved = await saveCount(rowKey, value);
+              return {
+                kind: "patch" as const,
+                patch: { counted: saved.counted, countedAt: saved.countedAt },
+              };
+            }),
+          ),
         // #endregion
         insertNode: async () => {
           throw new Error("Items are created in the catalog.");

@@ -1,7 +1,6 @@
 import type { ClipboardEvent, ReactNode } from "react";
 import {
   CELL_EDITING_GRID,
-  GridCopyContextMenu,
   GridLevel,
   GridRuntimeProvider,
   createGridRuntime,
@@ -15,6 +14,7 @@ import {
   type TreeNode,
 } from "@nuagrid/grid";
 import {
+  GridCopyContextMenu,
   columnPreset,
   currency,
   kind,

@@ -5,9 +5,9 @@ The documentation site for `@nuagrid/grid`, built with Astro, Starlight and
 indexes).
 
 ```sh
-pnpm install              # from the repository root
-pnpm --filter site dev    # http://localhost:4321
-pnpm --filter site build  # static output in site/dist
+pnpm install      # from the repository root
+pnpm site:dev     # builds the grid, then http://localhost:4321
+pnpm site:build   # builds the grid, then static output in site/dist
 ```
 
 ## Layout
@@ -32,19 +32,11 @@ The public origin is set in one place, `astro.config.mjs`, from the
 
 ## The grid dependency
 
-**Temporary:** `@nuagrid/grid` is linked from a Sapporta checkout
-(`link:../../sapporta/.claude/worktrees/nuagrid/packages/nuagrid` in
-`package.json`), and the site builds against that checkout's `dist/`. Once the
-grid package is moved into this repository as `packages/grid`, change the
-dependency to `"@nuagrid/grid": "workspace:*"` and remove the workarounds that
-the link needs:
-
-- `resolve.dedupe` in `astro.config.mjs`;
-- `src/styles/grid-legacy-tokens.css` and the `@source` line in
-  `src/styles/site.css`, which supply the `--sap-*` tokens and Sapporta UI
-  classes the current grid build still reads. They go once the grid ships its
-  own `--nua-*` tokens in plain CSS. Tailwind can go too, if
-  `nuaj-agent-docs/theme.css` no longer needs it.
+The site depends on `"@nuagrid/grid": "workspace:*"` and builds against the
+package's `dist/`, as an app that installs it from npm does. Build the package
+first; `pnpm site:dev` and `pnpm site:build` at the repository root do that.
+The grid's stylesheet is plain CSS with `--nua-*` tokens; the site keeps
+Tailwind only because `nuaj-agent-docs/theme.css` needs it.
 
 ## TODO
 

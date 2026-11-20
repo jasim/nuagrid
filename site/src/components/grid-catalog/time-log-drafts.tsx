@@ -85,7 +85,10 @@ const dataSource = () =>
         // Leaving a filled draft row sends it here. A thrown error keeps the
         // draft and its values on screen, marked failed, for correction.
         insertNode: async ({ node }) => createEntry(node),
-        patchCell: async ({ value }) => ({ kind: "value", value }),
+        patchCells: (requests) =>
+          Promise.allSettled(
+            requests.map(async ({ value }) => ({ kind: "value" as const, value })),
+          ),
         removeNode: async () => {},
         canAppendRow: () => true,
       }),

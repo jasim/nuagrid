@@ -1,5 +1,4 @@
 import {
-  GridCopyContextMenu,
   GridLevel,
   GridRuntimeProvider,
   createGridRuntime,
@@ -8,7 +7,7 @@ import {
   type GridSchema,
   type TreeNode,
 } from "@nuagrid/grid";
-import { columnPreset, select, text } from "@nuagrid/grid/column-preset";
+import { GridCopyContextMenu, columnPreset, select, text } from "@nuagrid/grid/column-preset";
 
 const tones: Record<string, { background: string; color: string }> = {
   todo: { background: "#eef0f3", color: "#454b55" },

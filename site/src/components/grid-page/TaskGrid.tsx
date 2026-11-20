@@ -1,5 +1,4 @@
 import {
-  GridCopyContextMenu,
   GridLevel,
   GridRuntimeProvider,
   createGridRuntime,
@@ -8,7 +7,7 @@ import {
   type GridSchema,
   type TreeNode,
 } from "@nuagrid/grid";
-import { boolean, chrome, number, select, text } from "@nuagrid/grid/column-preset";
+import { GridCopyContextMenu, boolean, chrome, number, select, text } from "@nuagrid/grid/column-preset";
 
 const schema: GridSchema = {
   rootLevel: "tasks",

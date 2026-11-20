@@ -54,13 +54,6 @@ export default defineConfig({
   trailingSlash: "ignore",
   vite: {
     plugins: [tailwindcss()],
-    /*
-     * @nuagrid/grid is linked from a checkout outside this repository, which
-     * has its own node_modules. Without dedupe the grid would import that
-     * checkout's React and zustand, and React hooks fail across two copies.
-     * Remove once the grid lives in packages/grid as a workspace dependency.
-     */
-    resolve: { dedupe: ["react", "react-dom", "zustand"] },
   },
   integrations: [
     react(),

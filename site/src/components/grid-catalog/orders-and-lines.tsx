@@ -1,5 +1,4 @@
 import {
-  GridCopyContextMenu,
   GridLevel,
   GridRuntimeProvider,
   createGridRuntime,
@@ -11,6 +10,7 @@ import {
   type TreeNode,
 } from "@nuagrid/grid";
 import {
+  GridCopyContextMenu,
   columnPreset,
   currency,
   identifier,
@@ -122,7 +122,7 @@ export default function OrdersAndLines() {
     });
     // #region excerpt
     // Open the first order so the nesting is visible on load.
-    runtime.root.expand(makeRowId(runtime.root.path, "1001"));
+    runtime.root.childLevels?.expand(makeRowId(runtime.root.path, "1001"));
     // #endregion
     return runtime;
   }, []);

@@ -37,7 +37,7 @@
 .code-sample__header {
   align-items: center;
   background: var(--bg);
-  border-bottom: 1px solid var(--sap-border);
+  border-bottom: 1px solid var(--nua-border);
   color: var(--dim);
   display: flex;
   min-height: 2.25rem;

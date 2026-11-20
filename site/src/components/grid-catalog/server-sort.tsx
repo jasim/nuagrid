@@ -57,10 +57,6 @@ const toNode = (deal: Deal): TreeNode => ({
   columns: deal,
 });
 
-const readOnly = async () => {
-  throw new Error("This list is read-only.");
-};
-
 // #region excerpt
 const dataSource = () =>
   restGridDataSource({
@@ -73,10 +69,7 @@ const dataSource = () =>
         fetchPage: async ({ sort }) => ({
           nodes: (await listDeals(sort)).map(toNode),
         }),
-        // REST write handlers are all or none.
-        patchCell: readOnly,
-        insertNode: readOnly,
-        removeNode: readOnly,
+        // No write endpoints: the list is read-only.
       }),
     },
   });

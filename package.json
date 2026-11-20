@@ -10,8 +10,9 @@
     "typecheck": "pnpm --filter @nuagrid/grid --filter @nuagrid/example-plain-vite typecheck",
     "test": "pnpm --filter @nuagrid/grid test",
     "bench": "pnpm --filter @nuagrid/grid bench",
+    "site:dev": "pnpm build && pnpm --filter site dev",
+    "site:build": "pnpm build && pnpm --filter site build",
     "example:dev": "pnpm --filter @nuagrid/example-plain-vite dev",
-    "example:build": "pnpm build && pnpm --filter @nuagrid/example-plain-vite build",
-    "dev": "pnpm --filter site dev"
+    "example:build": "pnpm build && pnpm --filter @nuagrid/example-plain-vite build"
   }
 }
