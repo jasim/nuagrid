@@ -27,7 +27,7 @@ import {
   type ColumnSizingOverrides,
   type ResolvedColumnSizing,
 } from "../column-sizing";
-import styles from "../sapporta-preset.module.css";
+import styles from "../column-preset.module.css";
 import type {
   GridLevelCommands,
   HeaderColumn,
@@ -269,7 +269,7 @@ function HeaderCell<TMeta = unknown, TFilter = unknown>({
               role="menu"
               className={cn(styles.cellPopover, styles.headerPopover)}
               data-grid-part="cell-popover"
-              style={{ zIndex: "var(--sap-z-grid-header-popover)" }}
+              style={{ zIndex: "var(--nua-z-header-popover)" }}
               onClick={(e) => e.stopPropagation()}
             >
               {menu({ level, column, commands, close }) as ReactNode}
@@ -310,7 +310,7 @@ function applyColumnSizingToElement(
   sizing: ResolvedColumnSizing,
 ) {
   root.style.setProperty(
-    "--grid-template-columns",
+    "--nua-grid-template-columns",
     columnSizingTemplateColumns(
       schema,
       overrides,

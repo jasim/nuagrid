@@ -210,7 +210,7 @@ describe("ColumnPresetHeader sorting", () => {
           "div",
           {
             "data-grid-path": rowsPath,
-            style: { "--grid-template-columns": "100px 100px" },
+            style: { "--nua-grid-template-columns": "100px 100px" },
           },
           createElement(ColumnPresetHeader, {
             path: rowsPath,
@@ -269,7 +269,7 @@ describe("ColumnPresetHeader sorting", () => {
     });
 
     expect(sort).toEqual([]);
-    expect(root.style.getPropertyValue("--grid-template-columns")).toBe(
+    expect(root.style.getPropertyValue("--nua-grid-template-columns")).toBe(
       "140px minmax(0, 1fr)",
     );
     expect(JSON.parse(window.localStorage.getItem(storageKey) ?? "{}")).toEqual(
@@ -294,7 +294,7 @@ describe("ColumnPresetHeader sorting", () => {
         rowHeaderColumn: "none",
       }),
     ).toEqual({
-      "--grid-template-columns": "132px minmax(0, 1fr)",
+      "--nua-grid-template-columns": "132px minmax(0, 1fr)",
     });
   });
 });

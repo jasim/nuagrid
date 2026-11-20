@@ -2,7 +2,7 @@ import type { CellRenderProps } from "../../core/types/schema";
 import { cn } from "../../core/react/internal/class-names";
 import type { ColumnPreset } from "../preset";
 import type { ColumnPresetCellRenderRuntime } from "../runtime";
-import styles from "../sapporta-preset.module.css";
+import styles from "../column-preset.module.css";
 
 export type PresetCellProps<TValue = string> = Omit<
   CellRenderProps,

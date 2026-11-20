@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check } from "lucide-react";
 import type { CellEditorProps } from "../../core/types/schema";
 import { Combobox, editorComboboxClassNames } from "../primitives/combobox";
+import parts from "../parts.module.css";
 import {
   isLookupValue,
   lookupValueEquals,
@@ -64,7 +65,7 @@ export function LookupValueEditor(props: CellEditorProps) {
         onKeyDown={(e) => {
           if (e.key === "Escape") props.cancel();
         }}
-        className="h-full w-full"
+        className={parts.readonlyEditorInput}
         data-grid-part="editor-input"
       />
     );
@@ -73,7 +74,7 @@ export function LookupValueEditor(props: CellEditorProps) {
   return (
     <div
       ref={rootRef}
-      className="relative h-full w-full"
+      className={parts.comboboxEditor}
       onBlurCapture={() => {
         window.setTimeout(() => {
           if (!rootRef.current?.contains(document.activeElement)) {

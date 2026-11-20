@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check } from "lucide-react";
 import { Combobox, editorComboboxClassNames } from "../primitives/combobox";
+import parts from "../parts.module.css";
 import type { CellEditorProps } from "../../core/types/schema";
 import { presetRuntime } from "../preset";
 
@@ -23,7 +24,7 @@ export function SelectEditor(props: CellEditorProps) {
   return (
     <div
       ref={rootRef}
-      className="relative h-full w-full"
+      className={parts.comboboxEditor}
       onBlurCapture={() => {
         window.setTimeout(() => {
           if (!rootRef.current?.contains(document.activeElement)) {

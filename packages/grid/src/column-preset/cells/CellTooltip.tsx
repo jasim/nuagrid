@@ -5,7 +5,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "../primitives/tooltip";
-import styles from "../sapporta-preset.module.css";
+import styles from "../column-preset.module.css";
 
 export type CellTooltipProps = {
   /** Tooltip body. Nothing is shown while this is empty. */

@@ -1,6 +1,7 @@
 import { forwardRef } from "react";
 import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip";
 import { cn } from "../../core/react/internal/class-names";
+import styles from "./primitives.module.css";
 
 export const TooltipProvider = TooltipPrimitive.Provider;
 
@@ -30,12 +31,14 @@ export const TooltipContent = forwardRef<HTMLDivElement, TooltipContentProps>(
         alignOffset={alignOffset}
         side={side}
         sideOffset={sideOffset}
-        className="isolate z-[var(--sap-z-popover)] outline-none"
+        className={styles.positioner}
       >
         <TooltipPrimitive.Popup
           ref={ref}
           className={cn(
-            "z-[var(--sap-z-popover)] overflow-hidden rounded-lg bg-sap-fg px-3 py-1.5 text-sap-meta text-sap-bg shadow-sap-elevated outline-none transition-[opacity,transform] data-starting-style:opacity-0 data-ending-style:opacity-0 data-starting-style:scale-95 data-ending-style:scale-95 data-[side=bottom]:data-starting-style:-translate-y-2 data-[side=bottom]:data-ending-style:-translate-y-2 data-[side=left]:data-starting-style:translate-x-2 data-[side=left]:data-ending-style:translate-x-2 data-[side=right]:data-starting-style:-translate-x-2 data-[side=right]:data-ending-style:-translate-x-2 data-[side=top]:data-starting-style:translate-y-2 data-[side=top]:data-ending-style:translate-y-2",
+            styles.tooltipContent,
+            styles.animatedPopup,
+            styles.slidingPopup,
             className,
           )}
           {...props}

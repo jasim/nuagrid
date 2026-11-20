@@ -1,0 +1,104 @@
+/* The column preset's cell bodies and cell editors.
+
+   These rules sit in the nuagrid.parts layer, below nuagrid.grid, so the
+   grid's structural and chrome rules take precedence over them. An app's own
+   unlayered CSS overrides both. */
+
+@layer nuagrid.theme, nuagrid.parts, nuagrid.grid;
+
+@layer nuagrid.parts {
+  .mono {
+    font-family: var(--nua-font-mono);
+    font-feature-settings: "tnum" 1;
+  }
+
+  .truncate {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mutedText {
+    color: var(--nua-fg-muted);
+  }
+
+  .dateCell {
+    color: var(--nua-fg-muted);
+    font-size: var(--nua-font-size-data);
+  }
+
+  .dateEditor {
+    color: var(--nua-fg-muted);
+    font-size: var(--nua-font-size-data);
+  }
+
+  .foreignKeyLabel {
+    color: var(--nua-link);
+    font-size: var(--nua-font-size-data);
+  }
+
+  .foreignKeyFallback {
+    color: var(--nua-fg-subtle);
+    font-size: var(--nua-font-size-data);
+  }
+
+  .lookupLabel {
+    display: block;
+  }
+
+  .numericCell {
+    display: block;
+    font-size: var(--nua-font-size-data);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    width: 100%;
+  }
+
+  .numericCell[data-tone="placeholder"] {
+    color: var(--nua-fg-subtle);
+  }
+
+  .numericCell[data-tone="plain"],
+  .numericCell[data-tone="strong"],
+  .numericCell[data-tone="positive"],
+  .numericCell[data-tone="negative"] {
+    font-weight: 500;
+  }
+
+  .numericCell[data-tone="strong"] {
+    color: var(--nua-fg);
+  }
+
+  .numericCell[data-tone="positive"] {
+    color: var(--nua-positive);
+  }
+
+  .numericCell[data-tone="negative"] {
+    color: var(--nua-numeric-negative);
+  }
+
+  .booleanCell {
+    display: inline-flex;
+  }
+
+  .booleanIcon {
+    color: var(--nua-fg);
+    height: 16px;
+    width: 16px;
+  }
+
+  .booleanIcon[data-value="false"] {
+    color: var(--nua-fg-subtle);
+  }
+
+  .comboboxEditor {
+    height: 100%;
+    position: relative;
+    width: 100%;
+  }
+
+  .readonlyEditorInput {
+    height: 100%;
+    width: 100%;
+  }
+}

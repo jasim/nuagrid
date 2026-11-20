@@ -1,6 +1,7 @@
 import { forwardRef } from "react";
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover";
 import { cn } from "../../core/react/internal/class-names";
+import styles from "./primitives.module.css";
 
 export const Popover = PopoverPrimitive.Root;
 
@@ -38,12 +39,15 @@ export const PopoverContent = forwardRef<HTMLDivElement, PopoverContentProps>(
         alignOffset={alignOffset}
         side={side}
         sideOffset={sideOffset}
-        className="isolate z-[var(--sap-z-popover)] outline-none"
+        className={styles.positioner}
       >
         <PopoverPrimitive.Popup
           ref={ref}
           className={cn(
-            "z-[var(--sap-z-popover)] w-72 rounded-xl border bg-popover p-4 text-popover-foreground shadow-sap-elevated outline-none transition-[opacity,transform] data-starting-style:opacity-0 data-ending-style:opacity-0 data-starting-style:scale-95 data-ending-style:scale-95 data-[side=bottom]:data-starting-style:-translate-y-2 data-[side=bottom]:data-ending-style:-translate-y-2 data-[side=left]:data-starting-style:translate-x-2 data-[side=left]:data-ending-style:translate-x-2 data-[side=right]:data-starting-style:-translate-x-2 data-[side=right]:data-ending-style:-translate-x-2 data-[side=top]:data-starting-style:translate-y-2 data-[side=top]:data-ending-style:translate-y-2",
+            styles.floatingSurface,
+            styles.animatedPopup,
+            styles.slidingPopup,
+            styles.popoverContent,
             className,
           )}
           {...props}

@@ -3,6 +3,8 @@ import type { CellRenderProps } from "../../core/types/schema";
 import type { ForeignKeyPreset, LookupPreset } from "../preset";
 import type { ColumnPresetCellRenderRuntime } from "../runtime";
 import type { LookupValue, ValueLookup } from "../../lookup";
+import { cn } from "../../core/react/internal/class-names";
+import parts from "../parts.module.css";
 
 export function LookupValueCell({
   value,
@@ -29,16 +31,18 @@ export function LookupValueCell({
   if (empty) return null;
   const foreignKey = preset.kind === "foreignKey";
   if (value == null)
-    return <span className="text-sap-muted">{fallbackLabel}</span>;
+    return <span className={parts.mutedText}>{fallbackLabel}</span>;
 
   const entry = valueLookup.entryForValue(value);
   if (entry) {
     const content = foreignKey ? (
-      <span className="mono truncate text-sap-data text-sap-link">
+      <span className={cn(parts.mono, parts.truncate, parts.foreignKeyLabel)}>
         {entry.label}
       </span>
     ) : (
-      <span className="block truncate">{entry.label}</span>
+      <span className={cn(parts.lookupLabel, parts.truncate)}>
+        {entry.label}
+      </span>
     );
     return preset.renderEntry
       ? preset.renderEntry({
@@ -51,10 +55,10 @@ export function LookupValueCell({
   }
 
   return foreignKey ? (
-    <span className="mono truncate text-sap-data text-sap-subtle">
+    <span className={cn(parts.mono, parts.truncate, parts.foreignKeyFallback)}>
       {fallbackLabel}
     </span>
   ) : (
-    <span className="text-sap-muted">{fallbackLabel}</span>
+    <span className={parts.mutedText}>{fallbackLabel}</span>
   );
 }

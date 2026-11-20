@@ -3,7 +3,7 @@ import type { LevelRow } from "../core/types/level-row";
 import type { ColumnSchema } from "../core/types/schema";
 import { finiteNumericValue } from "./numeric";
 import { presetRuntime } from "./preset";
-import styles from "./sapporta-preset.module.css";
+import styles from "./column-preset.module.css";
 
 /**
  * Renders the selection summary supplied by `columnPreset.chrome()`.

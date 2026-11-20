@@ -1,10 +1,63 @@
 # @nuagrid/grid
 
-`@nuagrid/grid` provides the Sapporta grid runtime, React grid components,
+`@nuagrid/grid` provides the grid runtime, React grid components,
 column presets, and lookup cache primitives. GridCore renders plain DOM and
 uses no UI library; the column presets build their menus, popovers, tooltips,
 checkboxes, and comboboxes on `@base-ui/react`. Application routes and server
 contracts remain in the host application.
+
+## Styling
+
+Import the stylesheet once, from the app's CSS or its entry module:
+
+```css
+@import "@nuagrid/grid/index.css";
+```
+
+The grid needs no CSS framework and no CSS reset. Its rules sit in a cascade
+layer named `nuagrid`, so the app's own CSS overrides any of them whatever the
+selector's specificity, as long as that CSS is not itself in a layer declared
+after `nuagrid`. An app that uses Tailwind and wants its utility classes to
+override the grid declares the layer order before importing Tailwind:
+
+```css
+@layer theme, base, nuagrid, components, utilities;
+@import "tailwindcss";
+@import "@nuagrid/grid/index.css";
+```
+
+Colors, type sizes, and density come from `--nua-*` custom properties. Set
+them on `:root`, or on an element that contains a grid:
+
+```css
+:root {
+  --nua-accent: #2563eb; /* focus, edit ring, active-row mark */
+  --nua-surface: #ffffff;
+  --nua-font-size: 14px;
+  --nua-row-height: 36px;
+}
+```
+
+The full list, with the default values, is at the top of
+`@nuagrid/grid/index.css`. The colors follow the operating system's dark mode.
+Set `data-theme="dark"` or `class="dark"` on an element to use the dark
+colors inside it, and `data-theme="light"` or `class="light"` to use the light
+ones.
+
+To style one grid, or one nested level, pass a class through the column
+preset's chrome and set the level's `--nua-grid-*` variables on it:
+
+```tsx
+import { columnPreset } from "@nuagrid/grid/column-preset";
+
+const levelChrome = columnPreset.chrome({ levelClassName: "orders-grid" });
+```
+
+```css
+.orders-grid {
+  --nua-grid-header-background: #f8fafc;
+}
+```
 
 ## Runtime
 
@@ -12,7 +65,7 @@ contracts remain in the host application.
 levels, and row operations. `GridLevelRuntime` binds rows, subscriptions,
 interaction, expansion, writes, and drafts to one `GridPath`.
 
-Every `TreeNode` carries a required `rowKey`. Sapporta uses that key across
+Every `TreeNode` carries a required `rowKey`. The grid uses that key across
 sorting, filtering, insertion, and removal. `makeRowId` creates a tagged data
 row identity from a level path and row key.
 

@@ -2,6 +2,7 @@ import { forwardRef, type ButtonHTMLAttributes } from "react";
 import { Checkbox as CheckboxPrimitive } from "@base-ui/react/checkbox";
 import { Check } from "lucide-react";
 import { cn } from "../../core/react/internal/class-names";
+import styles from "./primitives.module.css";
 
 interface CheckboxProps extends Omit<
   CheckboxPrimitive.Root.Props,
@@ -18,14 +19,11 @@ export const Checkbox = forwardRef<HTMLElement, CheckboxProps>(
       ref={ref}
       nativeButton
       render={render ?? <button type={type} />}
-      className={cn(
-        "peer h-4 w-4 shrink-0 rounded-sm border border-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring data-disabled:cursor-not-allowed data-disabled:opacity-50 data-checked:bg-primary data-indeterminate:bg-primary data-checked:text-primary-foreground data-indeterminate:text-primary-foreground",
-        className,
-      )}
+      className={cn(styles.checkbox, className)}
       {...props}
     >
-      <CheckboxPrimitive.Indicator className="flex items-center justify-center text-current">
-        <Check className="h-4 w-4" />
+      <CheckboxPrimitive.Indicator className={styles.checkboxIndicator}>
+        <Check className={styles.checkboxIcon} />
       </CheckboxPrimitive.Indicator>
     </CheckboxPrimitive.Root>
   ),

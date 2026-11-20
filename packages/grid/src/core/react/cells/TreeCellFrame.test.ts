@@ -152,7 +152,7 @@ describe("tree rendering", () => {
     const indent = checking.querySelector('[data-grid-part="tree-cell"]');
     expect(indent?.getAttribute("data-tree-depth")).toBe("1");
     expect(
-      (indent as HTMLElement).style.getPropertyValue("--grid-tree-depth"),
+      (indent as HTMLElement).style.getPropertyValue("--nua-grid-tree-depth"),
     ).toBe("1");
   });
 

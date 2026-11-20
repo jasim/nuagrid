@@ -1,6 +1,8 @@
 import type { CellRenderProps } from "../../core/types/schema";
 import type { CurrencyPreset, NumberPreset, PercentagePreset } from "../preset";
 import type { ColumnPresetCellRenderRuntime } from "../runtime";
+import { cn } from "../../core/react/internal/class-names";
+import parts from "../parts.module.css";
 
 export function NumericCell({
   value,
@@ -19,31 +21,36 @@ export function NumericCell({
         ? preset.currency
         : preset.percentage;
   const isEmpty = value === null || value === 0;
-  const base = "mono text-sap-data tabular-nums block w-full text-right";
 
+  let tone: NumericTone;
   if (text === "·") {
-    return <span className={`${base} text-sap-subtle`}>{text}</span>;
-  }
-
-  let toneClass: string;
-  if (isEmpty) {
-    toneClass = base;
+    tone = "placeholder";
+  } else if (isEmpty) {
+    tone = "empty";
   } else if (display.strong) {
-    toneClass = `${base} font-medium text-sap-fg`;
+    tone = "strong";
   } else if (display.colorRule === "positive") {
-    toneClass = `${base} font-medium text-sap-positive`;
+    tone = "positive";
   } else if (display.colorRule === "negative") {
-    toneClass = `${base} font-medium text-sap-numeric-negative`;
+    tone = "negative";
   } else if (display.colorRule === "signed") {
-    toneClass =
-      value > 0
-        ? `${base} font-medium text-sap-positive`
-        : value < 0
-          ? `${base} font-medium text-sap-numeric-negative`
-          : base;
+    tone = value > 0 ? "positive" : value < 0 ? "negative" : "empty";
   } else {
-    toneClass = `${base} font-medium`;
+    tone = "plain";
   }
 
-  return <span className={toneClass}>{text}</span>;
+  return (
+    <span className={cn(parts.mono, parts.numericCell)} data-tone={tone}>
+      {text}
+    </span>
+  );
 }
+
+/**
+ * How a numeric cell's text is colored and weighted: `placeholder` for the
+ * dot a column shows for zero, `empty` for null and zero, `plain` for any other
+ * value, `strong` for a column that emphasizes every value, and `positive`
+ * or `negative` for a value the column's color rule marks.
+ */
+type NumericTone =
+  "placeholder" | "empty" | "plain" | "strong" | "positive" | "negative";

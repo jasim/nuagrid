@@ -118,7 +118,7 @@ export function CellEditorOverlay({
         top: position.top,
         width: position.width,
         height: position.height,
-        zIndex: "var(--sap-z-grid-editor)",
+        zIndex: "var(--nua-z-editor, 10)",
       }}
     >
       <Editor

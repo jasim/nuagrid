@@ -7,7 +7,7 @@ import {
   useLevelSourceState,
   usePhantoms,
 } from "../core/react/GridRuntimeProvider";
-import styles from "./sapporta-preset.module.css";
+import styles from "./column-preset.module.css";
 
 export function PresetLevelStatusBand({ path }: { path: GridPath }) {
   const runtime = useGridRuntime();

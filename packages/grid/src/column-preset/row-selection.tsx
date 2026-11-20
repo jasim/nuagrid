@@ -5,7 +5,7 @@ import { column } from "./columns";
 import { Checkbox } from "./primitives/checkbox";
 import { useGridRuntime } from "../core/react/GridRuntimeProvider";
 import { useCurrentRowInteractionStatus } from "../core/react/cells/GridRow";
-import styles from "./sapporta-preset.module.css";
+import styles from "./column-preset.module.css";
 
 // Row-selection chrome belongs to ColumnPreset, not the base grid.
 //

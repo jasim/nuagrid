@@ -60,8 +60,8 @@ export function TreeCellFrame({
   const expandable =
     (tree?.childCount ?? 0) > 0 && activation?.availability.kind === "enabled";
   const style = {
-    "--grid-tree-depth": depth,
-    ...(indentStep ? { "--grid-tree-indent": indentStep } : {}),
+    "--nua-grid-tree-depth": depth,
+    ...(indentStep ? { "--nua-grid-tree-indent": indentStep } : {}),
   } as CSSProperties;
 
   return (

@@ -1,0 +1,935 @@
+/* The column preset's visual chrome.
+
+   Colors, type sizes, and the values below are --nua-* theme tokens with
+   defaults in the package's index.css. Set them on :root (or any ancestor)
+   to restyle every grid:
+
+     --nua-cell-padding                    0 10px
+     --nua-header-font-weight              760
+     --nua-header-letter-spacing           0.06em
+     --nua-header-cell-padding             0 10px
+     --nua-row-header-column-width         40px
+     --nua-nested-row-header-column-width  30px  (levels below the root)
+     --nua-nested-cell-min-height          31px  (levels below the root)
+     --nua-nested-indent                   58px  (the first nested level)
+     --nua-nested-indent-deep              46px  (every level below that)
+     --nua-tree-indent                     18px
+
+   The preset declares --nua-grid-* values on each level element from those
+   tokens. To change one level, set a --nua-grid-* value on that level through
+   chrome({ levelClassName }).
+
+   Every rule sits in the nuagrid.grid cascade layer, so an app's own
+   unlayered CSS overrides it whatever the selector's specificity. */
+
+@layer nuagrid.theme, nuagrid.parts, nuagrid.grid;
+
+@layer nuagrid.grid {
+  .presetGrid {
+    --nua-grid-font-size: var(--nua-font-size);
+    --nua-grid-background: var(--nua-surface);
+    --nua-grid-row-border-block-end: 1px solid var(--nua-border-soft);
+    --nua-grid-cell-border-inline-end: 0;
+    --nua-grid-cell-min-height: var(--nua-row-height);
+    --nua-grid-cell-padding: var(--nua-cell-padding);
+    --nua-grid-cell-focus-ring-width: 0;
+    --nua-grid-cell-active-focus-background: var(--nua-selection);
+    --nua-grid-cell-active-focus-ring-color: transparent;
+    --nua-grid-cell-active-selection-background: var(--nua-selection);
+    --nua-grid-cell-ghost-focus-background: var(--nua-selection);
+    --nua-grid-cell-ghost-focus-ring-color: transparent;
+    --nua-grid-cell-ghost-selection-background: var(--nua-selection);
+    --nua-grid-cell-editing-ring-width: 1.5px;
+    --nua-grid-cell-editing-ring-color: var(--nua-accent);
+    --nua-grid-row-hover-background: var(--nua-row-hover);
+    --nua-grid-row-selected-background: var(--nua-selection);
+    --nua-grid-row-active-background: transparent;
+    --nua-grid-row-active-selected-background: var(--nua-selection);
+    --nua-grid-header-background: var(--nua-surface);
+    --nua-grid-header-color: var(--nua-fg-muted);
+    --nua-grid-header-font-size: var(--nua-font-size-label);
+    --nua-grid-header-font-weight: var(--nua-header-font-weight);
+    --nua-grid-header-letter-spacing: var(--nua-header-letter-spacing);
+    --nua-grid-header-min-height: var(--nua-header-height);
+    --nua-grid-header-cell-gap: 4px;
+    --nua-grid-header-cell-padding: var(--nua-header-cell-padding);
+    --nua-grid-header-cursor: pointer;
+    --nua-grid-phantom-row-background: var(--nua-surface);
+    --nua-grid-editor-background: var(--nua-surface);
+    --nua-grid-row-header-column-width: var(--nua-row-header-column-width);
+    --nua-grid-row-header-background: color-mix(
+      in oklab,
+      var(--nua-row-hover) 78%,
+      var(--nua-surface)
+    );
+    --nua-grid-row-header-hover-background: var(--nua-row-hover);
+    --nua-grid-expand-chevron-background: color-mix(
+      in oklab,
+      var(--nua-row-hover) 45%,
+      var(--nua-surface)
+    );
+    --nua-grid-row-header-expand-gap: 7px;
+    --nua-grid-row-header-expand-padding-inline-end: 10px;
+
+    --nua-grid-active-focus-background: var(
+      --nua-grid-cell-active-focus-background,
+      var(--nua-selection)
+    );
+    --nua-grid-active-focus-ring-color: var(
+      --nua-grid-cell-active-focus-ring-color,
+      var(--nua-accent)
+    );
+    --nua-grid-active-selection-background: var(
+      --nua-grid-cell-active-selection-background,
+      var(--nua-selection)
+    );
+    --nua-grid-current-focus-background: var(
+      --nua-grid-active-focus-background
+    );
+    --nua-grid-current-focus-ring-color: var(
+      --nua-grid-active-focus-ring-color
+    );
+    --nua-grid-current-selection-background: var(
+      --nua-grid-active-selection-background
+    );
+    --nua-grid-editing-ring-color: var(
+      --nua-grid-cell-editing-ring-color,
+      var(--nua-accent)
+    );
+    --nua-grid-row-base-background: transparent;
+    --nua-grid-row-background: var(--nua-grid-row-base-background);
+    --nua-grid-cell-background: var(--nua-grid-row-background);
+    --nua-grid-active: 1;
+
+    background: var(--nua-grid-background);
+    color: var(--nua-grid-color, var(--nua-fg));
+    font-size: var(--nua-grid-font-size);
+    line-height: var(--nua-grid-line-height, 1.38);
+  }
+
+  .presetGrid[data-grid-path][data-active="false"] {
+    --nua-grid-active: 0;
+    --nua-grid-current-focus-background: var(
+      --nua-grid-cell-ghost-focus-background,
+      var(--nua-selection)
+    );
+    --nua-grid-current-focus-ring-color: var(
+      --nua-grid-cell-ghost-focus-ring-color,
+      var(--nua-focus-ring)
+    );
+    --nua-grid-current-selection-background: var(
+      --nua-grid-cell-ghost-selection-background,
+      var(--nua-selection)
+    );
+  }
+
+  :where(.presetGrid [data-grid-part="row"]),
+  :where(.presetGrid [data-grid-part="header-row"]),
+  :where(.presetGrid [data-grid-part="level-label-row"]) {
+    border-bottom: var(
+      --nua-grid-row-border-block-end,
+      1px solid var(--nua-border)
+    );
+  }
+
+  :where(.presetGrid [data-grid-part="row"]) {
+    --nua-grid-row-base-background: transparent;
+    --nua-grid-row-background: var(--nua-grid-row-base-background);
+
+    background: var(--nua-grid-row-background);
+  }
+
+  :where(.presetGrid [data-grid-part="row"][data-row-kind="phantom"]) {
+    --nua-grid-row-base-background: var(--nua-grid-phantom-row-background);
+  }
+
+  :where(.presetGrid [data-row-phantom-state="saving"]) {
+    opacity: 0.72;
+  }
+
+  /* Tree levels: a row present only as the ancestor of a filter match reads as
+   context, not as a result. */
+  :where(.presetGrid [data-grid-part="row"][data-tree-context="true"]) {
+    color: var(--nua-grid-tree-context-color, var(--nua-fg-muted));
+  }
+
+  :where(.presetGrid [data-row-phantom-state="failed"]) {
+    --nua-grid-row-base-background: color-mix(
+      in oklab,
+      var(--nua-negative) 10%,
+      var(--nua-surface)
+    );
+  }
+
+  :where(
+    .presetGrid
+      [data-grid-part="row"]:not([data-row-selected="true"]):not(
+        [data-row-active="true"]
+      ):hover
+  ) {
+    --nua-grid-row-background: var(
+      --nua-grid-row-hover-background,
+      var(--nua-grid-row-base-background)
+    );
+  }
+
+  :where(.presetGrid [data-grid-part="row"][data-row-selected="true"]) {
+    --nua-grid-row-background: var(
+      --nua-grid-row-selected-background,
+      var(--nua-grid-row-base-background)
+    );
+  }
+
+  :where(.presetGrid [data-grid-part="row"][data-row-active="true"]) {
+    --nua-grid-row-background: var(
+      --nua-grid-row-active-background,
+      var(--nua-grid-row-base-background)
+    );
+  }
+
+  :where(
+    .presetGrid
+      [data-grid-part="row"][data-row-active="true"][data-row-selected="true"]
+  ) {
+    --nua-grid-row-background: var(
+      --nua-grid-row-active-selected-background,
+      var(
+        --nua-grid-row-selected-background,
+        var(--nua-grid-row-base-background)
+      )
+    );
+  }
+
+  :where(.presetGrid [data-grid-part="header-row"]) {
+    background: var(--nua-grid-header-background, var(--nua-surface));
+    border-bottom: var(
+      --nua-grid-header-border-block-end,
+      1px solid var(--nua-border)
+    );
+    position: sticky;
+    top: 0;
+    z-index: var(--nua-z-header);
+  }
+
+  .selectionSummary {
+    background: var(
+      --nua-grid-selection-summary-background,
+      var(--nua-surface)
+    );
+    border-top: 1px solid var(--nua-border);
+    color: var(--nua-fg);
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+    min-width: 0;
+  }
+
+  .presetGrid[data-grid-depth="0"] > .selectionSummary {
+    bottom: 0;
+    position: sticky;
+    z-index: var(--nua-z-header);
+  }
+
+  .selectionSummaryCell {
+    min-height: var(--nua-grid-cell-min-height, var(--nua-row-height));
+    min-width: 0;
+  }
+
+  .selectionSummaryContent {
+    align-items: baseline;
+    display: flex;
+    gap: 6px;
+    justify-content: flex-end;
+    min-height: var(--nua-grid-cell-min-height, var(--nua-row-height));
+    overflow: hidden;
+    padding: var(--nua-grid-cell-padding, 0 10px);
+  }
+
+  .selectionSummaryLabel {
+    color: var(--nua-fg-muted);
+    flex: none;
+    font-size: var(--nua-font-size-tiny);
+    font-weight: 700;
+    text-transform: uppercase;
+  }
+
+  .selectionSummaryValue {
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  :where(.presetGrid [data-grid-part="level-label-row"]) {
+    border-bottom: 0;
+  }
+
+  .presetGrid[data-grid-path][data-grid-depth]:not([data-grid-depth="0"])
+    :where([data-grid-part="header-row"]) {
+    position: static;
+  }
+
+  :where(
+    .presetGrid [data-grid-part="cell"],
+    .presetGrid [data-grid-part="header-cell"],
+    .presetGrid [data-grid-part="row-header-cell"],
+    .presetGrid [data-grid-part="row-header-header-cell"],
+    .presetGrid [data-grid-part="level-label-cell"]
+  ) {
+    border-right: var(
+      --nua-grid-cell-border-inline-end,
+      1px solid var(--nua-border)
+    );
+  }
+
+  :where(
+    .presetGrid [data-grid-part="cell"]:last-child,
+    .presetGrid [data-grid-part="header-cell"]:last-child,
+    .presetGrid [data-grid-part="row-header-cell"]:last-child,
+    .presetGrid [data-grid-part="row-header-header-cell"]:last-child,
+    .presetGrid [data-grid-part="level-label-cell"]:last-child
+  ) {
+    border-right: none;
+  }
+
+  :where(.presetGrid [data-grid-part="cell-content"]) {
+    min-height: var(--nua-grid-cell-min-height, var(--nua-row-height));
+    padding: var(--nua-grid-cell-padding, 0 10px);
+  }
+
+  :where(.presetGrid [data-grid-part="header-cell"]) {
+    cursor: var(--nua-grid-header-cursor, default);
+    user-select: none;
+  }
+
+  :where(.presetGrid [data-grid-part="row-header-header-cell"]) {
+    background: var(--nua-grid-row-header-background);
+    min-height: var(--nua-grid-header-min-height, var(--nua-header-height));
+  }
+
+  :where(.presetGrid [data-grid-part="row-header-cell"]) {
+    min-height: var(--nua-grid-cell-min-height, var(--nua-row-height));
+  }
+
+  :where(.presetGrid [data-grid-part="row-header-control"]:focus-visible) {
+    box-shadow: inset 0 0 0 1.5px var(--nua-grid-current-focus-ring-color);
+    outline: none;
+  }
+
+  :where(
+    .presetGrid [data-grid-part="header-cell"] > [data-grid-part="cell-content"]
+  ) {
+    color: var(--nua-grid-header-color, var(--nua-fg-subtle));
+    font-size: var(--nua-grid-header-font-size, var(--nua-font-size-label));
+    font-weight: var(--nua-grid-header-font-weight, 760);
+    gap: var(--nua-grid-header-cell-gap, 4px);
+    letter-spacing: var(
+      --nua-grid-header-letter-spacing,
+      var(--nua-header-letter-spacing)
+    );
+    line-height: 1;
+    min-height: var(--nua-grid-header-min-height, var(--nua-header-height));
+    padding: var(--nua-grid-header-cell-padding, 0 10px);
+    text-transform: uppercase;
+  }
+
+  :where(.presetGrid [data-grid-part="header-cell"][data-sortable="false"]) {
+    cursor: default;
+  }
+
+  /* The grab area straddles the column boundary so it can be aimed at from
+   either side of the line, which is the only part of it that paints. */
+  .columnResizeHandle {
+    background: transparent;
+    border: 0;
+    bottom: 0;
+    cursor: col-resize;
+    padding: 0;
+    position: absolute;
+    right: calc(var(--nua-grid-column-resize-handle-width, 12px) / -2);
+    top: 0;
+    touch-action: none;
+    width: var(--nua-grid-column-resize-handle-width, 12px);
+    z-index: calc(var(--nua-z-header) + 1);
+  }
+
+  /* The last column's handle stays inside the grid, so a grid that fills its
+   container doesn't scroll sideways by half a handle. */
+  [data-grid-part="header-cell"]:last-child > .columnResizeHandle {
+    right: 0;
+  }
+
+  .columnResizeHandle::after {
+    background: var(--nua-grid-column-resize-handle-color, transparent);
+    border-radius: 1px;
+    bottom: 8px;
+    content: "";
+    left: 50%;
+    position: absolute;
+    top: 8px;
+    transform: translateX(-50%);
+    width: 1px;
+  }
+
+  /* Pointing anywhere at the header draws every boundary, so the columns can be
+   seen to be resizable before the pointer has found a single handle. */
+  :where(.presetGrid [data-grid-part="header-row"]:hover)
+    .columnResizeHandle::after {
+    background: var(
+      --nua-grid-column-resize-handle-idle-color,
+      var(--nua-border-strong)
+    );
+  }
+
+  /* The one being aimed at reads as a control rather than a border: full height,
+   thick enough to see, and in the same accent that marks an active edit. */
+  .columnResizeHandle:hover::after,
+  .columnResizeHandle[data-resizing="true"]::after {
+    background: var(
+      --nua-grid-column-resize-handle-hover-color,
+      var(--nua-accent)
+    );
+    bottom: 0;
+    top: 0;
+    width: 3px;
+  }
+
+  /* At the last column the boundary is the grid's own edge, where a standing
+   line reads as a stray border. Draw it only while it is aimed at. */
+  :where(.presetGrid [data-grid-part="header-cell"]:last-child)
+    .columnResizeHandle:not(:hover):not([data-resizing="true"])::after {
+    background: transparent;
+  }
+
+  /* A cell whose write is still being saved shows its value dimmed. A cell
+   whose write was refused gets a red corner mark; the reason is in the
+   cell's tooltip. The mark stays until the cell is edited again. The mark
+   rule sits at the end of this file so that it comes after the rules for
+   focused and selected cells, whose background shorthand resets images. */
+  :where(.presetGrid [data-grid-part="cell"][data-cell-write="pending"])
+    [data-grid-part="cell-content"] {
+    opacity: var(--nua-grid-cell-pending-opacity, 0.6);
+  }
+
+  :where(.presetGrid [data-grid-part="cell"][data-cell-status="focus"]) {
+    --nua-grid-cell-background: var(--nua-grid-current-focus-background);
+
+    background: var(--nua-grid-cell-background);
+    box-shadow: inset 0 0 0 var(--nua-grid-cell-focus-ring-width, 1.5px)
+      var(--nua-grid-current-focus-ring-color);
+    z-index: var(--nua-grid-cell-focus-ring-z-index, var(--nua-z-cell-focus));
+  }
+
+  :where(.presetGrid [data-grid-part="cell"][data-cell-status="editing"]) {
+    --nua-grid-cell-background: var(
+      --nua-grid-cell-editing-background,
+      var(--nua-grid-row-background)
+    );
+
+    background: var(--nua-grid-cell-background);
+    box-shadow: inset 0 0 0
+      var(
+        --nua-grid-cell-editing-ring-width,
+        var(--nua-grid-cell-focus-ring-width, 1.5px)
+      )
+      var(--nua-grid-editing-ring-color);
+    z-index: var(--nua-grid-cell-focus-ring-z-index, var(--nua-z-cell-focus));
+  }
+
+  :where(.presetGrid [data-grid-part="cell"][data-cell-status="in-selection"]) {
+    --nua-grid-cell-background: var(--nua-grid-current-selection-background);
+
+    background: var(--nua-grid-cell-background);
+  }
+
+  :where(.presetGrid [role="rowheader"]) {
+    --nua-grid-row-header-current-background: var(
+      --nua-grid-row-header-background
+    );
+
+    background: var(--nua-grid-row-header-current-background);
+  }
+
+  :where(.presetGrid [data-row-selectable="true"] [role="rowheader"]) {
+    cursor: pointer;
+  }
+
+  :where(.presetGrid [role="rowheader"]:hover) {
+    --nua-grid-row-header-current-background: var(
+      --nua-grid-row-header-hover-background,
+      var(--nua-row-hover)
+    );
+  }
+
+  :where(
+    .presetGrid
+      [data-grid-part="row"][data-row-selected="true"]
+      [role="rowheader"],
+    .presetGrid [role="rowheader"][data-cell-status="in-selection"]
+  ) {
+    --nua-grid-row-header-current-background: var(
+      --nua-grid-current-selection-background
+    );
+  }
+
+  :where(.presetGrid [role="rowheader"][data-cell-status="focus"]) {
+    --nua-grid-row-header-current-background: var(
+      --nua-grid-current-focus-background
+    );
+  }
+
+  /* A data-backed row header can also carry the expansion control. Keep the
+   selection surface distinct from the lighter control, with the grid surface
+   showing through as a narrow vertical separator. */
+  :where(
+    .presetGrid
+      [role="rowheader"]:has(
+        > [data-grid-part="cell-content"] > [data-grid-part="expand-cell"]
+      )
+  ) {
+    background: var(--nua-grid-background, var(--nua-surface));
+  }
+
+  :where(
+    .presetGrid
+      [role="rowheader"]:has(
+        > [data-grid-part="cell-content"] > [data-grid-part="expand-cell"]
+      )
+      > [data-grid-part="cell-content"]
+  ) {
+    padding: 0;
+  }
+
+  :where(.presetGrid [role="rowheader"] [data-grid-part="expand-cell"]) {
+    align-self: stretch;
+    background: var(--nua-grid-background, var(--nua-surface));
+    box-sizing: border-box;
+    gap: var(--nua-grid-row-header-expand-gap, 7px);
+    padding-inline-end: var(
+      --nua-grid-row-header-expand-padding-inline-end,
+      10px
+    );
+  }
+
+  :where(
+    .presetGrid
+      [role="rowheader"]
+      [data-grid-part="expand-cell"]
+      > [data-grid-part="expand-content"]
+  ) {
+    align-items: center;
+    align-self: stretch;
+    background: var(--nua-grid-row-header-current-background);
+    box-sizing: border-box;
+    display: flex;
+    padding: var(--nua-grid-cell-padding, 0 10px);
+  }
+
+  :where(.presetGrid [data-grid-part="editor-overlay"]) {
+    background: var(--nua-grid-editor-background, var(--nua-grid-background));
+    color: var(--nua-grid-color, var(--nua-fg));
+  }
+
+  :where(.presetGrid [data-grid-part="editor-input"]) {
+    line-height: var(--nua-grid-line-height, 1.45);
+    min-height: var(--nua-grid-cell-min-height, var(--nua-row-height));
+    padding: var(--nua-grid-cell-padding, 0 10px);
+  }
+
+  :where(.presetGrid [data-grid-part="editor-overlay"] input) {
+    font-size: var(--nua-font-size);
+    line-height: var(--nua-grid-line-height, 1.45);
+    padding: var(--nua-grid-cell-padding, 0 10px);
+  }
+
+  :where(.presetGrid [data-grid-part="header-menu-button"]) {
+    align-items: center;
+    background: transparent;
+    border: 0;
+    border-radius: var(--nua-radius-sm);
+    color: var(--nua-fg-subtle);
+    cursor: pointer;
+    display: inline-flex;
+    height: 16px;
+    justify-content: center;
+    margin-left: auto;
+    padding: 0;
+    width: 16px;
+  }
+
+  :where(
+    .presetGrid [data-grid-part="header-menu-button"]:hover,
+    .presetGrid [data-grid-part="header-menu-button"][aria-expanded="true"]
+  ) {
+    background: var(--nua-row-hover);
+    color: var(--nua-fg);
+  }
+
+  :where(.presetGrid [data-grid-part="header-sort-indicator"]) {
+    align-items: center;
+    color: var(--nua-fg);
+    display: inline-flex;
+    flex: none;
+    font-size: var(--nua-font-size-tiny);
+    gap: 1px;
+  }
+
+  .cellPopover {
+    background: var(--nua-surface);
+    border: 1px solid var(--nua-border);
+    border-radius: var(--nua-radius-lg);
+    box-shadow: var(--nua-shadow-elevated);
+    color: var(--nua-fg);
+    font-size: var(--nua-font-size);
+    font-weight: 400;
+    letter-spacing: 0;
+    line-height: 1.45;
+    text-transform: none;
+    z-index: var(--nua-z-header-popover);
+  }
+
+  :where(.presetGrid [data-grid-part="expand-chevron"]),
+  :where(.presetGrid [data-grid-part="expand-placeholder"]) {
+    flex: 0 0 auto;
+    height: 28px;
+    width: 28px;
+  }
+
+  :where(.presetGrid [data-grid-part="expand-chevron"]) {
+    align-items: center;
+    background: var(--nua-grid-expand-chevron-background);
+    border: 0;
+    border-radius: var(--nua-radius-sm);
+    color: var(--nua-fg-subtle);
+    cursor: pointer;
+    display: inline-flex;
+    justify-content: center;
+    padding: 0;
+    transition:
+      background 120ms ease,
+      color 120ms ease;
+  }
+
+  :where(
+    .presetGrid [data-grid-part="expand-chevron"]:hover,
+    .presetGrid
+      [data-grid-part="expand-cell"][data-expanded="true"]
+      [data-grid-part="expand-chevron"],
+    .presetGrid
+      [data-grid-part="cell"][data-cell-status="focus"]
+      [data-grid-part="expand-chevron"]
+  ) {
+    background: var(--nua-row-hover);
+    color: var(--nua-fg);
+  }
+
+  :where(.presetGrid [data-grid-part="tree-cell"]) {
+    --nua-grid-tree-indent: var(--nua-tree-indent);
+  }
+
+  :where(.presetGrid [data-grid-part="tree-chevron"]) {
+    align-items: center;
+    background: transparent;
+    border: 0;
+    border-radius: var(--nua-radius-sm);
+    color: var(--nua-fg-subtle);
+    cursor: pointer;
+    display: inline-flex;
+    justify-content: center;
+    padding: 0;
+    transition:
+      background 120ms ease,
+      color 120ms ease;
+  }
+
+  :where(
+    .presetGrid [data-grid-part="tree-chevron"]:hover,
+    .presetGrid
+      [data-grid-part="cell"][data-cell-status="focus"]
+      [data-grid-part="tree-chevron"]
+  ) {
+    background: var(--nua-row-hover);
+    color: var(--nua-fg);
+  }
+
+  :where(.presetGrid [data-grid-part="cell-frame"]) {
+    display: block;
+    min-width: 0;
+    position: relative;
+    width: 100%;
+  }
+
+  :where(.presetGrid [data-grid-part="cell-frame-content"]) {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  :where(
+    .presetGrid
+      [data-grid-part="cell-frame"][data-with-action="true"]
+      [data-grid-part="cell-frame-content"]
+  ) {
+    padding-right: 30px;
+  }
+
+  :where(.presetGrid [data-grid-part="cell-frame-actions"]) {
+    align-items: center;
+    background: linear-gradient(
+      to left,
+      var(--nua-grid-cell-background) 60%,
+      transparent
+    );
+    display: flex;
+    inset-block: 0;
+    opacity: 0;
+    padding-left: 12px;
+    padding-right: 6px;
+    pointer-events: none;
+    position: absolute;
+    right: -6px;
+    transition: opacity 120ms ease;
+  }
+
+  :where(
+    .presetGrid
+      [data-grid-part="cell"]:hover
+      [data-grid-part="cell-frame-actions"],
+    .presetGrid
+      [data-grid-part="cell"]:focus-within
+      [data-grid-part="cell-frame-actions"],
+    .presetGrid
+      [data-grid-part="cell"][data-cell-status="focus"]
+      [data-grid-part="cell-frame-actions"],
+    .presetGrid
+      [data-grid-part="cell"][data-cell-status="editing"]
+      [data-grid-part="cell-frame-actions"]
+  ) {
+    opacity: 1;
+  }
+
+  :where(.presetGrid [data-grid-part="cell-frame-action-inner"]) {
+    pointer-events: auto;
+  }
+
+  :where(.presetGrid [data-grid-part="cell-frame-actions"] button) {
+    align-items: center;
+    background: var(--nua-surface);
+    border: 1px solid var(--nua-border);
+    border-radius: var(--nua-radius-sm);
+    color: var(--nua-fg-subtle);
+    display: inline-flex;
+    height: 24px;
+    justify-content: center;
+    padding: 0;
+    width: 24px;
+  }
+
+  :where(.presetGrid [data-grid-part="cell-frame-actions"] button:hover) {
+    background: var(--nua-row-hover);
+    color: var(--nua-fg);
+  }
+
+  :where(.presetGrid [data-grid-part="row"][data-row-active="true"])::before {
+    background: var(--nua-accent);
+    content: "";
+    inset-block: 0;
+    inset-inline-start: 0;
+    pointer-events: none;
+    position: absolute;
+    width: 2px;
+    z-index: var(--nua-z-row-indicator);
+  }
+
+  .rowSelectionCell {
+    align-items: center;
+    display: flex;
+    height: 100%;
+    justify-content: center;
+  }
+
+  .levelStatus,
+  .levelEmpty {
+    align-items: center;
+    background: var(--nua-surface);
+    border-bottom: 1px solid var(--nua-border-soft);
+    color: var(--nua-fg-muted);
+    display: flex;
+    font-size: var(--nua-font-size-data);
+    gap: 10px;
+    line-height: 1.38;
+    min-height: var(--nua-header-height);
+    min-width: 0;
+    padding: 8px 10px;
+  }
+
+  .levelStatus[data-grid-depth="1"],
+  .levelEmpty[data-grid-depth="1"] {
+    margin-inline-start: var(--nua-nested-indent);
+  }
+
+  .levelStatus[data-grid-depth]:not([data-grid-depth="0"]):not(
+      [data-grid-depth="1"]
+    ),
+  .levelEmpty[data-grid-depth]:not([data-grid-depth="0"]):not(
+      [data-grid-depth="1"]
+    ) {
+    margin-inline-start: var(--nua-nested-indent-deep);
+  }
+
+  .levelStatus[data-grid-status="loading"] {
+    border-left: 2px solid var(--nua-loading-bar);
+  }
+
+  .levelStatus[data-grid-status="error"] {
+    background: color-mix(in oklab, var(--nua-negative) 8%, var(--nua-surface));
+    border-left: 2px solid var(--nua-negative);
+    color: var(--nua-negative);
+  }
+
+  .levelStatusText {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .levelStatusRetry {
+    align-items: center;
+    background: var(--nua-surface);
+    border: 1px solid
+      color-mix(in oklab, var(--nua-negative) 28%, var(--nua-border));
+    border-radius: var(--nua-radius-sm);
+    color: var(--nua-negative);
+    cursor: pointer;
+    display: inline-flex;
+    flex: none;
+    font: inherit;
+    font-size: var(--nua-font-size-data);
+    font-weight: 650;
+    height: 24px;
+    margin-left: auto;
+    padding: 0 8px;
+  }
+
+  .levelStatusRetry:hover {
+    background: color-mix(
+      in oklab,
+      var(--nua-negative) 10%,
+      var(--nua-surface)
+    );
+  }
+
+  .presetGrid[data-grid-depth]:not([data-grid-depth="0"]) {
+    --nua-grid-cell-min-height: var(--nua-nested-cell-min-height);
+    --nua-grid-row-header-column-width: var(
+      --nua-nested-row-header-column-width
+    );
+
+    padding-inline-end: 14px;
+  }
+
+  /* In a table, the nested level's label row already spaces it from the parent
+   row. Cards keep vertical padding to set the level apart from the parent
+   card and the one after it. */
+  .presetGrid[data-grid-depth]:not(
+      [data-grid-depth="0"]
+    )[data-grid-presentation="cards"] {
+    padding-block-end: 14px;
+    padding-block-start: 10px;
+  }
+
+  .presetGrid[data-grid-depth="1"] {
+    margin-inline-start: var(--nua-nested-indent);
+  }
+
+  .presetGrid[data-grid-depth]:not([data-grid-depth="0"]):not(
+      [data-grid-depth="1"]
+    ) {
+    margin-inline-start: var(--nua-nested-indent-deep);
+  }
+
+  .headerPopover {
+    min-width: 160px;
+    padding: 0;
+    width: auto;
+  }
+
+  .levelLabelCell {
+    grid-column: 1 / -1;
+  }
+
+  .levelLabelContent {
+    align-items: center;
+    color: var(--nua-grid-level-label-color, var(--nua-fg-subtle));
+    font-size: var(--nua-grid-level-label-font-size, var(--nua-font-size-data));
+    font-weight: var(--nua-grid-level-label-font-weight, 500);
+    gap: 4px;
+    letter-spacing: var(--nua-grid-level-label-letter-spacing, normal);
+    line-height: 1;
+    min-height: var(--nua-grid-level-label-min-height, 18px);
+    /* Flush left, unlike the cell padding that cell-content otherwise gets. */
+    padding: var(--nua-grid-level-label-padding, 10px 0);
+    text-transform: var(--nua-grid-level-label-text-transform, none);
+  }
+
+  .levelLabelText {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .textCell {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .identifierTextCell {
+    color: var(--nua-fg-muted);
+    display: block;
+    font-family: var(--nua-font-mono);
+    font-feature-settings: "tnum" 1;
+    font-size: var(--nua-font-size-data);
+    overflow: hidden;
+    text-align: right;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    width: 100%;
+  }
+
+  .multiLineTextCell {
+    display: -webkit-box;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 4;
+    white-space: pre-wrap;
+  }
+
+  .cellTooltipContent {
+    font-size: var(--nua-font-size);
+    line-height: 1.45;
+    max-height: min(40vh, var(--available-height));
+    max-width: min(56ch, calc(100vw - 32px));
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .textEditorMultiline {
+    height: 100%;
+  }
+
+  /* See the pending rule above for what this mark means. */
+  :where(.presetGrid [data-grid-part="cell"][data-cell-write="rejected"]) {
+    background-image: linear-gradient(
+      225deg,
+      var(--nua-grid-cell-rejected-mark-color, var(--nua-negative)) 6px,
+      transparent 6px
+    );
+  }
+}

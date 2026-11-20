@@ -121,6 +121,8 @@ export type PresetChromeOptions<TMeta = unknown, TFilter = unknown> = {
   /**
    * A class for each level's container element, beside the preset's own: a
    * string for every level, or a function of the level that returns one.
+   * Style a level through it, for example by setting its `--nua-grid-*`
+   * variables; the app's unlayered CSS overrides the preset's.
    */
   levelClassName?:
     string | ((context: GridChromeContext) => string | undefined);
@@ -207,7 +209,7 @@ export type NumberColumnOptions<TMeta = unknown> =
  * - `"singleLine"`, the default: the cell shows one line, cut off with an
  *   ellipsis, and the editor is a one-line input.
  * - `"multiLine"`: the cell keeps line breaks and clamps the text to a few
- *   lines (`.multiLineTextCell` in sapporta-preset.module.css), and the
+ *   lines (`.multiLineTextCell` in column-preset.module.css), and the
  *   editor is a multi-line text area.
  *
  * Text that needs formatting, such as markdown, is shown as plain text;

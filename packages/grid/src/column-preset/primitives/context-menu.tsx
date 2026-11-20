@@ -1,6 +1,7 @@
 import { forwardRef } from "react";
 import { ContextMenu as ContextMenuPrimitive } from "@base-ui/react/context-menu";
 import { cn } from "../../core/react/internal/class-names";
+import styles from "./primitives.module.css";
 
 export const ContextMenu = ContextMenuPrimitive.Root;
 
@@ -22,11 +23,14 @@ export const ContextMenuContent = forwardRef<
   ContextMenuContentProps
 >(({ className, children, ...props }, ref) => (
   <ContextMenuPrimitive.Portal>
-    <ContextMenuPrimitive.Positioner className="isolate z-[var(--sap-z-popover)] outline-none">
+    <ContextMenuPrimitive.Positioner className={styles.positioner}>
       <ContextMenuPrimitive.Popup
         ref={ref}
         className={cn(
-          "z-[var(--sap-z-popover)] min-w-36 overflow-hidden rounded-lg border bg-popover p-1 text-popover-foreground shadow-sap-elevated outline-none transition-[opacity,transform] data-starting-style:opacity-0 data-ending-style:opacity-0 data-starting-style:scale-95 data-ending-style:scale-95 data-[side=bottom]:data-starting-style:-translate-y-2 data-[side=bottom]:data-ending-style:-translate-y-2 data-[side=left]:data-starting-style:translate-x-2 data-[side=left]:data-ending-style:translate-x-2 data-[side=right]:data-starting-style:-translate-x-2 data-[side=right]:data-ending-style:-translate-x-2 data-[side=top]:data-starting-style:translate-y-2 data-[side=top]:data-ending-style:translate-y-2",
+          styles.floatingSurface,
+          styles.animatedPopup,
+          styles.slidingPopup,
+          styles.contextMenuContent,
           className,
         )}
         {...props}
@@ -49,10 +53,7 @@ export const ContextMenuItem = forwardRef<HTMLElement, ContextMenuItemProps>(
   ({ className, children, ...props }, ref) => (
     <ContextMenuPrimitive.Item
       ref={ref}
-      className={cn(
-        "relative flex cursor-default select-none items-center rounded-sm px-2 py-1.5 text-sap-menu outline-none data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50",
-        className,
-      )}
+      className={cn(styles.menuItem, className)}
       {...props}
     >
       {children}

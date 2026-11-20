@@ -7,7 +7,7 @@ import {
   loadColumnSizingOverrides,
   resolveColumnSizing,
 } from "../column-sizing";
-import styles from "../sapporta-preset.module.css";
+import styles from "../column-preset.module.css";
 import { PresetEmptyLevel, PresetLevelStatusBand } from "../LevelStateChrome";
 import { ColumnPresetHeader } from "./ColumnPresetHeader";
 import { ColumnPresetSelectionSummary } from "../SelectionSummary";
@@ -53,7 +53,7 @@ export function chrome<TMeta = unknown, TFilter = unknown>(
       });
       const overrides = loadColumnSizingOverrides(sizing, schema);
       return {
-        "--grid-template-columns": templateColumns(
+        "--nua-grid-template-columns": templateColumns(
           schema,
           overrides,
           sizing.minWidths,

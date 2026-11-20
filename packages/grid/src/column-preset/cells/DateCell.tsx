@@ -4,6 +4,8 @@ import type { DatePreset, TimestampPreset } from "../preset";
 import type { ColumnPresetCellRenderRuntime } from "../runtime";
 import { describeInstant } from "../format";
 import { displayTimeZone } from "../display-zone";
+import { cn } from "../../core/react/internal/class-names";
+import parts from "../parts.module.css";
 
 /**
  * A date or timestamp cell.
@@ -48,7 +50,7 @@ export function DateCell({
 
   return (
     <span
-      className="mono text-sap-data text-sap-muted truncate"
+      className={cn(parts.mono, parts.dateCell, parts.truncate)}
       title={title}
       onMouseEnter={preset.kind === "timestamp" ? describeOnHover : undefined}
     >

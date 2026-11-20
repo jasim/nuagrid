@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { CellEditorProps, CellEditorStart } from "../../core/types/schema";
 import { focusEditorInput } from "./editor-focus";
 import { parseForCommit } from "./parse-for-commit";
+import { cn } from "../../core/react/internal/class-names";
+import parts from "../parts.module.css";
 
 export function DateEditor(props: CellEditorProps) {
   const [value, setValue] = useState(() =>
@@ -18,7 +20,7 @@ export function DateEditor(props: CellEditorProps) {
     <input
       ref={ref}
       type="date"
-      className="mono text-sap-data text-sap-muted"
+      className={cn(parts.mono, parts.dateEditor)}
       data-grid-part="editor-input"
       value={value}
       onChange={(e) => setValue(e.target.value)}
