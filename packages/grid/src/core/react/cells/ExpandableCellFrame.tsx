@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight } from "./chevron-icons";
 import { useSyncExternalStore, type ReactNode } from "react";
 import type { GridPath, RowId } from "../../types/identity";
 import type {
