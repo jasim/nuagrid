@@ -1844,15 +1844,20 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
       const currentCursor = cursorManager.currentRowCursor();
       // Pointer/checkbox shift-extension is a selection command, not a cursor
       // command. Prefer an existing range anchor, then a single selected row,
-      // then the current row cursor on this path, and finally the clicked row.
+      // then the row the last toggle selected on this path (checkbox presses
+      // do not move the row cursor), then the current row cursor on this
+      // path, and finally the clicked row.
+      const lead = coordinator.getState().rowSelectionLead;
       const anchor =
         current?.kind === "range"
           ? current.anchor
           : current?.kind === "single"
             ? current.rowId
-            : currentCursor?.path === path
-              ? currentCursor.rowId
-              : rowId;
+            : lead?.path === path
+              ? lead.rowId
+              : currentCursor?.path === path
+                ? currentCursor.rowId
+                : rowId;
       cursorManager.setRowSelection(path, makeRowRangeSelection(anchor, rowId));
       recordRowSelectionLead(path, rowId);
     },

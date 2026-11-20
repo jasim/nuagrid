@@ -63,7 +63,18 @@ function RowSelectionCell({
   }
 
   return (
-    <div className={styles.rowSelectionCell}>
+    <div
+      className={styles.rowSelectionCell}
+      // The cell and row below this checkbox treat a mouse press as a cursor
+      // gesture, and in a cell grid that gesture also replaces or clears the
+      // row selection. Without stopping the press here, the press selects or
+      // clears rows and the checkbox toggle then undoes it. Preventing the
+      // default keeps DOM focus on the grid root instead of the checkbox.
+      onMouseDown={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+    >
       <Checkbox
         checked={checked}
         disabled={disabled}
