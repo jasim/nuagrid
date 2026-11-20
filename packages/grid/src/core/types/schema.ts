@@ -2,8 +2,9 @@
 //
 // The base grid owns mechanics only: layout, focus, selection, editing
 // lifecycle, data-source coordination, row identity, and pipeline execution.
-// The host owns cell UI. Sapporta's table/admin presentation is an adapter
-// built on top of this contract, not a default in the base grid.
+// The host owns cell UI. A column preset, such as the one in
+// ../column-preset, is an adapter built on top of this contract, not a default
+// in the base grid.
 //
 // Two hard rules for renderers:
 //   1. Renderers do not read focus, selection, editing, or active-ness.

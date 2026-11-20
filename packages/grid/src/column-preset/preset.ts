@@ -15,7 +15,7 @@ import type { LookupEntryRenderer } from "./types";
 import type { ColumnPresetRuntime } from "./runtime";
 
 export const GRID_COLUMN_PRESET_RUNTIME: unique symbol = Symbol(
-  "sapporta.gridColumnPreset.runtime",
+  "nuagrid.columnPreset.runtime",
 );
 
 type RuntimeColumn<TMeta = unknown> = ColumnSchema & {

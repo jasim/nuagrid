@@ -12,6 +12,7 @@ import type {
 } from "../core/types/schema";
 import type { ColId, Coord, GridPath, RowKey } from "../core/types/identity";
 import type { SortDescriptor } from "../core/pipeline/types";
+import type { GridChromeContext } from "../core/react/Grid";
 import type {
   LevelSnapshot,
   SourceLoadResult,
@@ -117,6 +118,12 @@ export type ColumnHeaderMenuProps<TMeta = unknown, TFilter = unknown> = {
 
 export type PresetChromeOptions<TMeta = unknown, TFilter = unknown> = {
   columnSizing?: ColumnSizingOptions;
+  /**
+   * A class for each level's container element, beside the preset's own: a
+   * string for every level, or a function of the level that returns one.
+   */
+  levelClassName?:
+    string | ((context: GridChromeContext) => string | undefined);
   renderColumnHeaderMenu?: (
     props: ColumnHeaderMenuProps<TMeta, TFilter>,
   ) => ReactNode;

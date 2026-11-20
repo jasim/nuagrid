@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
 import { defaultGridLevelChrome, type GridLevelChrome } from "../../core/react";
+import { cn } from "../../core/react/internal/class-names";
 import type { PresetChromeOptions } from "../types";
 import { templateColumns } from "../width";
 import {
@@ -37,7 +38,13 @@ export function chrome<TMeta = unknown, TFilter = unknown>(
           options={options}
         />
       ) : null,
-    levelContainerClassName: () => `${styles.presetGrid} sapporta-table-grid`,
+    levelContainerClassName: (context) =>
+      cn(
+        styles.presetGrid,
+        typeof options.levelClassName === "function"
+          ? options.levelClassName(context)
+          : options.levelClassName,
+      ),
     levelContainerStyle: ({ path, levelName, schema }) => {
       const sizing = resolveColumnSizing(options.columnSizing, {
         path,

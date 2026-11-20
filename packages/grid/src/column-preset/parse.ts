@@ -1,10 +1,11 @@
 /**
  * Generic commit-time parsers for grid column presets.
  *
- * This package knows editor text grammar, not Sapporta table metadata or API
- * presence rules. Schema-backed table UI composes the reusable numeric grammar
- * through `decodeTableValueDraft()`. The legacy preset parsers continue to
- * return raw invalid text so a grid data source can decide how to report it.
+ * This package knows editor text grammar, not an app's table metadata or API
+ * presence rules. An app's schema-backed table UI can compose the reusable
+ * numeric grammar into its own value decoding. The legacy preset parsers
+ * continue to return raw invalid text so a grid data source can decide how to
+ * report it.
  */
 
 export function parseText(value: string): unknown {
@@ -15,7 +16,7 @@ export type NumericInputParseResult =
   { ok: true; value: number | null } | { ok: false };
 
 /**
- * Decode the text accepted by Sapporta's numeric editors.
+ * Decode the text accepted by the column preset's numeric editors.
  *
  * Commas and surrounding whitespace are editor syntax. Empty text is a
  * successful `null` candidate because the schema-aware caller decides whether

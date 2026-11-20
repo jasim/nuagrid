@@ -174,7 +174,7 @@ describe("ColumnPresetHeader sorting", () => {
   });
 
   it("resizes a column without sorting and persists the width", async () => {
-    const storageKey = "sapporta:test:grid-columns";
+    const storageKey = "nuagrid:test:grid-columns";
     window.localStorage.clear();
     let sort: SortDescriptor[] = [];
     const source = restLevelSource({
@@ -280,7 +280,7 @@ describe("ColumnPresetHeader sorting", () => {
   });
 
   it("restores persisted widths into the preset template", async () => {
-    const storageKey = "sapporta:test:grid-columns:restore";
+    const storageKey = "nuagrid:test:grid-columns:restore";
     window.localStorage.setItem(storageKey, JSON.stringify({ v: 132 }));
 
     const { chrome } = await import("./chrome");
