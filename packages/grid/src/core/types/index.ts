@@ -47,6 +47,7 @@ export type {
   CellEditorStart,
   CellRenderProps,
   CellEditorProps,
+  CellTextContext,
   RowHeaderColumn,
   LevelSchema,
   LevelTreeConfig,

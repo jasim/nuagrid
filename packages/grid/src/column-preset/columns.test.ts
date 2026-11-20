@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { parseTimeZone } from "@sapporta/shared/temporal";
 import { setDisplayTimeZone } from "./display-zone";
 import type { LevelRow } from "../core/types/level-row";
-import type { CellEditorProps } from "../core/types/schema";
+import type { CellTextContext } from "../core/types/schema";
 import { childPath, makeRowId, rootPath } from "../core/types/identity";
 import { TextCell } from "./cells/TextCell";
 import {
@@ -431,7 +431,7 @@ describe("columnPreset columns", () => {
   });
 
   it("public preset exposes only inspectable preset facts", () => {
-    const parser = (value: string, _props: CellEditorProps) => Number(value);
+    const parser = (value: string, _context: CellTextContext) => Number(value);
     const column = columnPreset.column({
       kind: "customThing",
       id: "custom",

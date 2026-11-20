@@ -443,6 +443,8 @@ export {
 
 export {
   serializeGridCopyTargetToCsv,
+  serializeGridCopyTargetToTsv,
+  parseClipboardTable,
   type GridCopyCsvOptions,
   type GridCopyTarget,
 } from "./copy";
@@ -534,6 +536,7 @@ export type {
   CellEditorStart,
   CellRenderProps,
   CellEditorProps,
+  CellTextContext,
   RowHeaderColumn,
   LevelSchema,
   LevelTreeConfig,

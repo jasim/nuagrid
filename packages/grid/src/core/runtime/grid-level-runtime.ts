@@ -189,6 +189,16 @@ export type GridLevelRuntime = {
   writeCell(coord: Coord, value: unknown): void;
   /** Sends one source-owned batch and emits one committed-mutation event. */
   applyChanges(changes: readonly CellChange[]): void;
+  /**
+   * Writes a block of text into the cells at the top-left of the selected
+   * range, or at the active cell, in a cell grid. Each row of `block` is one
+   * grid row, and each string is parsed with the column's `edit.parseText`.
+   * Cells that cannot be edited are skipped, and when the selected range is
+   * a whole multiple of the block, the block repeats to fill it. For
+   * example, `level.pasteCells([["12", "4"]])` writes 12 and 4 into the
+   * active cell and the cell to its right.
+   */
+  pasteCells(block: readonly (readonly string[])[]): void;
   /** Creates a source row after validating its level and row identity. */
   createRow(node: TreeNode, atIndex?: number): Promise<CreateNodeResult>;
   /**
@@ -358,6 +368,7 @@ export function createGridLevelRuntime(args: {
     focusRow: command(args.ports.focusRow),
     writeCell: command(args.ports.writeCell),
     applyChanges: command(args.ports.applyChanges),
+    pasteCells: command(args.ports.pasteCells),
     createRow: asyncCommand(args.ports.createRow),
     addSavedRow: command(args.ports.addSavedRow),
     removeRow: asyncCommand(args.ports.removeRow),

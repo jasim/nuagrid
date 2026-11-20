@@ -5,6 +5,7 @@ import type { LevelRow } from "../types/level-row";
 import type { ColumnSchema, GridCopyColumn } from "../types/schema";
 import { resolveCellSelectionRectangle } from "../types/selection";
 import type { GridCopyTarget } from "./target";
+import { tsvRow } from "./tsv";
 
 export type GridCopyCsvOptions = {
   includeHeaders: boolean;
@@ -31,6 +32,25 @@ export async function serializeGridCopyTargetToCsv(
 
   const table = await buildGridClipboardTable(selection);
   return serializeGridClipboardTableToCsv(table, options);
+}
+
+/**
+ * Serializes the copy target as tab-separated text, the format spreadsheets
+ * read when the text is pasted into them. Keyboard copy writes this text.
+ */
+export async function serializeGridCopyTargetToTsv(
+  runtime: GridRuntime,
+  target: GridCopyTarget,
+  options: GridCopyCsvOptions,
+): Promise<string | null> {
+  const selection = readGridCopySelection(runtime, target);
+  if (!selection) return null;
+
+  const table = await buildGridClipboardTable(selection);
+  const lines: string[] = [];
+  if (options.includeHeaders) lines.push(tsvRow(table.headers));
+  for (const row of table.rows) lines.push(tsvRow(row));
+  return lines.join("\n");
 }
 
 function readGridCopySelection(

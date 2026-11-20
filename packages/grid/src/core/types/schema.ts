@@ -73,6 +73,20 @@ export const DEFAULT_CELL_EDIT_GESTURES: readonly CellEditGesture[] = [
 export type CellEditBehavior = {
   readonly editor: ComponentType<CellEditorProps>;
   readonly startsOn: readonly CellEditGesture[];
+  /**
+   * Turns text into the value this column stores, for text that arrives
+   * without an editor, such as a value pasted from a spreadsheet. For
+   * example, a numeric column turns "1,250" into 1250. Pasted text is stored
+   * as-is when this is omitted.
+   */
+  readonly parseText?: (text: string, context: CellTextContext) => unknown;
+};
+
+/** The cell a piece of text is parsed for. Editor props also satisfy it. */
+export type CellTextContext = {
+  readonly row: LevelRow;
+  readonly column: ColumnSchema;
+  readonly path: GridPath;
 };
 
 export type CellActivationGesture = "enter" | "space" | "click" | "doubleClick";

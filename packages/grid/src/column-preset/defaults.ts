@@ -3,6 +3,7 @@ import type {
   CellEditBehavior,
   CellEditGesture,
   CellEditorProps,
+  CellTextContext,
   CellRenderProps,
 } from "../core/types/schema";
 import type { ColumnAlign, ColumnPresetKind, ColumnWidth } from "./types";
@@ -33,7 +34,7 @@ export type KindDefaults = {
   edit?: (preset: ColumnPreset) => CellEditBehavior;
   sortable: boolean;
   format: (value: unknown) => string;
-  parse?: (value: string, props: CellEditorProps) => unknown;
+  parse?: (value: string, context: CellTextContext) => unknown;
   compare: (a: unknown, b: unknown) => number;
   renderer: (
     column: ColumnPresetRuntime<unknown>,

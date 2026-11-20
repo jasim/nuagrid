@@ -1,4 +1,4 @@
-import type { CellEditorProps, ColumnSchema } from "../core/types/schema";
+import type { CellTextContext, ColumnSchema } from "../core/types/schema";
 import type { LevelRow } from "../core/types/level-row";
 import type {
   BuiltInColumnPresetKind,
@@ -126,7 +126,7 @@ export function width(column: ColumnSchema): ColumnWidth | undefined {
 
 export function parse(
   column: ColumnSchema,
-): ((value: string, props: CellEditorProps) => unknown) | undefined {
+): ((value: string, context: CellTextContext) => unknown) | undefined {
   return presetRuntime(column)?.valueCodec.parse;
 }
 

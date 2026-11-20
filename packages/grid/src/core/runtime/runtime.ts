@@ -228,7 +228,10 @@ import {
   type RowOperationsController,
   type RowRemovalCursorToken,
 } from "./row-operations";
-import { rowsInSelection } from "../types/selection";
+import {
+  resolveCellSelectionRectangle,
+  rowsInSelection,
+} from "../types/selection";
 
 export type RuntimeArgs = {
   /** Static levels, columns, and parent-child relationships for this runtime. */
@@ -1052,6 +1055,81 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
       }
     }
 
+    if (changes.length > 0) applyChanges(path, changes);
+  }
+
+  // Writes a block of text, such as cells pasted from a spreadsheet, into the
+  // cells at and after the top-left of the selected range, or the active cell
+  // when nothing is selected. When the selected range is a whole multiple of
+  // the block in both directions, the block repeats to fill the range, so one
+  // pasted value fills every selected cell. Each text goes through the
+  // column's `edit.parseText`. Cells that cannot be edited are skipped
+  // without shifting the rest of the block, and data-row changes are sent
+  // as one batch.
+  function pasteCells(
+    path: GridPath,
+    block: readonly (readonly string[])[],
+  ): void {
+    if (interaction.mode !== "cell-grid") return;
+    if (!sourceRegistry.isWritable(path)) return;
+    const blockHeight = block.length;
+    const blockWidth = Math.max(0, ...block.map((line) => line.length));
+    if (blockHeight === 0 || blockWidth === 0) return;
+
+    const displayed = displayedRowsFor(path);
+    const columns = schemaForPath(path).columns;
+    const selection = controllerCursorPortFor(path).getState().cellSelection;
+    const range = selection
+      ? resolveCellSelectionRectangle(selection, displayed, columns)
+      : null;
+    const cursor = cursorManager.currentCellCursor();
+    const originRowId =
+      range?.rows[0]?.id ?? (cursor?.path === path ? cursor.rowId : null);
+    const originColId =
+      range?.columns[0]?.id ?? (cursor?.path === path ? cursor.colId : null);
+    if (originRowId === null || originColId === null) return;
+    const firstRow = displayed.rows.findIndex((row) => row.id === originRowId);
+    const firstColumn = columns.findIndex(
+      (column) => column.id === originColId,
+    );
+    if (firstRow < 0 || firstColumn < 0) return;
+
+    const fillsRange =
+      range !== null &&
+      range.rows.length % blockHeight === 0 &&
+      range.columns.length % blockWidth === 0;
+    const height = fillsRange ? range.rows.length : blockHeight;
+    const width = fillsRange ? range.columns.length : blockWidth;
+
+    const changes: CellChange[] = [];
+    for (let r = 0; r < height; r++) {
+      const row = displayed.rows[firstRow + r];
+      if (!row) break;
+      if (!capabilitiesFor(row.kind).editable) continue;
+      for (let c = 0; c < width; c++) {
+        const column = columns[firstColumn + c];
+        if (!column) break;
+        const text = block[r % blockHeight][c % blockWidth];
+        if (text === undefined || !column.edit) continue;
+        const value = column.edit.parseText
+          ? column.edit.parseText(text, { row, column, path })
+          : text;
+        if (row.kind === "data") {
+          changes.push({
+            rowKey: rowKeyOfRowId(row.id),
+            colId: column.id,
+            value,
+          });
+          continue;
+        }
+        if (row.kind === "phantom") {
+          const phantomKey = phantomKeyFromDisplayedRowId(row.id);
+          if (phantomKey) {
+            phantomLifecycle.setPhantomCell(path, phantomKey, column.id, value);
+          }
+        }
+      }
+    }
     if (changes.length > 0) applyChanges(path, changes);
   }
 
@@ -1987,6 +2065,10 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
         applyChanges: (changes) => {
           assertLevelLive(path);
           applyChanges(path, changes);
+        },
+        pasteCells: (block) => {
+          assertLevelLive(path);
+          pasteCells(path, block);
         },
         createRow: (node, atIndex) =>
           runOperation(async () => {

@@ -5,6 +5,7 @@ import type {
   CellEditBehavior,
   CellEditGesture,
   CellEditorProps,
+  CellTextContext,
   CellRenderProps,
   ColumnAlign,
   ColumnSchema,
@@ -168,7 +169,7 @@ export type ColumnPresetOptions<TMeta = unknown> = {
   disableBackspaceCellClear?: true;
   sortable?: boolean;
   format?: (value: unknown) => string;
-  parse?: (value: string, props: CellEditorProps) => unknown;
+  parse?: (value: string, context: CellTextContext) => unknown;
   compare?: (a: unknown, b: unknown) => number;
   renderCell?: (props: PresetCellRenderProps) => ReactNode;
   renderColumnHeader?: (props: ColumnHeaderProps<TMeta>) => ReactNode;

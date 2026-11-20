@@ -15,6 +15,7 @@ import {
 import styles from "./grid.module.css";
 import { cn } from "@sapporta/ui";
 import { runtimeInternalsFor } from "../runtime/runtime";
+import { useGridClipboard } from "./internal/use-grid-clipboard";
 
 export type GridChromeContext = {
   path: GridPath;
@@ -30,11 +31,13 @@ export type { GridPresentation } from "../types/presentation";
 // renders whatever `children` it is handed inside its container so the
 // caller can interleave child levels under the rows that own them.
 //
-// Four things and nothing else:
+// Five things and nothing else:
 //   1. Attach a native keydown listener bound to controller.handleKey,
 //      guarded so only the innermost grid containing the event target
 //      acts. Bubbling still wakes ancestor grids; the guard ensures only
 //      the right one consumes the key.
+//   1a. Attach copy and paste listeners (useGridClipboard) for keyboard
+//      copy and paste in a cell grid.
 //   2. Render <GridHeader>.
 //   3. Render `children` (rows + interleaved child level mounts).
 //   4. Render <CellEditorOverlay> for this path (singleton overlay).
@@ -130,6 +133,8 @@ export function Grid({
       root.removeEventListener("keydown", onKeyDown);
     };
   }, [controller, presentation]);
+
+  useGridClipboard(containerRef, runtime, path);
 
   return (
     <div

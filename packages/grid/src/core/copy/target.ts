@@ -20,7 +20,11 @@ type ValidCursorContext = {
   colOrder: readonly ColId[];
 };
 
-function resolveGridCopyTargetFromActiveCell(
+/**
+ * The cells a keyboard copy takes: the selected range when the active cell is
+ * inside one, or the active cell alone. Null when no cell is active.
+ */
+export function resolveGridCopyTargetFromActiveCell(
   runtime: GridRuntime,
 ): GridCopyTarget | null {
   if (runtime.interaction.mode !== "cell-grid") return null;

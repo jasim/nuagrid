@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import type {
   CellActivation,
   CellEditBehavior,
-  CellEditorProps,
+  CellTextContext,
   CellRenderProps,
 } from "../core/types/schema";
 import type { ColumnHeaderMenuProps, ColumnHeaderProps } from "./types";
@@ -10,7 +10,7 @@ import type { ColumnPreset } from "./preset";
 
 export type ColumnPresetValueCodec = {
   format: (value: unknown) => string;
-  parse?: (value: string, props: CellEditorProps) => unknown;
+  parse?: (value: string, context: CellTextContext) => unknown;
   compare: (a: unknown, b: unknown) => number;
 };
 

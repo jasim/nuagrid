@@ -278,8 +278,12 @@ function resolvePresetEdit<TMeta>(
   const defaults = defaultsFor(columnPreset.kind);
   const option = options.edit ?? "default";
   if (option === "none") return undefined;
+  // Pasted text goes through the same parser as text typed into the editor.
+  const parseText = options.parse ?? defaults.parse;
   const defaultEdit = defaults.edit?.(columnPreset);
-  if (option === "default") return defaultEdit;
+  if (option === "default") {
+    return defaultEdit && { ...defaultEdit, parseText };
+  }
   const editor =
     option.editor === undefined || option.editor === "default"
       ? defaultEdit?.editor
@@ -288,6 +292,7 @@ function resolvePresetEdit<TMeta>(
   return {
     editor,
     startsOn: option.startsOn ?? defaultEdit?.startsOn ?? [],
+    parseText,
   };
 }
 
