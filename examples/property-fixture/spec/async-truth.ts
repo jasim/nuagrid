@@ -15,9 +15,8 @@
 //   the inserted row is dropped (`settledShowsServerRows`) or the deleted
 //   row comes back (`settledEqualsServer`, "not on server").
 // - R4, a fetch that brings a new row before its insert is answered, so the
-//   grid's source refuses the insert as a duplicate: `insertOutcomeMatchesServer`
-//   (the draft shows failed although the server stored it), and on the retry
-//   `serverOneRowPerKey`; the failed draft and the fetched row shown together
+//   grid's source refuses the insert as a duplicate (the draft shows failed
+//   although the server stored it): on the retry `serverOneRowPerKey`; the failed draft and the fetched row shown together
 //   trip `draftNotBesideDataRow` too, as does the saving draft shown beside
 //   that row until the insert's answer (bug 46, fixed).
 // - `reconcileMatchesLedger`: the host's `saved` and `failed` events on

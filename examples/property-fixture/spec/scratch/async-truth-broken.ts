@@ -12,8 +12,8 @@
 // Modes, and the rule each should trip. An unknown or missing mode is an
 // action error (`noActionErrors`), never a clean run.
 // - `refused-saved`: the insert log (`window.__nuagridFixtureInserts`)
-//   reports every saved insert of the newest runtime as refused, as R4
-//   leaves it: the server stored the row and the source says it failed
+//   reports every saved insert of the newest runtime as refused: the server
+//   stored the row and the source says it failed
 //   (`insertOutcomeMatchesServer`).
 // - `double-key`: the server view's `rows(levelKey)` repeats a level's first
 //   row, as the server would hold it after the grid sent one key twice

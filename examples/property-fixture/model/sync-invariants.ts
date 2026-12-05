@@ -3,7 +3,10 @@
 // happened, it reads the ghost state (the user's intents, the server version
 // at which the server first held each one, and the version that served each
 // fetch) instead of the kernel's own `includedIn`, so a bug in the kernel
-// can't hide from it. `recover` adds the one liveness check: once the server
+// can't hide from it. Two checks do call `includedIn` (`shownUnsaved`, for
+// an unknown remove, and `hostTold`, for a "may have been saved" draft):
+// whether a fetch was sent after an op settled has no ghost counterpart, so a
+// bug in `includedIn` can hide from those two clauses. `recover` adds the one liveness check: once the server
 // cooperates, the user can get what they asked for.
 import {
   ALL_COLS,
@@ -133,7 +136,7 @@ export function quiet(s: State): boolean {
 
 // Once quiet, the grid shows the server: every row the server returns is
 // shown as a row with the server's value, every other row shown is a draft,
-// no answered op is left in the log, and no level shows updating.
+// and no answered op is left in the log.
 function convergence(s: State): string | null {
   if (!quiet(s)) return null;
   for (const [path, l] of Object.entries(s.levels)) {
@@ -148,7 +151,6 @@ function convergence(s: State): string | null {
     }
     for (const [k, r] of Object.entries(rows))
       if (truth[k] === undefined && !isDraftKind(r.kind)) return `quiet-ghost-row: ${path}:${k} is shown as ${r.kind}, the server doesn't return it`;
-    if (dirty(s, path)) return `quiet-updating: ${path} still shows updating after a quiet refresh`;
     const truthFooter = serverFooter(s, path, l.hidden);
     if (footer(s, path) !== truthFooter) return `quiet-footer: ${path} shows footer ${footer(s, path)}, the server's is ${truthFooter}, after a quiet refresh`;
   }

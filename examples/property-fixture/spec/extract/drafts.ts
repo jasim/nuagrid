@@ -11,9 +11,12 @@
 //   runtime is made; a new runtime starts the ledger again.
 // - What the actions entered into each draft (the "ledger", kept on
 //   `window`): host writes with the value written, and committed edits of
-//   the `name` column with the text the editor showed. Any other change to a
-//   draft's values (paste, Delete, a checkbox, an edit of another column)
-//   marks that column "tainted", so no rule claims a value for it.
+//   the `name` column with the text the editor showed. An edit of another
+//   column, a change the step's action may have made (`mayChange`: paste,
+//   Delete, a key or click on a boolean, a host call) and a change in the
+//   read where the draft's insert was answered mark that column "tainted",
+//   so no rule claims a value for it. Any other change leaves the entered
+//   value standing.
 // - The DOM: the rendered draft rows, their `data-row-phantom-state` mark,
 //   the text each cell shows, the editing cell, and the data rows.
 // - The host command log (`window.__nuagridFixture.log()`, src/commands.ts):
@@ -39,9 +42,15 @@ import { pageActionLog } from "../lib/custom.ts";
 import { SEL, cellsOfRow, colIdOf, levelRoots, ownedBy, pathOf, rowsOfLevel, visibleCentre } from "../lib/dom.ts";
 import { scrollBoxRect } from "./core.ts";
 import { COLUMN_KIND } from "../lib/values.ts";
+import { actionOf, type NormalAction } from "../lib/formulas.ts";
+import { isHostAction } from "../lib/host-names.ts";
+import { clickedColumn, isClearKey, isUnrecordedWrite, mayFlipBoolean } from "../lib/cell-writes.ts";
 import { readableRuntime } from "./debug.ts";
 import { unreadEvents, type RingEvent, type RingSeen } from "./event-ring.ts";
 import { newestRuntimeId } from "./lifecycle.ts";
+
+/** The tree shapes' parent-key column (src/dataset.ts). */
+const PARENT_KEY_FIELD = "parent_id";
 
 export const DRAFT_SPEC_KEY = "__nuagridDraftSpec";
 const MAX_LIST = 20;
@@ -209,9 +218,9 @@ export type Landed = {
   /** Columns the ledger changed since then, or that are tainted (a cell written after the send): the saved row may hold them. */
   later: string[];
   /**
-   * The level's view (`viewOf`: sort, filter, page, shown, expanded rows)
-   * differed from the one at the send at some read until the answer, or
-   * differs now: no row is owed.
+   * The level's view (`viewOf`: sort, filter, page, shown) differed from the
+   * one at the send at some read until the answer, or differs now, or the
+   * row's tree parent hides it now: no row is owed.
    */
   reshaped: boolean;
   /** Data rows the grid holds with the saved key (refused: with the draft key). */
@@ -298,18 +307,40 @@ type Bridge = {
 };
 
 /**
- * What decides whether a saved row shows on its level: its sort, filter,
- * page (the root's, from the paging probe) and whether it is shown (every
- * ancestor row displayed and expanded), "" when it is not registered: under
- * the design a change to any of these is a new subscription, and an insert
- * answered in another one shows nothing until a fetch holds it. And its
- * expanded rows, a display reason: a tree row may sit under a collapsed
- * parent.
+ * A level's view: its sort, filter, page (the root's, from the paging probe)
+ * and whether it is shown (every ancestor row displayed and expanded), ""
+ * when it is not registered: under the design a change to any of these is a
+ * new subscription, and an insert answered in another one shows nothing until
+ * a fetch holds it.
  */
 function viewOf(level: BridgeLevel | undefined, pager: unknown): string {
   if (!level) return "";
   const page = level.parent === null && pager ? (pager as { page?: unknown }).page ?? null : null;
-  return JSON.stringify([level.sort ?? null, level.filter ?? null, page, level.shown !== false, level.rows.filter((row) => row.expanded === true).map((row) => row.id)]);
+  return JSON.stringify([level.sort ?? null, level.filter ?? null, page, level.shown !== false]);
+}
+
+/**
+ * Whether a tree row with these columns is out of view under its own parent:
+ * the parent is collapsed, or not displayed (a row above it is collapsed).
+ */
+function underHiddenParent(level: BridgeLevel | undefined, columns: Record<string, unknown>): boolean {
+  const parent = columns[PARENT_KEY_FIELD];
+  if (!level || parent === null || parent === undefined || parent === "") return false;
+  const row = level.rows.find((r) => keyOf(r.id) === String(parent));
+  return !row || row.expanded === false;
+}
+
+/**
+ * Whether the action may change a draft's value in column `col` by a means
+ * the ledger records no value for (lib/cell-writes.ts): clear keys, chords,
+ * pastes and host calls, any column; keys and clicks that flip, a boolean
+ * column.
+ */
+function mayChange(a: NormalAction, col: string): boolean {
+  const toggles = COLUMN_KIND[col] === "boolean";
+  if (a.kind === "PressKey") return isClearKey(a.code) || (toggles && mayFlipBoolean(a.code));
+  if (a.kind === "Custom") return isUnrecordedWrite(a.name) || isHostAction(a.name) || (toggles && a.name.startsWith("click:"));
+  return toggles && clickedColumn(a) === col;
 }
 
 function keyOf(rowId: string): string {
@@ -512,6 +543,19 @@ export const drafts = extract((state: State): JSON => {
     const draftAndData: string[] = [];
     const nextRaw: Record<string, Record<string, JSON>> = {};
     const readyView = (page.readyView ??= {});
+    const action = actionOf(state.lastAction);
+    // The inserts the source answered since the previous read, by seq, and
+    // their drafts. A lost answer (the fixture's endpoints never give one)
+    // says nothing of what the source holds.
+    const answeredNow: Record<number, "saved" | "refused"> = {};
+    const answeredDrafts: Record<string, true> = {};
+    for (const r of inserts.all()) {
+      const was = page.seen[r.seq];
+      if (r.runtime !== runtimeId || r.status === "pending" || r.status === "unknown") continue;
+      if (was !== undefined && was !== "pending") continue;
+      answeredNow[r.seq] = r.status;
+      answeredDrafts[r.path + "\n" + r.rowKey] = true;
+    }
     for (const level of bridge.levels()) {
       byPath[level.path] = level;
       if (level.status === "ready") readyView[level.path] = viewOf(level, pager);
@@ -538,12 +582,13 @@ export const drafts = extract((state: State): JSON => {
         const ledger = ledgerOf(page, level.path, k);
         // A draft first seen showing a value, or not shown, has an unknown past.
         if (fresh && (!text || Object.keys(text).some((c) => text[c] !== ""))) ledger.entered = "maybe";
-        // Changes no recorded action explains taint their column.
+        // A change the action or the draft's own insert answer explains taints
+        // its column; any other keeps the value entered, for the rules.
         const before = page.prevRaw[id];
         if (before) {
           for (const col of Object.keys(v)) {
             if (sameJson(before[col] ?? null, v[col]) || page.explained[id + "\n" + col]) continue;
-            ledger.tainted[col] = true;
+            if (answeredDrafts[id] || mayChange(action, col)) ledger.tainted[col] = true;
             if (ledger.entered === "no") ledger.entered = "maybe";
           }
         }
@@ -614,11 +659,9 @@ export const drafts = extract((state: State): JSON => {
         pending.push(r.path + "\n" + r.rowKey);
         continue;
       }
-      // A lost answer (the fixture's endpoints never give one) says nothing
-      // of what the source holds.
-      if (r.status === "unknown") continue;
-      if (was !== undefined && was !== "pending") continue;
-      const want = r.status === "saved" ? (r.savedKey ?? r.rowKey) : r.rowKey;
+      const status = answeredNow[r.seq];
+      if (!status) continue;
+      const want = status === "saved" ? (r.savedKey ?? r.rowKey) : r.rowKey;
       const level = byPath[r.path];
       const found = level ? level.rows.filter((row) => row.kind === "data" && keyOf(row.id) === want) : [];
       const domList = domRows[r.path];
@@ -627,7 +670,7 @@ export const drafts = extract((state: State): JSON => {
       let movedTo: string | null = null;
       for (const id of Object.keys(page.origin)) {
         if (page.origin[id] !== r.rowKey || id.slice(0, id.indexOf("\n")) !== r.path) continue;
-        if (r.status === "refused") movedTo = id.slice(id.indexOf("\n") + 1);
+        if (status === "refused") movedTo = id.slice(id.indexOf("\n") + 1);
       }
       const now = page.ledger[r.path + "\n" + r.rowKey];
       const at = page.sentAt[r.seq];
@@ -645,18 +688,18 @@ export const drafts = extract((state: State): JSON => {
       const lv = byPath[r.path];
       const viewNow = viewOf(lv, pager);
       landed.push({
-        path: r.path, key: r.rowKey, status: r.status, savedKey: r.savedKey, movedTo,
+        path: r.path, key: r.rowKey, status, savedKey: r.savedKey, movedTo,
         sent: values(r.columns),
         ledger: at ? at.ledger : now ? (JSON.parse(JSON.stringify(now)) as Ledger) : null,
         // Saved in a view whose rows never landed (`readyView`): the rows
         // shown answer another query, and the saved row shows once a fetch
         // of its own does (snapshot causal design, the view table: an
         // insert answered in another epoch shows nothing).
-        later, reshaped: !!at && (at.moved || at.view !== viewNow || (readyView[r.path] !== undefined && readyView[r.path] !== at.view)),
+        later, reshaped: underHiddenParent(lv, r.columns) || (!!at && (at.moved || at.view !== viewNow || (readyView[r.path] !== undefined && readyView[r.path] !== at.view))),
         n: found.length, v: found[0] ? values(found[0].raw) : null,
         domN: domList ? domMatches.length : -1, domName: nameCell ? (nameCell.textContent ?? "").trim() : null,
       });
-      if (r.status === "saved") savedNow.push(r.path + "\n" + r.rowKey);
+      if (status === "saved") savedNow.push(r.path + "\n" + r.rowKey);
     }
 
     // Retire the ledger entry of a draft that left. The grid's keys are

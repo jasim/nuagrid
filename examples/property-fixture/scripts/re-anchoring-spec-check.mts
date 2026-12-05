@@ -1,36 +1,20 @@
 // Hand cases for the re-anchoring rules' screen oracle (spec/lib/re-anchoring-dom.ts):
 // the run of rows the screen shows without a hole, the walk to the nearest
-// surviving row, the ancestors, the group's data rows, the boundary edge row,
-// and the spec's table of the row kinds a cursor can land on against the
-// grid's `capabilitiesFor`, over every row kind. Run from examples/property-fixture:
+// surviving row, the ancestors, the group's data rows and the boundary edge
+// row. Run from examples/property-fixture:
 //
 //   node --experimental-strip-types scripts/re-anchoring-spec-check.mts
 import assert from "node:assert/strict";
 import test from "node:test";
-import { capabilitiesFor } from "../../../packages/grid/src/core/types/capabilities.ts";
-import type { LevelRowKind } from "../../../packages/grid/src/core/types/level-row.ts";
 import {
-  ancestorsOf, canHoldCursor, CELL_CURSOR_KINDS, edgeOf, firstMember, groupMembers, ROW_CURSOR_KINDS, runFrom, survivorNear,
+  ancestorsOf, canHoldCursor, edgeOf, firstMember, groupMembers, runFrom, survivorNear,
   walkFrom, type DomLevel, type DomRow,
 } from "../spec/lib/re-anchoring-dom.ts";
-
-// Every row kind: a kind the grid adds fails the typecheck here until it is listed.
-const EVERY_KIND: Record<LevelRowKind, true> = {
-  data: true, rollup: true, opening: true, closing: true, subtotal: true, footer: true, phantom: true, group: true,
-};
-const KINDS = Object.keys(EVERY_KIND) as LevelRowKind[];
 
 const row = (id: string, at: number, kind = "data", level = 0, open: boolean | null = null): DomRow => ({ id, kind, level, at, open });
 const level = (rows: DomRow[], first = 2, last = rows.length ? rows[rows.length - 1]!.at : 1): DomLevel =>
   ({ path: "root", rows, first, last, parentPath: null, parentRowId: null });
 const never = () => false;
-
-test("the spec's kinds a cursor can land on are the grid's", () => {
-  for (const kind of KINDS) {
-    assert.equal(CELL_CURSOR_KINDS.indexOf(kind) >= 0, capabilitiesFor(kind).focusable, `cell cursor on ${kind}`);
-    assert.equal(ROW_CURSOR_KINDS.indexOf(kind) >= 0, capabilitiesFor(kind).rowCursor, `row cursor on ${kind}`);
-  }
-});
 
 test("walk: next survivor, else previous", () => {
   const old = level([row("a", 2), row("b", 3), row("c", 4), row("d", 5)]);

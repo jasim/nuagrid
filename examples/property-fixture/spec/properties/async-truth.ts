@@ -2,8 +2,8 @@
 // what the grid says about each save matches what the server did. Reader:
 // extract/async-truth.ts (the server's ledger).
 //
-// - insertOutcomeMatchesServer: an insert reported refused was not stored by
-//   the server.
+// - insertOutcomeMatchesServer: an insert the adapter reported refused was
+//   not stored by the server.
 // - serverOneRowPerKey: the server never holds one row key twice at a level.
 // - reconcileMatchesLedger: a `saved` event on a set is one the server did
 //   not refuse, and a `failed` event marked `rejected` one it refused.
@@ -24,9 +24,9 @@
 //   the deleted row back): `settledEqualsServer` ("not on server");
 // - R4 (a fetch brings the new row before the insert's answer): under the
 //   snapshot causal design the grid hides the fetched row until the
-//   insert's answer, so no draft gives way and the insert is not refused:
-//   `insertOutcomeMatchesServer` here, and `serverOneRowPerKey` on any
-//   retry.
+//   insert's answer, so no draft gives way and the insert is not refused.
+//   A grid that refused it would be seen by `serverOneRowPerKey` on a retry
+//   and by the draft rules, not by `insertOutcomeMatchesServer`.
 //
 // All three rules are strict (S): each judges records that are final once
 // set, so no state needs slack. The evidence, and how each record is
@@ -47,19 +47,20 @@ function st(): ServerTruth {
 }
 
 /**
- * @rule An insert the grid reports as not saved is one the server did not
- *   store.
- * @why A row the user is told failed, but that the server holds, is saved
- *   twice when they try again, or stays hidden from them as a failed draft.
+ * @rule An insert the data source's adapter reports as refused is one the
+ *   server did not store.
+ * @why A row the grid is told failed, but that the server holds, is saved
+ *   twice when the user tries again, or stays hidden as a failed draft.
  *
  * S, on each server against the inserts the page's adapters sent it (the
  * current server, and a server a remount replaced while the unmounted
  * grid's inserts were still in flight, until they are answered): every
  * insert the insert log (src/insert-log.ts) reports refused was not stored
  * by the server (its grid insert in the ledger did not end `stored`).
- * Catches R4: a refetch the server read after it took the insert in,
- * answered before the insert's answer, brings the new row, and the grid
- * refuses the insert's answer as a duplicate key.
+ * It reads what the adapter answered, not what the grid then did with the
+ * answer: a refusal the grid makes itself (R4: a refetch brings the new row
+ * first, and the grid refuses the insert's answer as a duplicate key) is not
+ * seen here, only by `serverOneRowPerKey` on a retry and by the draft rules.
  *
  * Changed with the build (audit summary, cause 10): the insert log sits at
  * the adapter's commit, so a rejection the grid gives the host at closing

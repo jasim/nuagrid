@@ -7,9 +7,8 @@
 // again that long after its writes go quiet. No HTTP is involved, so Bombadil's `noHttpErrorCodes`
 // never sees a fake failure.
 //
-// The backend shapes rows the way the in-memory source does, with the grid's
-// own exported helpers (filter, tree filter, sort with each column's
-// `compare`, slice), so backend and client order agree.
+// The backend filters and sorts rows with its own code (server-query.ts),
+// written from the grid's documented query contract, and slices pages itself.
 //
 // This module owns the transport: when a call is taken into the store, how
 // long its answer waits, and which injected faults fire. The store
@@ -114,11 +113,7 @@
 
 import {
   commitEach,
-  filterSourceNodes,
-  filterTreeSourceNodes,
   restGridAdapter,
-  sliceSourceNodes,
-  sortSourceNodes,
   sourceOwnedRowQuery,
   type FetchPageResponse,
   type FooterRow,
@@ -132,6 +127,7 @@ import {
   type GridPath,
 } from "@nuagrid/grid";
 import { compileFixtureFilter } from "../../shared/filter";
+import { filterRows, filterTree, sortRows } from "./server-query";
 import type { Dataset } from "../dataset";
 import { jitteredLatency, keyedDraw, maxJitteredLatency } from "../random";
 import { ROOT_LEVEL } from "../dataset";
@@ -706,21 +702,16 @@ export function restSource(
               const predicate = compileFixtureFilter(req.filter);
               if (levelSchema.tree) {
                 if (predicate) {
-                  const filtered = filterTreeSourceNodes(nodes, predicate, {
-                    parentKeyField: levelSchema.tree.parentKeyField,
-                  });
+                  const filtered = filterTree(nodes, predicate, levelSchema.tree.parentKeyField);
                   nodes = filtered.nodes;
                   treeContextRowKeys = filtered.contextRowKeys;
                 }
               } else {
-                nodes = filterSourceNodes(nodes, predicate);
+                nodes = filterRows(nodes, predicate);
               }
-              nodes = sortSourceNodes(nodes, req.sort, levelSchema.columns);
+              nodes = sortRows(nodes, req.sort, levelName);
               const totalCount = nodes.length;
-              nodes = sliceSourceNodes(nodes, {
-                offset: req.page * req.pageSize,
-                limit: req.pageSize,
-              });
+              nodes = nodes.slice(req.page * req.pageSize, (req.page + 1) * req.pageSize);
               const response: FetchPageResponse = {
                 nodes,
                 totalCount,

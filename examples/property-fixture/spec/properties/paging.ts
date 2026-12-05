@@ -82,8 +82,8 @@ export const pageShowsFetchedRows = always(holds((d) => d.rows === null));
  * rows the server holds, and every stored row that should show: with no
  * filter all of them; under a filter exactly the stored rows the spec-local
  * filter contract (`matcherFor`, extract/sort-filter.ts) matches, read from
- * the server's stored values. The fake server filters with the grid's
- * `filterTreeSourceNodes` over the fixture's own predicate (shared/filter.ts),
+ * the server's stored values. The fake server filters with the page's own
+ * predicate (shared/filter.ts),
  * so its total alone would only check that predicate against itself.
  */
 export const pageWalkShowsEveryRowOnce = always(holds((d) => d.walk === null));

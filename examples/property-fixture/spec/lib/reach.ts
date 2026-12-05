@@ -7,15 +7,17 @@
 // every `export const` there as a property, leaves them out). The runnable
 // specs leave them out too; `spec/reach/*.ts` run them beside a runnable
 // spec's own rules and mix, so a reach run is that spec's run plus this
-// evidence. Run them with `--time-limit 4m` or longer: a shorter run ends
-// before the bound and decides nothing.
+// evidence. Run them with a `--time-limit` longer than `REACH_SECONDS`
+// (shared/reach.json): a shorter run ends before the bound and decides
+// nothing.
 //
 // Runs in Boa (plain ES2021, no DOM), apart from the `query` reader.
 import { eventually, type Formula } from "@antithesishq/bombadil";
 import { extract, type State } from "@antithesishq/bombadil/browser";
+import reachJson from "../../shared/reach.json";
 import { PARENT_SHAPES, memoryLatencyOn, readPageSize, readShape, type Shape } from "../../shared/scenario.ts";
 
-export const REACH_SECONDS = 200;
+export const REACH_SECONDS: number = reachJson.reachSeconds;
 
 export type Query = Record<string, string>;
 

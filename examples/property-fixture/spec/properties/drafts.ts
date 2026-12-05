@@ -58,6 +58,7 @@ import { failingRest, reached, slowRest } from "../lib/reach.ts";
 import { isFixtureActionName } from "../lib/action-names.ts";
 import { isFixtureTestId } from "../lib/control-names.ts";
 import { COLUMN_KIND } from "../lib/values.ts";
+import { clickedColumn, isClearKey, isTypingKey, isUnrecordedWrite, mayFlipBoolean } from "../lib/cell-writes.ts";
 
 const WINDOW_SECONDS = 1;
 
@@ -106,23 +107,22 @@ function sentWhatWasEntered(l: Landed): boolean {
  * same step, before the action, so the row it settled may already hold the
  * action's writes. Keys that only move, open or close an editor do not
  * write (Enter commits an editor before a draft is sent, so its value is in
- * the insert; Enter on a boolean cell is `enterMayWrite`'s).
+ * the insert; Enter on a boolean cell is `keyMayFlip`'s).
  */
 function mayWrite(a: NormalAction): boolean {
   if (a.kind === "TypeText") return true;
-  if (a.kind === "PressKey") return a.code === 8 || a.code === 46 || a.code === 32 || (a.code >= 48 && a.code <= 90);
-  if (a.kind === "Custom") return a.name === "paste" || a.name === "roundtrip" || a.name === "draft:set-cell" || a.name.indexOf("key:") === 0;
-  if (a.kind === "Click" || a.kind === "DoubleClick") return /:(done|__row_selection)$/.test(a.testId ?? "");
-  return false;
+  if (a.kind === "PressKey") return isClearKey(a.code) || isTypingKey(a.code);
+  if (a.kind === "Custom") return isUnrecordedWrite(a.name) || a.name === "draft:set-cell";
+  const col = clickedColumn(a);
+  return col !== null && (COLUMN_KIND[col] === "boolean" || col === "__row_selection");
 }
 
 /**
- * Whether the action may have written column `colId` of a row after its
- * answer arrived: Enter on a boolean cell opens the boolean editor, which
- * commits the flipped value at once. Only boolean columns.
+ * Whether the action's key may have flipped column `colId` of a row after
+ * its answer arrived: only a boolean column.
  */
-function enterMayWrite(a: NormalAction, colId: string): boolean {
-  return a.kind === "PressKey" && a.code === 13 && COLUMN_KIND[colId] === "boolean";
+function keyMayFlip(a: NormalAction, colId: string): boolean {
+  return a.kind === "PressKey" && mayFlipBoolean(a.code) && COLUMN_KIND[colId] === "boolean";
 }
 
 /** Actions that change which rows a level holds without a draft: page turns, reloads, remounts, filters. */
@@ -296,9 +296,9 @@ export const draftMarkMatchesSource: Formula = always(now(marksMatchSource).or(n
  *   design, even when it comes back: an insert answered in another epoch
  *   shows nothing until a fetch includes it), or the level was saved into
  *   a view whose rows have not landed (a sort whose fetch is out or failed:
- *   the rows shown answer the query before), or other expanded rows (a
- *   display reason: a tree row may sit under a collapsed parent), and the
- *   DOM renders it as often (once, when its level is on screen);
+ *   the rows shown answer the query before), or its tree parent is collapsed
+ *   or not displayed at the answer, and the DOM renders it as often (once,
+ *   when its level is on screen);
  * - that row holds what was sent (every column but `id`), and its rendered
  *   `name` cell shows the `name` that was entered, unless the step's action
  *   may have written cells after the answer arrived (an Enter, only the
@@ -334,7 +334,7 @@ export const draftCommitAddsOneRow = stepOrSame(drafts, sameEpoch((before, after
     if (mayWrite(action)) continue;
     // Cells written after the send are not held against the rule: an edit to
     // a saving draft is a set queued behind the insert.
-    if (l.v && !sameValues(l.sent, l.v, (c) => enterMayWrite(action, c) || l.later.indexOf(c) >= 0)) return false;
+    if (l.v && !sameValues(l.sent, l.v, (c) => keyMayFlip(action, c) || l.later.indexOf(c) >= 0)) return false;
     const name = l.ledger && !l.ledger.tainted.name && l.later.indexOf("name") < 0 ? l.ledger.expect.name : undefined;
     if (typeof name === "string" && l.domName !== null && l.domName !== name.trim()) return false;
   }

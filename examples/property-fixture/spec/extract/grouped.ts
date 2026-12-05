@@ -19,12 +19,13 @@
 // and `""` share the blank group (labelled "(Blank)"); a group's count is the
 // data rows under it; and groups follow the grouped column's order,
 // descending when the level's sort holds the column descending, with the
-// blank group last. The column's order is stated here by its declared kind
-// (`orderKeyOf`, from `shared/columns.json`), over the label the screen
-// shows, not by calling or copying the grid's comparator: a select column
-// orders by the text of its option's value (the preset's text compare of
-// the stored value), a boolean `false` before `true`, a date by its ISO day,
-// a text by its text. A label its kind does not know is a reader error, so
+// blank group last. The column's order is the documented preset compare of
+// its keys, restated here by declared kind (`orderKeyOf`, from
+// `shared/columns.json`) over the label the screen shows, without calling
+// the grid's: select, boolean, date and text keys all order by their text (a
+// select's key is its option's value, a date's its ISO day; `false` before
+// `true`). So these rules catch a grid that departs from that order, not a
+// wrong order the documentation itself states. A label its kind does not know is a reader error, so
 // `groupedReaderHealthy` fails rather than the pair going unjudged.
 //
 // Which rows are known to be next to each other: on a virtualized level the

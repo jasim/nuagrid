@@ -19,7 +19,7 @@
 // and the draft's event once disposed):
 // - the save the grid forgot, on the server its runtime was made on (a
 //   remount builds a new one; extract/async-truth.ts keeps following the
-//   old): `insertOutcomeMatchesServer` (the REST level source reported
+//   old): `insertOutcomeMatchesServer` (the REST adapter reported
 //   refused an insert the server stored) and `serverOneRowPerKey` (one row
 //   per key);
 // - the deferred release: `sourceNoCallAfterDispose` (no call once every

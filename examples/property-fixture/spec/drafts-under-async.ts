@@ -19,7 +19,7 @@
 //   URLs below use the grid's own keys, the others the test page's own
 //   (`d-N`, unique per runtime).
 // - R4, a refetch brings the new row before the insert's answer (REST; bug
-//   32, fixed): `insertOutcomeMatchesServer`, `serverOneRowPerKey`,
+//   32, fixed): `serverOneRowPerKey`,
 //   `draftFailedKept`, `draftNotBesideDataRow`. Its window, the saving draft
 //   shown beside that row until the insert's answer (bug 46, fixed), is
 //   `draftNotBesideDataRow`'s too.

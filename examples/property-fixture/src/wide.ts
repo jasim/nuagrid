@@ -12,11 +12,11 @@
 //   currency  fixed
 //   boolean   fixed
 //
-// Ids are `w<index>` (index from 7, zero-padded to 3 digits), in order.
-// Values come from a hash of the row key and the column id: no draw from the
-// record stream, so the default columns hold the same values with or without
-// `wide`. Text values are one to four words, so content-sized widths vary
-// from row to row, which is what makes a column window's widths unstable.
+// Ids and kinds come from shared/wide-columns.ts. Values come from a hash of
+// the row key and the column id: no draw from the record stream, so the
+// default columns hold the same values with or without `wide`. Text values
+// are one to four words, so content-sized widths vary from row to row, which
+// is what makes a column window's widths unstable.
 
 import type { ColumnSchema, TreeNode } from "@nuagrid/grid";
 import {
@@ -30,24 +30,9 @@ import {
 } from "@nuagrid/grid/column-preset";
 import columnsJson from "../shared/columns.json";
 import words from "../shared/words.json";
-import wideJson from "../shared/wide.json";
+import { wideColumnSpecs, type WideColumnSpec, type WideKind } from "../shared/wide-columns";
 import type { Dataset } from "./dataset";
 import type { RenderRecorders } from "./schema";
-
-const BASE_COLUMNS = wideJson.baseColumns;
-type WideKind = "text" | "number" | "date" | "select" | "currency" | "boolean";
-const KINDS = wideJson.kinds as WideKind[];
-
-export type WideColumnSpec = { readonly id: string; readonly kind: WideKind };
-
-/** The generated column specs for `wide=N`, in order (empty for N <= 7). */
-export function wideColumnSpecs(wide: number): WideColumnSpec[] {
-  const out: WideColumnSpec[] = [];
-  for (let i = BASE_COLUMNS; i < wide; i++) {
-    out.push({ id: "w" + String(i).padStart(3, "0"), kind: KINDS[(i - BASE_COLUMNS) % KINDS.length]! });
-  }
-  return out;
-}
 
 export function buildWideColumns(wide: number, state: RenderRecorders): ColumnSchema[] {
   const renderCell = (props: PresetCellRenderProps) => {

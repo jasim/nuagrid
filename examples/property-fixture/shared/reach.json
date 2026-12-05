@@ -1,0 +1,4 @@
+{
+  "comment": "Reach runs (spec/lib/reach.ts): the seconds within which each reach rule decides. A reach run must last longer; scripts/gate/make-gate.mjs sets its limit from this.",
+  "reachSeconds": 200
+}

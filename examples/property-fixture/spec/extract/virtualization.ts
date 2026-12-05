@@ -50,7 +50,6 @@ import { extract, type State } from "@antithesishq/bombadil/browser";
 import type { JSON } from "@antithesishq/bombadil";
 import columnsJson from "../../shared/columns.json";
 import type { DebugLevelStatus } from "../../../../packages/grid/testing/debug-bridge.ts";
-import wideJson from "../../shared/wide.json";
 import { pageActionLog } from "../lib/custom.ts";
 import { SEL, describeFocus, levelRoots, ownedBy, pathOf, rowsOfLevel } from "../lib/dom.ts";
 import { COLUMN_KIND, numberIn } from "../lib/values.ts";
@@ -285,18 +284,6 @@ function frozenOf(params: VirtParams, columns: string[], rowHeader: string | und
   }
   for (let i = start; i < columns.length && i < start + params.frozen; i++) out.add(columns[i]!);
   return out;
-}
-
-/** Column kind for the copy rule: shared/columns.json, then the `wide` kinds. */
-function kindOf(colId: string): string | null {
-  const k = COLUMN_KIND[colId];
-  if (k) return k;
-  const m = /^w(\d+)$/.exec(colId);
-  if (m) {
-    const i = Number(m[1]) - wideJson.baseColumns;
-    if (i >= 0) return wideJson.kinds[i % wideJson.kinds.length] ?? null;
-  }
-  return null;
 }
 
 const OPTIONS = columnsJson.selectOptions as Array<{ value: unknown; label: string }>;
@@ -1128,7 +1115,7 @@ function checkCopy(
     if (row.kind !== "data") continue;
     for (let j = c0; j <= c1; j++) {
       const cid = columns[j]!;
-      const ok = copyAgrees(kindOf(cid), row.raw[cid], line[j - c0]!);
+      const ok = copyAgrees(COLUMN_KIND[cid] ?? null, row.raw[cid], line[j - c0]!);
       if (ok === false) push(mismatches, row.id + ":" + cid + ":" + JSON.stringify(line[j - c0]) + " vs " + JSON.stringify(row.raw[cid]));
     }
   }

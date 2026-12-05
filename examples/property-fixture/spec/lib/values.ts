@@ -33,7 +33,7 @@
 //   columns from), not the grid's code.
 import columnsJson from "../../shared/columns.json";
 import extendedJson from "../../shared/extended-columns.json";
-import wideJson from "../../shared/wide.json";
+import { wideColumnSpecs } from "../../shared/wide-columns.ts";
 import pasteTexts from "./paste-texts.json";
 import typedValues from "./typed-values.json";
 
@@ -41,18 +41,12 @@ import typedValues from "./typed-values.json";
 const MAX_WIDE = 1000;
 
 /**
- * The columns `wide=N` generates (src/wide.ts), as [id, kind], for every N
- * the page accepts: ids `w007` ... `w999`, kinds from shared/wide.json. A
- * rule that looks a column's kind up by id finds these too; ids a run does
- * not have are never looked up.
+ * The columns `wide=N` generates (shared/wide-columns.ts), as [id, kind], for
+ * every N the page accepts: ids `w007` ... `w999`. A rule that looks a
+ * column's kind up by id finds these too; ids a run does not have are never
+ * looked up.
  */
-export const WIDE_COLUMNS: ReadonlyArray<readonly [string, string]> = (() => {
-  const out: Array<readonly [string, string]> = [];
-  for (let i = wideJson.baseColumns; i < MAX_WIDE; i++) {
-    out.push(["w" + String(i).padStart(3, "0"), wideJson.kinds[(i - wideJson.baseColumns) % wideJson.kinds.length]!]);
-  }
-  return out;
-})();
+export const WIDE_COLUMNS: ReadonlyArray<readonly [string, string]> = wideColumnSpecs(MAX_WIDE).map((c) => [c.id, c.kind] as const);
 
 /** Column kind by column id (every level shares ids); `row-selection` for the checkbox column. */
 export const COLUMN_KIND: Record<string, string> = (() => {

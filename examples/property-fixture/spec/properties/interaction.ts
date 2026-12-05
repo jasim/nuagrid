@@ -692,7 +692,10 @@ export const escapeClears = always(() => {
       return !a.ranges[path] && a.cur === b.cur && sameRecord(sa, sb);
     }
     if (sb[path] && stored === true) {
-      return Object.keys(sa).length === 0 || sameRecord(sa, sb);
+      // Left alone only for a range the screen does not show: the bridge
+      // holds one and the DOM marks none (`b.ranges` is empty here), as for
+      // a range of the cursor's own cell.
+      return Object.keys(sa).length === 0 || (!!b.fullRanges[path] && sameRecord(sa, sb));
     }
     return true;
   });

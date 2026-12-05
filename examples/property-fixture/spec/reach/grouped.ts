@@ -23,8 +23,8 @@
 // thirty rows is never on screen whole, so its count is checked only for not
 // being outnumbered by the rows shown, and `reachGroupCountJudged` would not
 // be reached. The `virtualize=0` run shows the rules judge a level with no
-// row window, where the grid writes no `aria-rowindex`. Run it with
-// `--time-limit 4m` or longer (the reach bound is 200 seconds):
+// row window, where the grid writes no `aria-rowindex`. Run it past the
+// reach bound (lib/reach.ts):
 //
 //   pnpm property:test spec/reach/grouped.ts "?shape=grouped&rows=60" --port 4630 --time-limit 4m
 //   pnpm property:test spec/reach/grouped.ts "?shape=grouped&rows=60&virtualize=0" --port 4630 --time-limit 4m

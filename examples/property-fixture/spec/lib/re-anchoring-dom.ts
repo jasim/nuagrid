@@ -50,12 +50,13 @@ export type DomLevel = {
 };
 
 /**
- * The row kinds a cursor can land on, as the grid documents them
- * (packages/grid/src/core/types/capabilities.ts: navigation skips a row
- * that is not focusable; a row cursor lands on `rowCursor` rows). The
- * spec's own copy, not the grid's `capabilitiesFor`: a change to the table
- * is a change the rules should see, and scripts/re-anchoring-spec-check.mts
- * compares the two over every row kind so a drift fails `pnpm test`.
+ * The row kinds a cursor can land on, by hand from the docs, not from the
+ * grid's code. Cell cursor (guides/advanced-rows/summary-rows-and-footers):
+ * data and new-entry rows; rollup, opening, closing, subtotal and group rows
+ * hold it too; footer rows never. Row cursor of a row list: the
+ * row-selectable kinds, data, rollup and draft
+ * (reference/interactions/active-row-and-activation), and group rows, which
+ * it visits to expand and collapse them.
  */
 export const CELL_CURSOR_KINDS: readonly string[] = ["data", "rollup", "opening", "closing", "subtotal", "phantom", "group"];
 export const ROW_CURSOR_KINDS: readonly string[] = ["data", "rollup", "phantom", "group"];

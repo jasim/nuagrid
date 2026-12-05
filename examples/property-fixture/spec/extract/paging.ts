@@ -353,8 +353,7 @@ function read(state: State): PagingDigest | null {
       union.forEach((k) => { if (!storedSet.has(k)) unknown.push(k); });
       // The rows a walk must show: every stored row, or under a filter the
       // stored rows `matcherFor` accepts, read from the server's stored
-      // values. The fake server filters with the grid's
-      // `filterTreeSourceNodes` over the fixture's own predicate
+      // values. The fake server filters with the page's own predicate
       // (shared/filter.ts), so neither the server's total and slices nor that
       // predicate are used here.
       const match = filtered ? matcherFor(level!.filter) : null;

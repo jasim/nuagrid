@@ -40,7 +40,8 @@
 // extract/server-truth.ts).
 //
 // Rule evidence:
-// - Inserts (`insertOutcomeMatchesServer`). The insert log
+// - Inserts (`insertOutcomeMatchesServer`; the adapter's answers only, so not
+//   a refusal the grid makes itself, such as R4's). The insert log
 //   (`window.__nuagridFixtureInserts`, src/insert-log.ts) records every
 //   insert that reaches the adapter's commit, and what the adapter answered.
 //   It records an insert and calls the adapter in one task, and the
