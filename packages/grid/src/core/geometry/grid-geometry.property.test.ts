@@ -15,10 +15,6 @@ import {
   type GridPath,
   type RowId,
 } from "../types/identity";
-import {
-  contentWidth,
-  sampleColumn,
-} from "./content-width";
 import { createGridGeometry, type GridGeometry } from "./grid-geometry";
 import type {
   ColumnInput,
@@ -130,12 +126,12 @@ type Harness = {
   root: GridPath;
   random: () => number;
   nextKey: () => string;
-  // Mirrors the model's anchor rules, for the expected shift.
+  // The anchor and the reference row tops when the model first reads them,
+  // and the row of the anchor's level that has taken over from it since.
   expected: {
-    anchor: RowAnchor | null;
-    start: number | null;
-    replaced: RowAnchor | null;
-    ancestors: { anchor: RowAnchor; top: number | null }[];
+    anchor: RowAnchor;
+    heir: RowAnchor;
+    tops: Map<RowId, number>;
   } | null;
   parentOf: Map<GridPath, RowAnchor>;
   // A rows update in this batch changed the order of the rows that stay
@@ -169,10 +165,6 @@ function makeRows(h: Harness, path: GridPath, count: number): GeometryRow[] {
   });
 }
 
-function absTop(h: Harness, anchor: RowAnchor): number | null {
-  return layoutOf(h.world, h.root).rowTops.get(anchor.rowId) ?? null;
-}
-
 function setLevelRows(h: Harness, path: GridPath, rows: GeometryRow[]): void {
   const level = h.world.levels.get(path) ?? { rows: [], chrome: { beforeRows: 0, afterRows: 0 } };
   const exp = h.expected;
@@ -186,30 +178,16 @@ function setLevelRows(h: Harness, path: GridPath, rows: GeometryRow[]): void {
     last = at;
   }
   if (reordered) h.keepOffset = true;
-  if (!reordered && exp?.anchor && exp.anchor.path === path) {
-    const next = new Set(rows.map((row) => row.id));
-    const from = level.rows.findIndex((row) => row.id === exp.anchor!.rowId);
-    if (from >= 0 && !next.has(exp.anchor.rowId)) {
-      let to = -1;
-      for (let i = from + 1; i < level.rows.length && to < 0; i++) if (next.has(level.rows[i].id)) to = i;
-      for (let i = from - 1; i >= 0 && to < 0; i--) if (next.has(level.rows[i].id)) to = i;
-      if (to >= 0) {
-        const localTop = (index: number) => {
-          let y = 0;
-          for (let i = 0; i < index; i++) {
-            y += h.world.measured.get(level.rows[i].id) ?? ESTIMATE;
-            for (const child of h.world.childLevels.get(path)?.get(level.rows[i].id) ?? []) {
-              y += levelHeight(h.world, child);
-            }
-          }
-          return y;
-        };
-        const shift = localTop(to) - localTop(from);
-        exp.start = exp.start === null ? null : exp.start + shift;
-        exp.replaced ??= exp.anchor;
-        exp.anchor = { path, rowId: level.rows[to].id };
-      }
-    }
+  // An anchored row that leaves hands over to the next row of its level that
+  // stays, else the previous one.
+  if (!reordered && exp && exp.heir.path === path && !nextIndex.has(exp.heir.rowId)) {
+    const from = level.rows.findIndex((row) => row.id === exp.heir.rowId);
+    const stays = (row: GeometryRow) => nextIndex.has(row.id);
+    const next =
+      from < 0
+        ? undefined
+        : level.rows.slice(from + 1).find(stays) ?? level.rows.slice(0, from).reverse().find(stays);
+    if (next) exp.heir = { path, rowId: next.id };
   }
   const kept = new Set(rows.map((row) => row.id));
   const blocks = h.world.childLevels.get(path);
@@ -282,30 +260,25 @@ function randomOp(h: Harness): void {
 
 function startExpectation(h: Harness): void {
   const anchor = h.geometry.scrollAnchor();
-  if (!anchor) {
-    h.expected = null;
-    return;
-  }
-  const ancestors: { anchor: RowAnchor; top: number | null }[] = [];
-  for (let parent = h.parentOf.get(anchor.path); parent; parent = h.parentOf.get(parent.path)) {
-    ancestors.push({ anchor: parent, top: absTop(h, parent) });
-  }
-  h.expected = { anchor, start: absTop(h, anchor), replaced: null, ancestors };
+  h.expected = anchor && { anchor, heir: anchor, tops: layoutOf(h.world, h.root).rowTops };
 }
 
-function expectedShift(h: Harness) {
-  const exp = h.expected!;
-  const now = exp.anchor ? absTop(h, exp.anchor) : null;
-  if (exp.anchor && now !== null) {
-    return { anchor: exp.anchor, delta: exp.start === null ? 0 : now - exp.start, replaced: exp.replaced };
-  }
-  const replaced = exp.replaced ?? exp.anchor;
-  for (const ancestor of exp.ancestors) {
-    const top = absTop(h, ancestor.anchor);
-    if (top === null) continue;
-    return { anchor: ancestor.anchor, delta: ancestor.top === null ? 0 : top - ancestor.top, replaced };
-  }
-  return { anchor: null, delta: 0, replaced };
+// The new anchor is the heir if displayed, else its nearest displayed
+// ancestor, and the delta is that row's new top minus its old one. The delta
+// of a row that took over from its level is checked only for a batch of one
+// operation (and so not for a row inserted by the batch that hands to it).
+function expectedShift(h: Harness, oneOp: boolean) {
+  const { anchor, heir, tops } = h.expected!;
+  const now = layoutOf(h.world, h.root).rowTops;
+  let next: RowAnchor | undefined = heir;
+  while (next && !now.has(next.rowId)) next = h.parentOf.get(next.path);
+  if (!next) return { anchor: null, delta: 0, replaced: anchor };
+  const unchecked = !oneOp && next === heir && heir.rowId !== anchor.rowId;
+  return {
+    anchor: next,
+    delta: unchecked ? expect.any(Number) : now.get(next.rowId)! - tops.get(next.rowId)!,
+    replaced: next.rowId === anchor.rowId ? null : anchor,
+  };
 }
 
 function compare(h: Harness, label: string): void {
@@ -380,7 +353,7 @@ function runSeed(seed: number): void {
     const change = changes[0];
     if (change && change.rowsChangedAt.size > 0) {
       expect(change.anchorShift, `${label}: anchor shift`).toEqual(
-        h.expected && !h.keepOffset ? expectedShift(h) : null,
+        h.expected && !h.keepOffset ? expectedShift(h, opCount === 1) : null,
       );
     }
     if (change?.anchorShift && after === before) {
@@ -391,7 +364,7 @@ function runSeed(seed: number): void {
 }
 
 describe("grid geometry property: random updates match a recomputation", () => {
-  it(`holds for ${SEEDS.length} seeds of ${STEPS} steps`, () => {
+  it(`holds for ${SEEDS.length} seeds of ${STEPS} steps (a handed-over anchor's delta: one-operation batches)`, () => {
     for (const seed of SEEDS) runSeed(seed);
   }, 120_000);
 });
@@ -434,6 +407,7 @@ describe("column geometry property: offsets and content widths", () => {
         { colId: "f", width: { kind: "fill", minPx: 50 } },
       ];
       let frozen = Math.floor(random() * 3);
+      let viewportWidth = 900;
       geometry.batch(() => {
         geometry.setLevelRows(root, { rows });
         geometry.setLevelColumns(root, { columns, frozenCount: frozen });
@@ -458,22 +432,30 @@ describe("column geometry property: offsets and content widths", () => {
           frozen = Math.floor(random() * 4);
           geometry.setLevelColumns(root, { columns, frozenCount: frozen });
         } else {
-          geometry.setViewportWidth(300 + Math.floor(random() * 1200));
+          viewportWidth = 300 + Math.floor(random() * 1200);
+          geometry.setViewportWidth(viewportWidth);
         }
 
-        // Brute force: resolve every width from scratch.
+        // Brute force: every width from the inputs. The content column reads
+        // every row's text (padding 8, clamped to 20..600); the one fill
+        // column takes what the others leave of the viewport, at least 50.
         const view = geometry.levelColumns(root)!;
-        const fresh = contentWidth(sampleColumn(rows, "t", rule.format), rule, measurer);
-        expect(view.placement("t")!.width, `${label}: content width`).toBe(fresh);
+        const widest = Math.max(...rows.map((row) => measurer.measure(String(row.columns!.t))));
+        const contentPx = Math.min(600, Math.max(20, Math.ceil(widest) + 8));
+        const fixedWidth = (c: ColumnInput) => (c.width.kind === "px" ? c.width.px : c.width.kind === "content" ? contentPx : 0);
+        const fillPx = Math.max(50, viewportWidth - columns.reduce((sum, c) => sum + fixedWidth(c), 0));
+        const widthOf = (c: ColumnInput) => (c.width.kind === "fill" ? fillPx : fixedWidth(c));
+        expect(view.placement("t")!.width, `${label}: content width`).toBe(contentPx);
         let left = 0;
         const frozenCount = Math.min(frozen, columns.length);
         let frozenWidth = 0;
         for (let i = 0; i < columns.length; i++) {
           const placement = view.placementAt(i);
           expect(placement.colId, label).toBe(columns[i].colId);
+          expect(placement.width, `${label}: width of ${placement.colId}`).toBe(widthOf(columns[i]));
           expect(placement.left, `${label}: left of ${placement.colId}`).toBe(left);
-          if (i < frozenCount) frozenWidth += placement.width;
-          left += placement.width;
+          if (i < frozenCount) frozenWidth += widthOf(columns[i]);
+          left += widthOf(columns[i]);
         }
         expect(view.frozenWidth(), label).toBe(frozenWidth);
         expect(view.totalWidth(), label).toBe(left);

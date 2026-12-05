@@ -7,9 +7,7 @@
 import { describe, expect, it } from "vitest";
 import { makeRowId, rootPath } from "../types/identity";
 import {
-  contentWidth,
   EXACT_WIDTH_ROWS,
-  sampleColumn,
   SAMPLED_WIDTH_ROWS,
   widthSampleRows,
   widthSampleShift,
@@ -43,7 +41,11 @@ function model(initial: GeometryRow[]): GridGeometry {
 }
 
 const widthOf = (geometry: GridGeometry) => geometry.levelColumns(root)!.placement("name")!.width;
-const exactWidth = (all: readonly GeometryRow[]) => contentWidth(sampleColumn(all, "name", format), rule, measurer);
+// The measurer above: 7 px a character, plus the rule's 16 px of padding.
+const widthFor = (text: string) => text.length * 7 + 16;
+const BOTTOM = "WIDE VALUE AT THE BOTTOM";
+const EDITED = "An edited value far wider than the rest";
+const INSERTED = "An inserted value far wider than the rest";
 
 // A row the hash sample leaves out at this row count.
 function unsampledIndex(all: readonly GeometryRow[]): number {
@@ -57,8 +59,8 @@ describe("content widths from a sample of rows", () => {
   it("reads every row up to EXACT_WIDTH_ROWS rows", () => {
     expect(widthSampleShift(EXACT_WIDTH_ROWS)).toBe(0);
     const all = rows(EXACT_WIDTH_ROWS);
-    all[EXACT_WIDTH_ROWS - 1] = { ...all[EXACT_WIDTH_ROWS - 1], columns: { name: "WIDE VALUE AT THE BOTTOM" } };
-    expect(widthOf(model(all))).toBe(exactWidth(all));
+    all[EXACT_WIDTH_ROWS - 1] = { ...all[EXACT_WIDTH_ROWS - 1], columns: { name: BOTTOM } };
+    expect(widthOf(model(all))).toBe(widthFor(BOTTOM));
   });
 
   it("samples between SAMPLED_WIDTH_ROWS and twice that many rows above it", () => {
@@ -86,14 +88,14 @@ describe("content widths from a sample of rows", () => {
     const geometry = model(all);
     const at = unsampledIndex(all);
     const edited = all.slice();
-    edited[at] = { ...edited[at], columns: { name: "An edited value far wider than the rest" } };
+    edited[at] = { ...edited[at], columns: { name: EDITED } };
     geometry.setLevelRows(root, { rows: edited });
-    expect(widthOf(geometry)).toBe(exactWidth(edited));
+    expect(widthOf(geometry)).toBe(widthFor(EDITED));
     // Still there after a later write elsewhere recomputes the column.
     const later = edited.slice();
-    later[0] = { ...later[0], columns: { name: "A second wide value, a little shorter" } };
+    later[at + 1] = { ...later[at + 1], columns: { name: "A second wide value, a little shorter" } };
     geometry.setLevelRows(root, { rows: later });
-    expect(widthOf(geometry)).toBe(exactWidth(later));
+    expect(widthOf(geometry)).toBe(widthFor(EDITED));
   });
 
   it("keeps an edited row in the sample after a filter hides it and shows it again", () => {
@@ -101,16 +103,16 @@ describe("content widths from a sample of rows", () => {
     const geometry = model(all);
     const at = unsampledIndex(all);
     const edited = all.slice();
-    edited[at] = { ...edited[at], columns: { name: "An edited value far wider than the rest" } };
+    edited[at] = { ...edited[at], columns: { name: EDITED } };
     geometry.setLevelRows(root, { rows: edited });
-    expect(widthOf(geometry)).toBe(exactWidth(edited));
+    expect(widthOf(geometry)).toBe(widthFor(EDITED));
     // A filter hides a block of 1,000 rows around the edited one, then
     // shows them again: they come back in one batch, more than a write.
     const from = Math.max(0, at - 500);
     const hidden = [...edited.slice(0, from), ...edited.slice(from + 1_000)];
     geometry.setLevelRows(root, { rows: hidden, queryChanged: true });
     geometry.setLevelRows(root, { rows: edited, queryChanged: true });
-    expect(widthOf(geometry)).toBe(exactWidth(edited));
+    expect(widthOf(geometry)).toBe(widthFor(EDITED));
   });
 
   it("remembers a row edited before the level's columns registered", () => {
@@ -119,13 +121,13 @@ describe("content widths from a sample of rows", () => {
     geometry.setLevelRows(root, { rows: all });
     const at = unsampledIndex(all);
     const edited = all.slice();
-    edited[at] = { ...edited[at], columns: { name: "An edited value far wider than the rest" } };
+    edited[at] = { ...edited[at], columns: { name: EDITED } };
     geometry.setLevelRows(root, { rows: edited });
     geometry.setLevelColumns(root, {
       columns: [{ colId: "name", width: { kind: "content", rule } }],
       frozenCount: 0,
     });
-    expect(widthOf(geometry)).toBe(exactWidth(edited));
+    expect(widthOf(geometry)).toBe(widthFor(EDITED));
   });
 
   it("widens for a row inserted with a wide value", () => {
@@ -136,34 +138,22 @@ describe("content widths from a sample of rows", () => {
     const outside = candidates.find(
       (row) => widthSampleRows([row], widthSampleShift(10_001), new Set()).length === 0,
     )!;
-    const inserted = { ...outside, columns: { name: "An inserted value far wider than the rest" } };
+    const inserted = { ...outside, columns: { name: INSERTED } };
     const next = [...all.slice(0, 500), inserted, ...all.slice(500)];
     geometry.setLevelRows(root, { rows: next });
-    expect(widthOf(geometry)).toBe(exactWidth(next));
+    expect(widthOf(geometry)).toBe(widthFor(INSERTED));
   });
 
   it("recomputes when the row count crosses into another sampling fraction", () => {
-    const all = rows(3_999, (i) => (i === 1234 ? "a value only the denser sample reads" : `v${i % 50}`));
+    // The hash keeps row r1237 at 3,999 rows and drops it from 4,000 on.
+    const all = rows(3_999, (i) => (i === 1237 ? "a value only the denser sample reads" : `v${i % 50}`));
     const geometry = model(all);
-    const fresh = (list: readonly GeometryRow[]) =>
-      contentWidth(
-        sampleColumn(widthSampleRows(list, widthSampleShift(list.length), new Set()), "name", format),
-        rule,
-        measurer,
-      );
-    expect(widthOf(geometry)).toBe(fresh(all));
+    expect(widthOf(geometry)).toBe(widthFor("a value only the denser sample reads"));
     // 4,000 rows: one more bit of the hash. A whole load, not a write.
     const more = [...all, ...rows(4_000).slice(3_999).map((r) => ({ ...r, id: makeRowId(root, "extra") }))];
     geometry.setLevelRows(root, { rows: more });
     expect(widthSampleShift(more.length)).not.toBe(widthSampleShift(all.length));
-    // The added row counts as written; the rest follows the new fraction.
-    const written = new Set([makeRowId(root, "extra")]);
-    expect(widthOf(geometry)).toBe(
-      contentWidth(
-        sampleColumn(widthSampleRows(more, widthSampleShift(more.length), written), "name", format),
-        rule,
-        measurer,
-      ),
-    );
+    // The sparser sample leaves row 1237 out: the widest text left is "v49".
+    expect(widthOf(geometry)).toBe(widthFor("v49"));
   });
 });

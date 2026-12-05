@@ -182,6 +182,22 @@ function cursor(runtime: GridRuntime) {
   return c ? `${c.rowId.split("#").pop()}/${c.colId}` : null;
 }
 
+describe("a number editor holding the cell's number in another format", () => {
+  it("is compared as the number it parses to: only a different number writes", async () => {
+    const { runtime, mutations } = ordersRuntime();
+    await mount(runtime);
+
+    // The cell holds 10.
+    await press(await typeInto(runtime, "1", "quantity", "0,010"), "Enter");
+    expect(editing(runtime)).toBeNull();
+    expect(mutations).not.toHaveBeenCalled();
+
+    await press(await typeInto(runtime, "1", "quantity", "0,011"), "Enter");
+    expect(mutations).toHaveBeenCalledTimes(1);
+    expect(valueAt(runtime, "1", "quantity")).toBe(11);
+  });
+});
+
 describe("a number editor holding text it cannot parse", () => {
   it("stays open on Enter, marked invalid, and writes nothing", async () => {
     const { runtime, mutations } = ordersRuntime();

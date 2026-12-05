@@ -1,4 +1,7 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { columnPreset } from "../columns";
 import type {
   CellEditorProps,
   CellEditorStart,
@@ -88,8 +91,24 @@ describe("preset editor start values", () => {
   });
 
   it("does not decorate currency or percentage raw values for editing", () => {
-    expect(numericInitialValue({ trigger: "enter" }, 12.5)).toBe("12.5");
-    expect(numericInitialValue({ trigger: "doubleClick" }, 0.15)).toBe("0.15");
+    // The markup of each column's own editor, as it opens.
+    const opened = (
+      column: ColumnSchema,
+      trigger: "enter" | "doubleClick",
+      value: number,
+    ) =>
+      renderToStaticMarkup(
+        createElement(column.edit!.editor, {
+          ...props({ trigger }, value),
+          column,
+        }),
+      );
+    expect(
+      opened(columnPreset.currency({ id: "a", name: "a" }), "enter", 12.5),
+    ).toContain('value="12.5"');
+    expect(
+      opened(columnPreset.percentage({ id: "a", name: "a" }), "doubleClick", 0.15),
+    ).toContain('value="0.15"');
   });
 
   // A typed character never seeds a date edit: the date input cannot show

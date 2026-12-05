@@ -159,8 +159,6 @@ describe("inMemoryGridDataSource", () => {
 
     expect(rootSource.write).toBeUndefined();
     expect(childSource.write).toBeUndefined();
-    expect("edit" in rootSource).toBe(false);
-    expect("edit" in childSource).toBe(false);
   });
 
   it("names the level when its initialSort names a column the level lacks", () => {

@@ -460,10 +460,13 @@ describe("a collapse made through the API", () => {
     await mount(runtime);
     await cursorOn(runtime, linesOf("o2"), "o2-1");
 
-    await act(async () => {
-      runtime.root.childLevels!.collapse(makeRowId(orders, "o1"));
-    });
+    const calls = await focusCallsDuring(() =>
+      act(async () => {
+        runtime.root.childLevels!.collapse(makeRowId(orders, "o1"));
+      }),
+    );
 
+    expect(calls).toEqual([]);
     expect(focused()).toBe(linesOf("o2"));
   });
 
@@ -529,9 +532,10 @@ describe("a keyboard collapse", () => {
     });
     expect(focused()).toBe(orders);
 
-    await pressKey(orders, "ArrowLeft");
+    const calls = await focusCallsDuring(() => pressKey(orders, "ArrowLeft"));
 
     expect(hasRoot(linesOf("o1"))).toBe(false);
+    expect(calls).toEqual([]);
     expect(focused()).toBe(orders);
   });
 
@@ -544,8 +548,10 @@ describe("a keyboard collapse", () => {
         rowId: makeRowId(linesOf("o1"), "o1-1"),
       }, "take");
     });
-    await pressKey(linesOf("o1"), "ArrowLeft");
+    expect(focused()).toBe(linesOf("o1"));
+    const calls = await focusCallsDuring(() => pressKey(linesOf("o1"), "ArrowLeft"));
     expect(hasRoot(partsOf("o1", "1"))).toBe(false);
+    expect(calls).toEqual([]);
     expect(focused()).toBe(linesOf("o1"));
   });
 });

@@ -1126,18 +1126,12 @@ describe("restLevelSource — rows", () => {
     ]);
   });
 
-  it("validates the new row before sending it", async () => {
+  it("refuses a draft without a row key", async () => {
     const s = await readyServer();
     const keyless = { levelName: "rows", columns: {} } as unknown as TreeNode;
-    try {
-      s.write.addDraft(keyless);
-    } catch {
-      // A refusal to take the draft at all is one way to meet this.
-    }
+    expect(() => s.write.addDraft(keyless)).toThrow(/rowKey is required/);
     expect(s.commits).toHaveLength(0);
-    // The snapshot never carries a row without a key.
-    for (const d of s.src.state().snapshot.drafts ?? [])
-      expect(typeof d.rowKey === "string" && d.rowKey !== "").toBe(true);
+    expect(s.src.state().snapshot.drafts ?? []).toEqual([]);
   });
 
   it("a remove takes the row out of view at once, and settles as removed once answered", async () => {

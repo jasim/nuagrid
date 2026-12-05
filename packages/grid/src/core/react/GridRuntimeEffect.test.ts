@@ -127,12 +127,14 @@ describe("useGridRuntimeEffect", () => {
 
   it("keeps a runtime live after StrictMode effect replay", async () => {
     const renders: string[] = [];
+    let latest: { isDisposed(): boolean } | null = null;
 
     function Probe({ rootLevel }: { rootLevel: string }) {
       const runtime = useGridRuntimeEffect(() => {
         const { args } = makeArgs(rootLevel);
         return createGridRuntime(args);
       }, [rootLevel]);
+      latest = runtime;
       renders.push(runtime ? runtime.schema.rootLevel : "null");
       return createElement("div", null, runtime?.schema.rootLevel ?? "loading");
     }
@@ -143,6 +145,7 @@ describe("useGridRuntimeEffect", () => {
     );
 
     expect(container.textContent).toBe("orders");
+    expect(latest!.isDisposed()).toBe(false);
     expect(renders).toContain("orders");
   });
 

@@ -691,6 +691,10 @@ describe("Success metric: switching source kinds requires no schema or component
       amount: r.columns.amount,
     }));
 
+    expect(memRows).toEqual([
+      { id: "O1", amount: 100 },
+      { id: "O2", amount: 200 },
+    ]);
     expect(restRows).toEqual(memRows);
   });
 });

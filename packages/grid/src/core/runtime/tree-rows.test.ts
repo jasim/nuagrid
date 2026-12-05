@@ -608,9 +608,9 @@ describe("tree levels", () => {
       const tree = treeOf(rt);
       tree.collapse(id("4"));
       const events: unknown[] = [];
+      const matchShownToHost: boolean[] = [];
       rt.on("treeExpansionChanged", (event) => {
-        // The rows a host reads already show the revealed match.
-        expect(rt.root.displayedRows().rowIndexById.has(id("6"))).toBe(true);
+        matchShownToHost.push(rt.root.displayedRows().rowIndexById.has(id("6")));
         events.push(event);
       });
       await rt.root.data.query!.filter!.set("federal");
@@ -620,6 +620,8 @@ describe("tree levels", () => {
         "6",
       ]);
       expect(events).toEqual([{ path, rowId: id("4"), expanded: true }]);
+      // The rows the host read already show the revealed match.
+      expect(matchShownToHost).toEqual([true]);
       const expenses = rt.root.displayedRow(id("4"));
       expect(expenses?.kind === "data" && expenses.tree?.context).toBe(true);
       const federal = rt.root.displayedRow(id("6"));

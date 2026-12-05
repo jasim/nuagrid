@@ -158,7 +158,10 @@ describe("withFooters", () => {
     ];
     const out = withFooters(protos, footers);
     expect(out[out.length - 1].kind).toBe("footer");
-    expect(out[out.length - 1].rowKey).toBe("total");
+    const path = rootPath("root");
+    expect(withRowIds(out, path)[out.length - 1].id).toBe(
+      makeLevelRowId(path, "footer", "total"),
+    );
   });
 
   it("returns the same array when no footers", () => {

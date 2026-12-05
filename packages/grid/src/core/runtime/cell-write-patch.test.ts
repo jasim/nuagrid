@@ -748,7 +748,9 @@ function handWrittenSource(
           columns: { ...nodes[at[0]].columns, price: "unnamed" },
         };
       }
-      if (lie === "unlisted" || lie === "mutated") {
+      // Every contract-breaking or stale publication also replaces a row it
+      // does not list: only a rebuild of the level reads that row.
+      if (lie || options.stale) {
         const replaced = {
           ...nodes[other],
           columns: { ...nodes[other].columns, note: "unlisted" },
@@ -768,7 +770,11 @@ function handWrittenSource(
         snapshot: { nodes: freezeList(nodes), epoch: 1 },
         nodesChange: {
           kind: "cells",
-          from: options.stale ? Object.freeze([...from]) : from,
+          // A stale `from` is a list the grid never read, which already
+          // holds the unlisted row.
+          from: options.stale
+            ? Object.freeze(from.map((n, i) => (i === other ? nodes[i] : n)))
+            : from,
           at,
           colIds: changes.map((c) => c.colId),
         },
@@ -817,18 +823,12 @@ describe("a source from outside the package that publishes its changes", () => {
     fresh.dispose();
   }
 
-  // A rebuild keeps the row index exactly when it keeps the row order
-  // (`compute-displayed-rows.ts`): a lie that adds a row or changes a key
-  // moves rows, the others do not.
-  function expectIndexKeptWithOrder(
-    runtime: GridRuntime,
-    sequence: DisplayedRowSequence,
-    before: DisplayedRows,
-  ) {
-    const keptIndex =
-      runtime.root.displayedRows().rowIndexById === before.rowIndexById;
-    const keptOrder = runtime.root.displayedRowSequence() === sequence;
-    expect(keptIndex).toBe(keptOrder);
+  // A rebuild reads every node, so the row the change did not list shows its
+  // new value. A patch would leave it as it was.
+  function expectRebuilt(runtime: GridRuntime) {
+    expect(
+      runtime.root.displayedRow(makeRowId(root, "r0"))?.columns.note,
+    ).toBe("unlisted");
   }
 
   const writeR4 = (runtime: GridRuntime) =>
@@ -912,12 +912,10 @@ describe("a source from outside the package that publishes its changes", () => {
       const source = handWrittenSource(seedTree(30), { lie });
       const errors: unknown[] = [];
       const runtime = runtimeOverSource(source, errors);
-      const sequence = runtime.root.displayedRowSequence();
-      const before = runtime.root.displayedRows();
 
       writeR4(runtime);
 
-      expectIndexKeptWithOrder(runtime, sequence, before);
+      expectRebuilt(runtime);
       expect(errors).toHaveLength(1);
       expect(String(errors[0])).toMatch(
         /source at path "items" published a "cells" nodes change that breaks its contract/,
@@ -932,12 +930,10 @@ describe("a source from outside the package that publishes its changes", () => {
     const source = handWrittenSource(seedTree(30), { stale: true });
     const errors: unknown[] = [];
     const runtime = runtimeOverSource(source, errors);
-    const sequence = runtime.root.displayedRowSequence();
-    const before = runtime.root.displayedRows();
 
     writeR4(runtime);
 
-    expectIndexKeptWithOrder(runtime, sequence, before);
+    expectRebuilt(runtime);
     expect(errors).toEqual([]);
     expectShownAsFresh(runtime, source);
     runtime.dispose();

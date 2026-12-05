@@ -28,7 +28,6 @@ import type {
   LevelSourceState,
 } from "../../data-sources/types";
 import { GridLevel } from "../GridLevel";
-import { DEFAULT_OVERSCAN_PX, DEFAULT_ROW_HEIGHT_PX } from "./row-virtualizer";
 import { GridRuntimeProvider } from "../GridRuntimeProvider";
 
 (
@@ -192,7 +191,9 @@ describe("an offset that moves in the commit of a reorder", () => {
     // The retention has ended (at the commit that read the moved offset, or
     // at the frame after it): the level draws the band at the moved offset
     // and none of the rows retained from OFFSET above it.
-    const bandTop = Math.floor((MOVED - DEFAULT_OVERSCAN_PX) / DEFAULT_ROW_HEIGHT_PX);
+    // The band reaches 480 px of overscan above MOVED (2200): 1720 px, which
+    // lies in display row 52 at 33 px a row.
+    const bandTop = 52;
     const outside = [...after.keys()].filter(
       (id) => ROWS - 1 - Number(/r(\d+)$/.exec(id)![1]) < bandTop,
     );

@@ -220,9 +220,10 @@ describe("focus the collapse does not take", () => {
     const runtime = await renderTree();
     const control = focusRowControl("3");
 
-    await collapse(runtime, "1");
+    const calls = await focusCallsDuring(() => collapse(runtime, "1"));
 
     expect(rowElement("2")).toBeNull();
+    expect(calls).toEqual([]);
     expect(document.activeElement).toBe(control);
   });
 
@@ -232,9 +233,10 @@ describe("focus the collapse does not take", () => {
     document.body.append(outside);
     outside.focus();
 
-    await collapse(runtime, "1");
+    const calls = await focusCallsDuring(() => collapse(runtime, "1"));
 
     expect(rowElement("2")).toBeNull();
+    expect(calls).toEqual([]);
     expect(document.activeElement).toBe(outside);
   });
 });

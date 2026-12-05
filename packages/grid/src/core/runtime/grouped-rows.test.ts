@@ -332,13 +332,15 @@ describe("grouped levels", () => {
       "take",
     );
     const events: unknown[] = [];
+    const rowShownToHost: boolean[] = [];
     rt.on("groupExpansionChanged", (event) => {
-      // The rows a host reads already show the opened group.
-      expect(rt.root.displayedRows().rowIndexById.has(id("1"))).toBe(true);
+      rowShownToHost.push(rt.root.displayedRows().rowIndexById.has(id("1")));
       events.push(event);
     });
     rt.root.writeCell({ rowId: id("1"), colId: "status" }, "done");
     expect(events).toEqual([{ path, rowId: group("done"), expanded: true }]);
+    // The rows the host read already show the opened group.
+    expect(rowShownToHost).toEqual([true]);
   });
 
   it("announces the groups it opens for a vanished group's cursor once the cursor moved", async () => {
@@ -351,13 +353,15 @@ describe("grouped levels", () => {
       "take",
     );
     const events: unknown[] = [];
+    const cursorSeenByHost: unknown[] = [];
     rt.on("groupExpansionChanged", (event) => {
-      // The cursor has left the group row that no longer exists.
-      expect(internals.cursorManager.currentCellCursor()?.rowId).toBe(id("2"));
+      cursorSeenByHost.push(internals.cursorManager.currentCellCursor()?.rowId);
       events.push(event);
     });
     await rt.root.data.query!.group!.set(["owner"]);
     expect(events).toEqual([{ path, rowId: group("bob"), expanded: true }]);
+    // The cursor had left the group row that no longer exists.
+    expect(cursorSeenByHost).toEqual([id("2")]);
   });
 
   it("announces the group a draft's grouped value opens once, within the write", () => {
@@ -506,18 +510,20 @@ describe("grouped levels", () => {
       "take",
     );
     const sequence: number[] = [];
-    let groupNotifications = 0;
+    // What each group listener call read. Recorded: a listener's throw is
+    // swallowed, so an expect inside it cannot fail the test.
+    const rowsReadByListener: [boolean, number][] = [];
     internals.subscribeDisplayedRowSequence(path, () =>
       sequence.push(rt.root.displayedRows().rows.length),
     );
     groupsOf(rt).subscribe(() => {
-      groupNotifications += 1;
-      // The rows the listener reads already show the opened group.
-      expect(rt.root.displayedRows().rowIndexById.has(id("1"))).toBe(true);
+      const rows = rt.root.displayedRows();
+      rowsReadByListener.push([rows.rowIndexById.has(id("1")), rows.rows.length]);
     });
     rt.root.writeCell({ rowId: id("1"), colId: "status" }, "done");
     expect(sequence).toEqual([8]);
-    expect(groupNotifications).toBe(1);
+    // One call, and the rows it read already show the opened group.
+    expect(rowsReadByListener).toEqual([[true, 8]]);
   });
 
   it("opens the group a draft's grouped value moves it into, keeping the cursor on it", () => {

@@ -184,6 +184,10 @@ describe("cell cursor on a row a filter removes", () => {
     internals.cursorManager.moveCellCursorTo(cellAt(root, "o2"), "take");
     internals.controllerFor(root).flushEffects();
     await runtime.root.data.query!.filter!.set("o2");
+    // The cursor moved off the removed row.
+    expect(internals.cursorManager.currentCellCursor()).toEqual(
+      cellAt(root, "o3"),
+    );
     expect(
       internals
         .controllerFor(root)

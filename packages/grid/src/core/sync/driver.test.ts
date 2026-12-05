@@ -297,6 +297,18 @@ describe("the refresh", () => {
       await h.answer(h.commits.length - 1, [ok()]);
     }
     expect(h.fetches.length).toBeGreaterThan(1);
+    // Land what is out, then leave a write unanswered past refreshMaxWait.
+    await h.land(h.fetches.length - 1, [row("a", 2), row("b", 14)]);
+    s.write!.edit([{ rowKey: "a", colId: "v", value: 3 }]);
+    await h.answer(h.commits.length - 1, [ok()]);
+    s.write!.edit([{ rowKey: "b", colId: "v", value: 99 }]);
+    const fetched = h.fetches.length;
+    const sent = h.commits.length;
+    await vi.advanceTimersByTimeAsync(300);
+    expect(h.fetches).toHaveLength(fetched + 1);
+    await h.land(fetched, [row("a", 3), row("b", 14)]);
+    expect(h.commits).toHaveLength(sent); // b is still out
+    expect(s.state().snapshot.nodes.map((n) => n.columns.v)).toEqual([3, 99]);
   });
 
   it("an open editor holds the refresh past refreshMaxWait; closing it lets it go", async () => {

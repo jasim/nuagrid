@@ -1449,6 +1449,9 @@ describe("GridCoordinator", () => {
       rowId: makeRowId(root, "Veg"),
       colId: "name",
     });
+    expect(rt.controllerFor(root).effects.getState()).toContainEqual({
+      type: "focusContainer",
+    });
   });
 
   it("handleKey ArrowDown from an expanded parent enters the first child row", () => {

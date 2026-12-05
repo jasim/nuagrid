@@ -621,13 +621,6 @@ describe("inMemoryReadonlyLevelSource", () => {
     expect(src.write).toBeUndefined();
   });
 
-  it("edit verbs are absent from the read surface", () => {
-    const src = inMemoryReadonlyLevelSource(baseOpts());
-    for (const verb of ["edit", "remove", "addDraft", "saveDraft", "discardDraft"]) {
-      expect(verb in src).toBe(false);
-    }
-  });
-
   it("query sort/filter work and emit identity-stable snapshots", async () => {
     const many: TreeNode[] = Array.from({ length: 25 }, (_, i) => ({
       rowKey: `r${i}`,

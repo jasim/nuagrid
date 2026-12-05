@@ -283,12 +283,14 @@ describe("column window", () => {
   it("keeps a resized column's new width in the model and re-lays the tracks", () => {
     const r = rig({ frozenColumns: 2 });
     expect(r.layout.beginResize("c1")).toBe(true);
-    r.layout.resizeColumn("c1", 160);
-    r.layout.endResize();
-    expect(r.layout.columnWidth("c1")).toBe(160);
-    expect(r.root.style.getPropertyValue("--nua-grid-frozen-width")).toBe("300px");
-    // The frozen part is wider, so fewer scrolling columns show.
     expect(r.mounted()).toEqual(ids(0, 9));
+    r.layout.resizeColumn("c1", 400);
+    r.layout.endResize();
+    expect(r.layout.columnWidth("c1")).toBe(400);
+    expect(r.root.style.getPropertyValue("--nua-grid-frozen-width")).toBe("540px");
+    // The frozen part is wider, so fewer scrolling columns show: 460 px
+    // are left, columns c2..c6.
+    expect(r.mounted()).toEqual(ids(0, 6));
   });
 });
 

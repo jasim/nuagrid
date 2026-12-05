@@ -4,6 +4,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { parseTimeZone } from "./temporal";
 import { setDisplayTimeZone } from "./display-zone";
@@ -498,21 +499,18 @@ describe("columnPreset columns", () => {
       columnPreset.text({ id: "title", name: "Title" }),
       identifier({ id: "id", name: "ID" }),
     ]) {
-      const rendered = TextCell({
-        value: "books#1",
-        runtime: presetRuntime(column)!,
-        column,
-        path: rootPath("books"),
-        row: levelRow({ [column.id]: "books#1" }),
-        activation: null,
-      });
+      const markup = renderToStaticMarkup(
+        column.renderCell({
+          value: "books#1",
+          column,
+          path: rootPath("books"),
+          row: levelRow({ [column.id]: "books#1" }),
+          activation: null,
+        }),
+      );
 
-      expect(
-        findElementByGridPart(rendered, "cell-tooltip-trigger"),
-      ).toBeNull();
-      expect(
-        findElementByGridPart(rendered, "cell-tooltip-content"),
-      ).toBeNull();
+      expect(markup).toContain("books#1");
+      expect(markup).not.toContain("cell-tooltip-trigger");
     }
   });
 

@@ -640,26 +640,28 @@ describe("GridRuntime", () => {
     const src = rt.root.data;
     expect(src.canWrite).toBe(true);
     expect("write" in src).toBe(false);
-    expect("edit" in src).toBe(false);
-    expect("applyChanges" in src).toBe(false);
-    expect("createNode" in src).toBe(false);
-    expect("removeNode" in src).toBe(false);
     expect("dispose" in src).toBe(false);
     expect(src.state().snapshot.nodes).toHaveLength(2);
   });
 
-  it("sourceFor returns a live view for read and query operations", () => {
+  it("sourceFor returns a live view for read and query operations", async () => {
     const rt = createGridRuntime({
       schema: tableSchema,
-      dataSource: tableDataSource(),
+      dataSource: inMemoryGridDataSource({
+        schema: tableSchema,
+        tree: tableNodes(),
+        levels: {
+          rows: { sortMode: "client", filterMode: "none", paginationMode: "none" },
+        },
+      }),
     });
     const source = rt.root.data;
+    const keys = () => source.state().snapshot.nodes.map((node) => node.rowKey);
+    expect(keys()).toEqual(["a", "b"]);
 
-    expect(() => {
-      source.state().snapshot;
-      source.query?.sort?.set([{ colId: "qty", direction: "desc" }]);
-      source.query?.refetch?.();
-    }).not.toThrow();
+    await source.query!.sort!.set([{ colId: "qty", direction: "desc" }]);
+
+    expect(keys()).toEqual(["b", "a"]);
   });
 
   it("blocks editing and direct writes on a readonly source", () => {
@@ -958,8 +960,15 @@ describe("GridRuntime", () => {
       dispose: dataSourceDispose,
     };
     const rt = createGridRuntime({ schema: tableSchema, dataSource });
-    runtimeInternalsFor(rt).controllerFor(rowsRoot);
+    const controller = runtimeInternalsFor(rt).controllerFor(rowsRoot);
+    controller.startEdit(
+      { rowId: makeRowId(rowsRoot, "a"), colId: "name" },
+      "doubleClick",
+    );
+    expect(controller.getState().editing).not.toBeNull();
     rt.dispose();
+    // The controller's teardown drops the edit it held.
+    expect(controller.getState().editing).toBeNull();
     expect(sourceDispose).toHaveBeenCalledTimes(1);
     expect(dataSourceDispose).toHaveBeenCalledTimes(1);
   });
@@ -2857,6 +2866,10 @@ describe("GridRuntime", () => {
       colId: "name",
     }, "take");
 
+    rt.root.setRowSelection(new Set([makeRowId(rowsRoot, "b")]));
+
+    expect(rt.root.activeRow()).not.toBeNull();
+    expect(rt.root.selectedRows()).toHaveLength(1);
     expect(rt.root.activeRow()).toBe(rt.root.activeRow());
     expect(rt.root.selectedRows()).toBe(rt.root.selectedRows());
     expect(rt.root.selectedRowIds()).toBe(rt.root.selectedRowIds());

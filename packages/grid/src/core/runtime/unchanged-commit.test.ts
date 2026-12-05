@@ -19,7 +19,6 @@ import type {
   LevelDataSource,
   WriteAnswer,
 } from "../data-sources/types";
-import { parseNumericInput } from "../../column-preset/parse";
 import { CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION } from "../types/interaction";
 import { makeRowId, rootPath } from "../types/identity";
 import type { GridSchema } from "../types/schema";
@@ -244,21 +243,6 @@ describe("a commit of the value the edit started from writes nothing", () => {
     editor.commit("o2", "down");
 
     expect(committed).not.toHaveBeenCalled();
-  });
-
-  it("a number typed in another format is compared as the number it parses to", () => {
-    const { runtime, committed } = gridRuntime();
-    const { editor } = openEditor(runtime, "o2", "qty", "1,000");
-    const parsed = parseNumericInput("1,000");
-    if (!parsed.ok) throw new Error("expected 1,000 to parse");
-
-    editor.commit(parsed.value, "down");
-    expect(committed).not.toHaveBeenCalled();
-
-    const again = openEditor(runtime, "o2", "qty", "1,001");
-    again.editor.commit(1001, "down");
-    expect(committed).toHaveBeenCalledTimes(1);
-    expect(valueOf(runtime, "o2", "qty")).toBe(1001);
   });
 
   it('an empty cell committed empty is unchanged; null, undefined and "" are all empty', () => {

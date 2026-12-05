@@ -213,6 +213,9 @@ describe("CursorManager.subscribe", () => {
     });
     runtime.dispose();
     expect(() => cursor.subscribe(() => {})).toThrow(/disposed/);
+    expect(() =>
+      cursor.moveCellCursorTo({ path: root, rowId: veg, colId: "name" }),
+    ).toThrow(/disposed/);
     expect(calls).toBe(0);
   });
 });

@@ -6,7 +6,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeRowId, rootPath } from "../types/identity";
 import {
-  contentWidth,
   sampleColumn,
   widthSampleRows,
   widthSampleShift,
@@ -64,8 +63,8 @@ function model(initial: GeometryRow[], idle: IdleScheduler): GridGeometry {
 
 const widthOf = (geometry: GridGeometry) =>
   geometry.levelColumns(root)!.placement("name")!.width;
-const exactWidth = (all: readonly GeometryRow[]) =>
-  contentWidth(sampleColumn(all, "name", format), rule, measurer);
+// WIDE at the measurer's 7 px a character, plus the rule's 16 px of padding.
+const EXACT = WIDE.length * 7 + 16;
 
 // An idle scheduler the test steps by hand; each chunk gets no idle time,
 // so it reads one step of values.
@@ -113,13 +112,13 @@ describe("the idle exact width pass, with fake timers", () => {
     const all = withUnsampledWide();
     const geometry = model(all, browserIdleScheduler());
     const sampled = widthOf(geometry);
-    expect(sampled).toBeLessThan(exactWidth(all));
+    expect(sampled).toBeLessThan(EXACT);
     let changes = 0;
     geometry.subscribe((change) => {
       if (change.columnsChangedAt.has(root)) changes++;
     });
     vi.runAllTimers();
-    expect(widthOf(geometry)).toBe(exactWidth(all));
+    expect(widthOf(geometry)).toBe(EXACT);
     expect(changes).toBe(1);
     // Nothing left to do: the pass does not start again for the same rows.
     expect(vi.getTimerCount()).toBe(0);
@@ -146,7 +145,7 @@ describe("the idle exact width pass, step by step", () => {
     expect(widthOf(geometry)).toBe(sampled);
     // 10,000 values at 2,048 a step.
     expect(idle.runAll()).toBe(4);
-    expect(widthOf(geometry)).toBe(exactWidth(all));
+    expect(widthOf(geometry)).toBe(EXACT);
   });
 
   it("starts again from the new rows after a sort, and the sort keeps the width", () => {
@@ -161,7 +160,7 @@ describe("the idle exact width pass, step by step", () => {
     // The next chunk finds the rows replaced and starts over: one chunk
     // to notice, five to read.
     expect(idle.runAll()).toBe(6);
-    expect(widthOf(geometry)).toBe(exactWidth(all));
+    expect(widthOf(geometry)).toBe(EXACT);
   });
 
   it("never narrows a column, and leaves one the sample got right alone", () => {
