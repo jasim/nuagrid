@@ -29,10 +29,6 @@ import type {
   DisplayedRowsState,
   PatchedDisplayedRowsState,
 } from "./types";
-import {
-  assertUniqueDisplayedRowIds,
-  assertUniqueTreeNodeRowKeys,
-} from "../row-identity";
 import { displayedRowById } from "../types/level-row";
 
 const EMPTY_FOOTERS: FooterRow[] = [];
@@ -185,10 +181,8 @@ function deriveIdentifiedRows(input: DisplayedRowsInput): {
 } {
   const { path, schema, sourceSnapshot, phantomRows } = input;
   const footerRows = sourceSnapshot.footerRows ?? EMPTY_FOOTERS;
-  assertUniqueTreeNodeRowKeys(
-    sourceSnapshot.nodes,
-    `Displayed rows at path "${path}"`,
-  );
+  // The source's row keys were checked as the source registry took its
+  // snapshot (`membershipOf`): present, and each once.
   if (sourceSnapshot.grouping) {
     // The snapshot is the source's contract: a source may publish groups for
     // a tree level even without a group capability.
@@ -210,7 +204,6 @@ function deriveIdentifiedRows(input: DisplayedRowsInput): {
       [...withFooters(grouped.rows, footerRows), ...grouped.trailingDrafts],
       path,
     );
-    assertUniqueDisplayedRowIds(identified, `Displayed rows at path "${path}"`);
     return { rows: identified, tree: grouped.structure };
   }
   const dataRows = buildDataRows(sourceSnapshot.nodes, schema.options);
@@ -225,7 +218,6 @@ function deriveIdentifiedRows(input: DisplayedRowsInput): {
       contextRowKeys: sourceSnapshot.treeContextRowKeys,
     });
     const identified = withRowIds(withFooters(tree.rows, footerRows), path);
-    assertUniqueDisplayedRowIds(identified, `Displayed rows at path "${path}"`);
     return { rows: identified, tree: tree.structure };
   }
   const rowsWithFooters = withFooters(dataRows, footerRows);
@@ -235,7 +227,6 @@ function deriveIdentifiedRows(input: DisplayedRowsInput): {
     schema.options,
   );
   const identified = withRowIds(rowsWithPhantoms, path);
-  assertUniqueDisplayedRowIds(identified, `Displayed rows at path "${path}"`);
   return { rows: identified, tree: null };
 }
 

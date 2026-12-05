@@ -531,3 +531,36 @@ describe("deriveDisplayedRowsState expansion", () => {
     ]);
   });
 });
+
+// Building the id index is the one check that the displayed rows each have
+// their own id, across data rows, drafts and footers.
+describe("duplicate displayed row ids", () => {
+  it("refuses two drafts with one key on a first derivation", () => {
+    expect(() =>
+      deriveDisplayedRowsState(
+        makeInput({ phantomRows: [phantom("p1"), phantom("p1")] }),
+      ),
+    ).toThrow('duplicate displayed RowId');
+  });
+
+  it("refuses them when a previous derivation is reused for the rest", () => {
+    const previous = deriveDisplayedRowsState(
+      makeInput({ phantomRows: [phantom("p1")] }),
+    );
+    expect(() =>
+      deriveDisplayedRowsState(
+        makeInput({ phantomRows: [phantom("p1"), phantom("p1")] }),
+        previous,
+      ),
+    ).toThrow('duplicate displayed RowId');
+  });
+
+  it("refuses two footer rows with one key", () => {
+    const footer: FooterRow = { rowKey: "total", columns: { qty: 6 } };
+    expect(() =>
+      deriveDisplayedRowsState(
+        makeInput({ snapshot: makeSnapshot({ footerRows: [footer, footer] }) }),
+      ),
+    ).toThrow('duplicate displayed RowId');
+  });
+});

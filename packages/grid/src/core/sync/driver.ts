@@ -18,7 +18,7 @@
 // changed.
 
 import { reportObserverError } from "../observer-notification";
-import { duplicateRowKeyError, rowKeyOfTreeNode } from "../row-identity";
+import { rowPositions } from "../row-identity";
 import {
   createStructuralSnapshotCache,
   snapshotFooterRows,
@@ -496,14 +496,8 @@ export function createSyncDriver(opts: SyncDriverOpts): SyncDriver {
     } else {
       // The keys are checked as the kernel's index of them is made: one
       // pass over the rows.
-      positions = new Map();
-      let frozen = Object.isFrozen(answer.nodes);
-      answer.nodes.forEach((n, i) => {
-        const key = rowKeyOfTreeNode(n, "fetched rows");
-        if (positions!.has(key)) throw duplicateRowKeyError("fetched rows", key);
-        positions!.set(key, i);
-        if (frozen && !Object.isFrozen(n)) frozen = false;
-      });
+      positions = rowPositions(answer.nodes, "fetched rows");
+      const frozen = Object.isFrozen(answer.nodes) && answer.nodes.every((n) => Object.isFrozen(n));
       nodes = frozen ? answer.nodes : snapshotTreeNodes(answer.nodes, snapshots);
     }
     answered.set(path, nodes);

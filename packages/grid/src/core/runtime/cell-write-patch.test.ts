@@ -967,9 +967,10 @@ describe("row keys of an in-memory level", () => {
 
     const state = runtime.level(parts).data.state();
     expect(state.status).toBe("refreshError");
-    // The level refuses the fetch that brought the rows.
+    // The level refuses the fetch that brought the rows: the source finds
+    // the duplicate as it indexes them.
     expect("error" in state && state.error?.message).toBe(
-      `fetched rows: duplicate TreeNode.rowKey "p0"`,
+      `inMemoryGridDataSource level "parts": duplicate TreeNode.rowKey "p0"`,
     );
     expect(shown(runtime, parts)).toEqual(before);
     // The rest of the grid reads on.

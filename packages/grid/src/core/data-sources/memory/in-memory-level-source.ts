@@ -57,6 +57,7 @@ import { assertIntegerAtLeast } from "../integer-at-least";
 import {
   assertTreeNodeCanBeInserted,
   assertUniqueTreeNodeRowKeys,
+  rowPositions,
 } from "../../row-identity";
 import type {
   AdapterLevel,
@@ -536,7 +537,7 @@ export function inMemoryLevelAdapter<F = unknown>(
 
   function indexRows(base: readonly TreeNode[]): void {
     if (indexed === base) return;
-    indexByKey = new Map(base.map((n, i) => [n.rowKey, i]));
+    indexByKey = rowPositions(base, label);
     indexed = base;
   }
 

@@ -1,5 +1,5 @@
-import type { RowId, RowKey } from "./types/identity";
-import type { LevelRow, TreeNode } from "./types/level-row";
+import type { RowKey } from "./types/identity";
+import type { TreeNode } from "./types/level-row";
 
 export function rowKeyOfTreeNode(node: TreeNode, context: string): RowKey {
   const rowKey = (node as { readonly rowKey?: unknown }).rowKey;
@@ -12,16 +12,37 @@ export function rowKeyOfTreeNode(node: TreeNode, context: string): RowKey {
   return rowKey;
 }
 
+// The rows of a level by key, each with the value `valueOf` gives it from
+// its key and position, in one pass. Throws on a missing, empty or
+// duplicate key: each row of a level has its own key. Every index of rows by
+// key is built here, so that is checked wherever rows are indexed.
+export function indexRowKeys<T>(
+  nodes: readonly TreeNode[],
+  context: string,
+  valueOf: (rowKey: RowKey, index: number) => T,
+): Map<RowKey, T> {
+  const index = new Map<RowKey, T>();
+  for (let i = 0; i < nodes.length; i++) {
+    const rowKey = rowKeyOfTreeNode(nodes[i], context);
+    if (index.has(rowKey)) throw duplicateRowKeyError(context, rowKey);
+    index.set(rowKey, valueOf(rowKey, i));
+  }
+  return index;
+}
+
+// The position of each row by its key (`indexRowKeys`).
+export function rowPositions(
+  nodes: readonly TreeNode[],
+  context: string,
+): Map<RowKey, number> {
+  return indexRowKeys(nodes, context, (_, i) => i);
+}
+
 export function assertUniqueTreeNodeRowKeys(
   nodes: readonly TreeNode[],
   context: string,
 ): void {
-  const seen = new Set<RowKey>();
-  for (const node of nodes) {
-    const rowKey = rowKeyOfTreeNode(node, context);
-    if (seen.has(rowKey)) throw duplicateRowKeyError(context, rowKey);
-    seen.add(rowKey);
-  }
+  rowPositions(nodes, context);
 }
 
 /** The error for a row key a level's rows already hold. */
@@ -39,18 +60,5 @@ export function assertTreeNodeCanBeInserted(
     if (rowKeyOfTreeNode(existing, context) === rowKey) {
       throw duplicateRowKeyError(context, rowKey);
     }
-  }
-}
-
-export function assertUniqueDisplayedRowIds(
-  rows: readonly LevelRow[],
-  context: string,
-): void {
-  const seen = new Set<RowId>();
-  for (const row of rows) {
-    if (seen.has(row.id)) {
-      throw new Error(`${context}: duplicate displayed RowId "${row.id}"`);
-    }
-    seen.add(row.id);
   }
 }

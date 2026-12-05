@@ -5,6 +5,7 @@ import {
   type RowKey,
 } from "../types/identity";
 import type { TreeNode } from "../types/level-row";
+import { indexRowKeys } from "../row-identity";
 import {
   createObserverList,
   reportObserverError,
@@ -58,9 +59,9 @@ type RowMembership = {
   // A row receives a new generation whenever its key enters after being
   // absent. Operations issued for an older occurrence then become stale.
   readonly generation: number;
-  // The row's position in the cached nodes while it is present; undefined
-  // once it left. A "cells" change keeps every position.
-  readonly index: number | undefined;
+  // The row's position in the cached nodes. A "cells" change keeps every
+  // position.
+  readonly index: number;
 };
 
 type SourceEntry = {
@@ -77,8 +78,11 @@ type SourceEntry = {
   sourceSnapshot: LevelSnapshot | null;
   /** Whether `sourceSnapshot.nodes` was frozen when the registry read it. */
   sourceNodesFrozen: boolean;
-  /** Current and historical membership for stale-target detection. */
-  readonly membership: Map<RowKey, RowMembership>;
+  /**
+   * The rows the cached nodes hold, by key, for stale-target detection. A
+   * row that leaves is dropped, so it comes back with a new generation.
+   */
+  membership: Map<RowKey, RowMembership>;
   /** Source, reconcile, level, and view cleanup tied to this registration. */
   readonly registrationCleanup: Set<() => void>;
   /** Subscribers of the readonly `level.data` view. */
@@ -265,13 +269,13 @@ export function createSourceRegistry(args: {
       const adapted = snapshotSourceState(next, (snapshot) =>
         adaptSnapshot(entry, snapshot),
       );
-      assertUniqueNodeKeys(adapted.snapshot.nodes, entry.path);
+      const membership = membershipOf(entry, adapted.snapshot.nodes);
       for (const node of adapted.snapshot.nodes) {
         args.validateNode?.(entry.path, node);
       }
       entry.state = adapted;
       entry.hasIdentityError = false;
-      updateMembership(entry, adapted.snapshot.nodes);
+      entry.membership = membership;
     } catch (cause) {
       // Duplicate or malformed row identity makes lookup and mutation unsafe.
       // Preserve the last usable snapshot as an error state and disable writes.
@@ -367,23 +371,23 @@ export function createSourceRegistry(args: {
     });
   }
 
-  function updateMembership(entry: SourceEntry, nodes: readonly TreeNode[]) {
-    const previous = new Map(entry.membership);
-    const present = new Map(nodes.map((node, index) => [node.rowKey, index]));
-    for (const [rowKey, membership] of previous) {
-      entry.membership.set(rowKey, {
-        generation: membership.generation,
-        index: present.get(rowKey),
-      });
-    }
-    for (const [rowKey, index] of present) {
-      const old = previous.get(rowKey);
-      entry.membership.set(rowKey, {
+  // The membership of `nodes`: each row keeps its generation if it was
+  // present before, and a row new to the level gets a new one. Throws on a
+  // duplicate key, the registry's one check of row identity, which every
+  // source's rows pass through. A missing or empty key throws too.
+  function membershipOf(
+    entry: SourceEntry,
+    nodes: readonly TreeNode[],
+  ): Map<RowKey, RowMembership> {
+    return indexRowKeys(
+      nodes,
+      `GridRuntime: rows at path "${entry.path}"`,
+      (rowKey, index) => ({
         generation:
-          old?.index !== undefined ? old.generation : ++membershipGeneration,
+          entry.membership.get(rowKey)?.generation ?? ++membershipGeneration,
         index,
-      });
-    }
+      }),
+    );
   }
 
   // `next` is the state the source published. Each publish is handled with
@@ -674,8 +678,7 @@ export function createSourceRegistry(args: {
   }
 
   function membershipGenerationFor(path: GridPath, rowKey: RowKey) {
-    const membership = entries.get(path)?.membership.get(rowKey);
-    return membership?.index !== undefined ? membership.generation : undefined;
+    return entries.get(path)?.membership.get(rowKey)?.generation;
   }
 
   // The cached node of a row the level's snapshot holds, and its position,
@@ -768,21 +771,6 @@ function snapshotSourceState(
     snapshot: snapshotFor(state.snapshot),
     ...(state.error ? { error: state.error } : {}),
   });
-}
-
-function assertUniqueNodeKeys(
-  nodes: readonly TreeNode[],
-  path: GridPath,
-): void {
-  const seen = new Set<RowKey>();
-  for (const node of nodes) {
-    if (seen.has(node.rowKey)) {
-      throw new Error(
-        `GridRuntime: duplicate TreeNode.rowKey "${node.rowKey}" at path "${path}".`,
-      );
-    }
-    seen.add(node.rowKey);
-  }
 }
 
 function missingSourceError(path: GridPath): Error {

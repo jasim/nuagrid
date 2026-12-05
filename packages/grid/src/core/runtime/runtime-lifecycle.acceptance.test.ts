@@ -450,6 +450,38 @@ describe("runtime lifecycle acceptance", () => {
     expect(server.commit).not.toHaveBeenCalled();
   });
 
+  // The registry is the one check of row keys for every source, so a
+  // misbehaving source's row without a key is caught there too, before the
+  // displayed rows are derived from it.
+  it("rejects a snapshot with a row that has no key as an identity error", () => {
+    const server = mutableSource(flatNodes());
+    let broken = false;
+    const keyless = flatNodes();
+    keyless[1] = { ...keyless[1], rowKey: undefined as unknown as string };
+    const runtime = createGridRuntime({
+      schema: flatSchema,
+      dataSource: harnessDataSource(flatPath, () => server, {
+        extendLevel: (_path, source) => ({
+          ...source,
+          state: (): LevelSourceState => {
+            const state = source.state();
+            return broken
+              ? { status: "ready", snapshot: { ...state.snapshot, nodes: keyless } }
+              : state;
+          },
+        }),
+      }),
+    });
+    const priorRows = runtime.root.displayedRows();
+    broken = true;
+    server.publish(flatNodes().map((node) => ({ ...node })));
+
+    const adapted = runtime.root.data.state();
+    expect(adapted.status).toBe("refreshError");
+    expect(adapted.error?.message).toContain("TreeNode.rowKey is required");
+    expect(runtime.root.displayedRows()).toBe(priorRows);
+  });
+
   it("classifies an identity error by whether the level has loaded, not by its row count", () => {
     const server = mutableSource([]);
     let broken = false;
