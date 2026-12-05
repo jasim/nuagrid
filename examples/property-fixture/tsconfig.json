@@ -1,0 +1,27 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "customConditions": [
+      "nuagrid:source"
+    ],
+    "paths": {
+      "@nuagrid/grid": ["../../packages/grid/src/index.ts"],
+      "@nuagrid/grid/column-preset": ["../../packages/grid/src/column-preset/index.ts"],
+      "@nuagrid/grid/lookup": ["../../packages/grid/src/lookup/index.ts"],
+      "@nuagrid/grid/lookup/react": ["../../packages/grid/src/lookup/react/index.ts"]
+    },
+    "jsx": "react-jsx",
+    "strict": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "resolveJsonModule": true
+  },
+  "include": [
+    "src",
+    "shared",
+    "vite.config.ts"
+  ]
+}

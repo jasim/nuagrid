@@ -1,0 +1,29 @@
+{
+  "_comment": "Fixed paste texts. Action arguments are stored in the trace and must be equal on replay, so paste text comes from this list: one paste action per entry. Single values, rows, columns, blocks, a trailing newline, one block larger than most selections, and three the clipboard format (copy/tsv.ts) documents: a quoted field with a doubled quote, `\\r\\n` line breaks, and a trailing tab (an empty last field). `records`: hand-written, one per entry of `texts` in the same order: the rows and fields each text stands for (the trailing line break of \"r1\\ts\\t3\\nr2\\n\" ends its last row, it adds none). The data rules compare pasted cells with these, so the spec has no clipboard parser of its own.",
+  "texts": [
+    "x",
+    "42",
+    "a\tb\tc",
+    "1\n2\n3",
+    "p\t1\nq\t2",
+    "r1\ts\t3\nr2\n",
+    "tab\tin\nnew\tline",
+    "1\t2\t3\t4\t5\t6\t7\t8\t9\t10\n1\t2\t3\t4\t5\t6\t7\t8\t9\t10\n1\t2\t3\t4\t5\t6\t7\t8\t9\t10\n1\t2\t3\t4\t5\t6\t7\t8\t9\t10\n1\t2\t3\t4\t5\t6\t7\t8\t9\t10\n1\t2\t3\t4\t5\t6\t7\t8\t9\t10\n1\t2\t3\t4\t5\t6\t7\t8\t9\t10\n1\t2\t3\t4\t5\t6\t7\t8\t9\t10\n1\t2\t3\t4\t5\t6\t7\t8\t9\t10\n1\t2\t3\t4\t5\t6\t7\t8\t9\t10\n1\t2\t3\t4\t5\t6\t7\t8\t9\t10\n1\t2\t3\t4\t5\t6\t7\t8\t9\t10",
+    "\"he said \"\"hi\"\"\"\tz",
+    "a\tb\r\nc\td\r\n",
+    "x\t"
+  ],
+  "records": [
+    [["x"]],
+    [["42"]],
+    [["a", "b", "c"]],
+    [["1"], ["2"], ["3"]],
+    [["p", "1"], ["q", "2"]],
+    [["r1", "s", "3"], ["r2"]],
+    [["tab", "in"], ["new", "line"]],
+    [["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"], ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"], ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"], ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"], ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"], ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"], ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"], ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"], ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"], ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"], ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"], ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]],
+    [["he said \"hi\"", "z"]],
+    [["a", "b"], ["c", "d"]],
+    [["x", ""]]
+  ]
+}

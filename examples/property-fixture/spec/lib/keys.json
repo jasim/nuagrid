@@ -1,0 +1,32 @@
+{
+  "_comment": "Bombadil 0.8.0 PressKey codes (lib/bombadil-browser-keys/src/lib.rs) and the chords the grid acts on. PressKey sends lowercase letters only and no modifiers; chords are synthetic KeyboardEvents (keys.ts), a workaround until https://github.com/antithesishq/bombadil/pull/456 (PressKey modifiers) ships.",
+  "plain": {
+    "Backspace": 8,
+    "Tab": 9,
+    "Enter": 13,
+    "Escape": 27,
+    "Space": 32,
+    "PageUp": 33,
+    "PageDown": 34,
+    "End": 35,
+    "Home": 36,
+    "ArrowLeft": 37,
+    "ArrowUp": 38,
+    "ArrowRight": 39,
+    "ArrowDown": 40,
+    "Delete": 46
+  },
+  "digits": [48, 49, 50, 51, 52, 53, 54, 55, 56, 57],
+  "letters": [65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90],
+  "chords": [
+    { "mods": ["Shift"], "keys": ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"], "where": "grid" },
+    { "mods": ["Ctrl"], "keys": ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"], "where": "grid" },
+    { "mods": ["Meta"], "keys": ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"], "where": "grid" },
+    { "mods": ["Ctrl", "Shift"], "keys": ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"], "where": "grid" },
+    { "mods": ["Meta", "Shift"], "keys": ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"], "where": "grid" },
+    { "mods": ["Shift"], "keys": ["Tab"], "where": "any" },
+    { "mods": ["Shift"], "keys": ["Space"], "where": "grid" },
+    { "mods": ["Ctrl"], "keys": ["Enter"], "where": "editor" },
+    { "mods": ["Meta"], "keys": ["Enter"], "where": "editor" }
+  ]
+}

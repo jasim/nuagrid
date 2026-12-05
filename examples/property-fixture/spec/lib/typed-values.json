@@ -1,0 +1,11 @@
+{
+  "_comment": "TypeText patterns per editor kind, for typing into an open editor. Number includes letters and the empty string, to reach invalid input. Dates are typed as PressKey digits, because TypeText does not change a date input.",
+  "text": { "Regexp": "[a-z ]{0,6}" },
+  "number": { "Regexp": "-?[0-9]{1,4}(\\.[0-9]{1,2})?|[a-z]{1,2}|" },
+  "combobox": { "Regexp": "[a-z]{1,2}" },
+  "numberLabels": {
+    "_comment": "Hand-labelled: what text in a number or currency editor stands for, written from the fixture's point of view, not taken from the grid's parser. `number`: optional minus, digits, optional decimals, or nothing (clearing). `notNumber`: letters only. Text that matches neither (a digit and a letter mixed, a lone minus, typing appended to a stored value such as 1,234.5) gets no claim.",
+    "number": "^(-?[0-9]+(\\.[0-9]+)?)?$",
+    "notNumber": "^[a-z]+$"
+  }
+}

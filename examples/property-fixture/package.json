@@ -1,0 +1,38 @@
+{
+  "name": "@nuagrid/property-fixture",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "The page Bombadil property tests run against, and the specs and run script that drive it.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview --port 4600 --strictPort",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p spec && tsc --noEmit -p scripts",
+    "test": "node --experimental-strip-types --test \"scripts/*-check.mts\"",
+    "property:dev": "vite --port 4601 --strictPort",
+    "property:test": "node scripts/property.mjs test",
+    "property:fuzz": "node scripts/property.mjs fuzz",
+    "property:reproduce": "node scripts/property.mjs reproduce",
+    "property:shrink": "node scripts/property.mjs shrink",
+    "property:inspect": "node scripts/property.mjs inspect",
+    "property:trace": "node scripts/property.mjs trace"
+  },
+  "dependencies": {
+    "@nuagrid/grid": "workspace:*",
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7"
+  },
+  "devDependencies": {
+    "@antithesishq/bombadil": "0.8.1",
+    "@puppeteer/browsers": "3.2.7",
+    "@types/node": "^26.0.1",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.0.3",
+    "axe-core": "4.10.3",
+    "fast-check": "4.10.3",
+    "typescript": "^6.0.3",
+    "vite": "^8.1.0"
+  }
+}

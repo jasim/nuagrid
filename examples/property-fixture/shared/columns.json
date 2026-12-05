@@ -1,0 +1,59 @@
+{
+  "comment": "The test page's columns for each level, in schema order (tabular presentation). 'groupBy' and 'aggregates' make a shape's root level grouped by the in-memory source (source=memory only), and give columns a group aggregate. The page builds its columns from this file and the specs read the same file, so the two cannot drift apart. The row-selection column '__row_selection' is prepended only under presets with stored row selection; 'treeColumn' and 'expansionColumn' name the column carrying the tree indent or the child-level caret for the shapes that have one. Every column except 'id' is editable. 'cardTitle' is the column with meta.cardRole 'title', moved first in cards.",
+  "rowSelectionColumn": "__row_selection",
+  "cardTitle": "name",
+  "selectOptions": [
+    { "value": 1, "label": "red" },
+    { "value": 2, "label": "green" },
+    { "value": 3, "label": "blue" },
+    { "value": 4, "label": "amber" },
+    { "value": 5, "label": "violet" }
+  ],
+  "levels": {
+    "items": {
+      "columns": [
+        { "id": "id", "name": "Id", "kind": "identifier", "editable": false },
+        { "id": "name", "name": "Name", "kind": "text", "editable": true },
+        { "id": "qty", "name": "Qty", "kind": "number", "editable": true },
+        { "id": "price", "name": "Price", "kind": "currency", "editable": true },
+        { "id": "due", "name": "Due", "kind": "date", "editable": true },
+        { "id": "color", "name": "Color", "kind": "select", "editable": true },
+        { "id": "done", "name": "Done", "kind": "boolean", "editable": true }
+      ]
+    },
+    "lines": {
+      "columns": [
+        { "id": "id", "name": "Id", "kind": "identifier", "editable": false },
+        { "id": "name", "name": "Name", "kind": "text", "editable": true },
+        { "id": "qty", "name": "Qty", "kind": "number", "editable": true },
+        { "id": "price", "name": "Price", "kind": "currency", "editable": true },
+        { "id": "due", "name": "Due", "kind": "date", "editable": true },
+        { "id": "color", "name": "Color", "kind": "select", "editable": true },
+        { "id": "done", "name": "Done", "kind": "boolean", "editable": true }
+      ]
+    },
+    "notes": {
+      "columns": [
+        { "id": "id", "name": "Id", "kind": "identifier", "editable": false },
+        { "id": "name", "name": "Name", "kind": "text", "editable": true },
+        { "id": "qty", "name": "Qty", "kind": "number", "editable": true },
+        { "id": "price", "name": "Price", "kind": "currency", "editable": true },
+        { "id": "due", "name": "Due", "kind": "date", "editable": true },
+        { "id": "color", "name": "Color", "kind": "select", "editable": true },
+        { "id": "done", "name": "Done", "kind": "boolean", "editable": true }
+      ]
+    }
+  },
+  "rootLevel": "items",
+  "shapes": {
+    "flat": { "levels": ["items"] },
+    "empty": { "levels": ["items"] },
+    "single": { "levels": ["items"] },
+    "ledger": { "levels": ["items"] },
+    "tree-deep": { "levels": ["items"], "treeColumn": "name", "parentKeyField": "parent_id" },
+    "tree-wide": { "levels": ["items"], "treeColumn": "name", "parentKeyField": "parent_id" },
+    "tree-mixed": { "levels": ["items"], "treeColumn": "name", "parentKeyField": "parent_id" },
+    "nested": { "levels": ["items", "lines", "notes"], "expansionColumn": "name", "childLevels": { "items": ["lines"], "lines": ["notes"] } },
+    "grouped": { "levels": ["items"], "groupBy": ["color"], "aggregates": { "qty": "sum" } }
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "comment": "The extra columns the test page adds with `columns=extended`, appended after the columns of shared/columns.json on every level, in this order. The page builds them from this file and the specs read the same file. 'owner' is a foreign-key column whose search lookup answers asynchronously, like a server (`lookupLatency` ms per call, `latency` instead when the page has one); its labels are known at once; 'status' is a static lookup column. Each has disabled entries and one label two entries share ('kim', 'twin'), for the paste rules of bug 12 (owner question 14f). Values are never equal to another entry's label. Rows draw their value from `entries` (disabled ones too, as archived data would hold) or null, by a hash of the row key, so the base columns' values do not change.",
+  "columns": [
+    { "id": "owner", "name": "Owner", "kind": "foreignKey", "editable": true },
+    { "id": "status", "name": "Status", "kind": "lookupValue", "editable": true }
+  ],
+  "lookupLatency": 40,
+  "entries": {
+    "owner": [
+      { "value": 1, "label": "ann" },
+      { "value": 2, "label": "bob" },
+      { "value": 3, "label": "cy" },
+      { "value": 4, "label": "dee" },
+      { "value": 5, "label": "eve" },
+      { "value": 6, "label": "fay" },
+      { "value": 7, "label": "gus" },
+      { "value": 8, "label": "hal", "disabled": true },
+      { "value": 9, "label": "ivy" },
+      { "value": 10, "label": "kim" },
+      { "value": 11, "label": "kim" },
+      { "value": 12, "label": "max", "disabled": true }
+    ],
+    "status": [
+      { "value": "st-open", "label": "open" },
+      { "value": "st-review", "label": "review" },
+      { "value": "st-closed", "label": "closed" },
+      { "value": "st-held", "label": "held", "disabled": true },
+      { "value": "st-twin-a", "label": "twin" },
+      { "value": "st-twin-b", "label": "twin" },
+      { "value": "st-old", "label": "retired", "disabled": true }
+    ]
+  }
+}

@@ -1,0 +1,26 @@
+/* The page around the grid. No web fonts, no theme switch. */
+
+body {
+  background: var(--nua-surface);
+  color: var(--nua-fg);
+  font-family: system-ui, sans-serif;
+  margin: 0;
+}
+
+main {
+  padding: 12px 16px;
+}
+
+.fixture-controls {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.fixture-error {
+  border: 1px solid currentColor;
+  padding: 8px;
+  white-space: pre-wrap;
+}

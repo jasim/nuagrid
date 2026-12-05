@@ -1,0 +1,4 @@
+{
+  "_comment": "Fixed filter terms for the default filter action (actions.ts). Action arguments are stored in the trace and must be equal on replay, so terms come from a fixed list. Short fragments that match many names, one term that matches nothing, and the empty string, which clears the filter. The runnable specs mix these in through the `filter` action (all.ts and the specs that import it) beside the seeded words of shared/words.json (`wordFilter`, 09-extra.ts).",
+  "terms": ["a", "e", "an", "or", "ing", "zzqx-no-match", ""]
+}

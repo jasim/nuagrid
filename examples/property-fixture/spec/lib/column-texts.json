@@ -1,0 +1,99 @@
+{
+  "_comment": "Fixed inputs for the column-type actions (lib/column-types-actions.ts); action arguments must be equal on replay. `paste`: texts pasted while the cursor is on a date, select, boolean or lookup column (column order: due, color, done, then owner, status with columns=extended). They name entries by label and by value, disabled entries (hal, max, held, retired), labels two entries share (kim, twin), and text that names nothing, mixed with valid fields so the rest of the paste is written; dates valid and invalid. `search`: text typed into an open select or lookup editor. `dates`: values set on an open date editor's input; the browser keeps only a valid date, so an invalid one empties it.",
+  "paste": [
+    "open",
+    "held",
+    "twin",
+    "nobody",
+    "st-review",
+    "open\nheld\nclosed\ntwin",
+    "retired\nreview",
+    "nobody\topen",
+    "kim\treview",
+    "hal\ttwin",
+    "ann\tclosed",
+    "10\tst-open",
+    "max\tretired",
+    "bob\nkim\nhal\n3",
+    "green\tfalse\tann\topen",
+    "teal\ttrue\tnobody\tclosed",
+    "3\tno",
+    "2026-07-04",
+    "2026-02-30\tred",
+    "tomorrow\tblue",
+    "2026-07-04\tblue\ttrue\tbob\tclosed",
+    "2026-13-01\nnot a date\n2024-02-29",
+    "maybe\tdee\theld"
+  ],
+  "search": [
+    "k",
+    "kim",
+    "hal",
+    "an",
+    "tw",
+    "twin",
+    "held",
+    "re",
+    "o",
+    "zz",
+    "e"
+  ],
+  "dates": [
+    "2026-03-04",
+    "2024-02-29",
+    "2026-02-30",
+    "2026-13-01",
+    ""
+  ],
+  "pasteOutcomes": {
+    "_comment": "What each pasted field must do to the cell it lands on, written by hand from the fixture's entries (shared/columns.json, shared/extended-columns.json) and the owner's rulings, not computed: `values` maps a field to the value the cell must then hold; `unchecked` lists fields with no ruling for that column (yes/no words other than the `true`/`false` copy writes); every other field in `paste` must leave the cell unchanged (it names no entry, a disabled entry or a label two entries share, or is not a date). `needsLoad` lists owner names that match only once the owner search has loaded (owner question 23); `10` and `3` match by value at once.",
+    "color": {
+      "values": {
+        "red": 1,
+        "green": 2,
+        "blue": 3,
+        "3": 3
+      }
+    },
+    "status": {
+      "values": {
+        "open": "st-open",
+        "review": "st-review",
+        "closed": "st-closed",
+        "st-review": "st-review",
+        "st-open": "st-open"
+      }
+    },
+    "owner": {
+      "values": {
+        "ann": 1,
+        "bob": 2,
+        "dee": 4,
+        "10": 10,
+        "3": 3
+      },
+      "needsLoad": [
+        "ann",
+        "bob",
+        "dee"
+      ]
+    },
+    "done": {
+      "values": {
+        "true": true,
+        "false": false
+      },
+      "unchecked": [
+        "no",
+        "3",
+        "10"
+      ]
+    },
+    "due": {
+      "values": {
+        "2026-07-04": "2026-07-04",
+        "2024-02-29": "2024-02-29"
+      }
+    }
+  }
+}

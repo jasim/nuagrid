@@ -1,0 +1,8 @@
+{
+  "comment": "Every word the seeded data generator puts in a text cell. ASCII, lower case, so sort order and matching do not depend on the browser's locale. A name cell is two words joined by one space. The runnable specs' filter action (wordFilter in spec/lib/09-extra.ts) draws its terms from here, so filters match real rows.",
+  "words": [
+    "alder", "birch", "cedar", "delta", "ember", "fjord", "grove", "heron",
+    "inlet", "juniper", "kestrel", "larch", "maple", "nectar", "oriole", "pebble",
+    "quartz", "raven", "sable", "thistle", "umber", "vale", "willow", "yarrow"
+  ]
+}

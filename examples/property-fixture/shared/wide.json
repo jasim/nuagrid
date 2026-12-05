@@ -1,0 +1,5 @@
+{
+  "comment": "`wide=N` (src/wide.ts): generated columns w007, w008, ... appended to every level up to N columns in all. Column i (from 7) has kind kinds[(i - 7) % kinds.length]. The specs read this file to know each generated column's kind.",
+  "baseColumns": 7,
+  "kinds": ["text", "number", "date", "select", "currency", "boolean"]
+}
