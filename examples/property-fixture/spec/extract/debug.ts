@@ -186,3 +186,24 @@ export function writeCount(window: Window): number {
   }
   return n;
 }
+
+/**
+ * The guard for "the rows may have changed because of a write", the one
+ * place it is defined: `writeCount` plus the commits the data source's
+ * adapter answered (`__nuagridHost.sourceCommitAnswers()`, src/host.ts).
+ * Rows change when a write is made and again when its commit comes back: a
+ * draft becomes a data row under its saved key, a refused remove shows its
+ * row again, an answered set shows the answer's value
+ * (packages/grid/src/core/sync/DESIGN.md, the `apply` table and "A snapshot
+ * marks a draft by its row kind"). Rules that mean "a write was made" use
+ * `writeCount`. Only equality across reads means anything.
+ */
+export function rowsEpoch(window: Window): number {
+  let n = writeCount(window);
+  try {
+    n += Number((window as unknown as { __nuagridHost?: { sourceCommitAnswers?: () => number } }).__nuagridHost?.sourceCommitAnswers?.() ?? 0);
+  } catch {
+    // no recorder to read
+  }
+  return n;
+}

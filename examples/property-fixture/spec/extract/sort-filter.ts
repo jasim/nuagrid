@@ -24,7 +24,7 @@ import { WIDE_COLUMNS } from "../lib/values.ts";
 import { SEL, levelRoots, ownedBy, pathOf } from "../lib/dom.ts";
 import { readPageSize } from "../../shared/scenario.ts";
 import { levelFull } from "./core.ts";
-import { writeCount } from "./debug.ts";
+import { rowsEpoch } from "./debug.ts";
 
 const MAX_OFFENDERS = 3;
 const MEMORY_KEY = "__nuagridSpec08";
@@ -145,11 +145,11 @@ type LevelMemory = {
   seenReady: boolean;
   /** Last state's filter, sort and data ids. */
   prevFilter: string | null;
-  lastUnfiltered: { ids: string[]; sort: string; writes: number; collapsed: Set<string>; groups: string } | null;
+  lastUnfiltered: { ids: string[]; sort: string; rowsEpoch: number; collapsed: Set<string>; groups: string } | null;
   /** Taken when a filter is set: the unfiltered state before it. */
-  beforeFilter: { ids: string[]; sort: string; writes: number; collapsed: Set<string>; groups: string } | null;
+  beforeFilter: { ids: string[]; sort: string; rowsEpoch: number; collapsed: Set<string>; groups: string } | null;
   /** A round trip to check at the next settled state with no filter. */
-  pendingClear: { ids: string[]; sort: string; writes: number; collapsed: Set<string>; groups: string } | null;
+  pendingClear: { ids: string[]; sort: string; rowsEpoch: number; collapsed: Set<string>; groups: string } | null;
   /** Last settled state sorted by exactly one column (direction reversal). */
   lastSingle: SingleSort | null;
   /**
@@ -164,7 +164,7 @@ type SingleSort = {
   colId: string;
   direction: "asc" | "desc";
   setHash: string;
-  writes: number;
+  rowsEpoch: number;
   filter: string | null;
   /** Per parent group, the data-row ids in displayed order. */
   groups: Map<string, string[]>;
@@ -174,13 +174,8 @@ type SingleSort = {
 
 type Memory = {
   levels: Map<string, LevelMemory>;
-  /**
-   * `writeCount` (extract/debug.ts): it grows with every write the grid
-   * makes (the counting data source, when it is made) and every op that
-   * reaches the data source's adapter (the test page's recorder,
-   * src/host.ts), whatever the grid reports.
-   */
-  writes: number;
+  /** `rowsEpoch` (extract/debug.ts) at this read. */
+  rowsEpoch: number;
   checks: Record<string, number>;
 };
 
@@ -188,7 +183,7 @@ function memoryOf(window: Window): Memory {
   const w = window as unknown as Record<string, Memory | undefined>;
   let m = w[MEMORY_KEY];
   if (!m) {
-    m = { levels: new Map(), writes: 0, checks: {} };
+    m = { levels: new Map(), rowsEpoch: 0, checks: {} };
     w[MEMORY_KEY] = m;
   }
   return m;
@@ -268,7 +263,7 @@ export type SortFilterLevel = {
 export type SortFilterDigest = {
   source: string;
   paged: boolean;
-  writes: number;
+  rowsEpoch: number;
   levels: Record<string, SortFilterLevel>;
   checks: Record<string, number>;
   errors: string[];
@@ -289,7 +284,7 @@ export const sortFilter = extract((state: State): JSON => {
     const errors: string[] = [];
     let levels: Level[] = [];
     try {
-      m.writes = writeCount(window);
+      m.rowsEpoch = rowsEpoch(window);
       levels = bridge.runtime() === "live" ? bridge.levels() : [];
     } catch (e) {
       errors.push("bridge: " + String(e));
@@ -383,11 +378,11 @@ export const sortFilter = extract((state: State): JSON => {
         }
         const prev = mem.lastSingle;
         if (prev && prev.colId === s0.colId && prev.direction !== s0.direction && prev.setHash === setKey &&
-          prev.writes === m.writes && prev.filter === filter && !holdsText(data, s0.colId)) {
+          prev.rowsEpoch === m.rowsEpoch && prev.filter === filter && !holdsText(data, s0.colId)) {
           count(m, "reversal");
           reversal = reversed(prev, groupsNow, values);
         }
-        mem.lastSingle = { colId: s0.colId, direction: s0.direction, setHash: setKey, writes: m.writes, filter, groups: groupsNow, values };
+        mem.lastSingle = { colId: s0.colId, direction: s0.direction, setHash: setKey, rowsEpoch: m.rowsEpoch, filter, groups: groupsNow, values };
       }
 
       // Soundness, with a filter set (spec-local rule, `matcherFor`). Flat:
@@ -557,7 +552,7 @@ export const sortFilter = extract((state: State): JSON => {
           mem.pendingClear = null;
           // Row grouping: a regroup or a group collapsed or expanded while
           // the filter was on reshapes the rows the clear brings back.
-          if (before.sort === sk && before.writes === m.writes && !paged && before.groups === groupsKey) {
+          if (before.sort === sk && before.rowsEpoch === m.rowsEpoch && !paged && before.groups === groupsKey) {
             if (!isTree) {
               count(m, "roundTrip");
               const was = before.ids.join("\n");
@@ -574,7 +569,7 @@ export const sortFilter = extract((state: State): JSON => {
         }
         mem.beforeFilter = null;
         // Only a settled state is a baseline: a loading level has no rows yet.
-        mem.lastUnfiltered = settled ? { ids, sort: sk, writes: m.writes, collapsed, groups: groupsKey } : null;
+        mem.lastUnfiltered = settled ? { ids, sort: sk, rowsEpoch: m.rowsEpoch, collapsed, groups: groupsKey } : null;
       } else {
         if (mem.prevFilter === null) mem.beforeFilter = mem.lastUnfiltered;
         mem.pendingClear = null;
@@ -613,8 +608,8 @@ export const sortFilter = extract((state: State): JSON => {
     for (const path of Array.from(m.levels.keys())) {
       if (!out[path]) m.levels.delete(path);
     }
-    return { source, paged, writes: m.writes, levels: out, checks: { ...m.checks }, errors } as unknown as JSON;
+    return { source, paged, rowsEpoch: m.rowsEpoch, levels: out, checks: { ...m.checks }, errors } as unknown as JSON;
   } catch (e) {
-    return { source: "?", paged: false, writes: 0, levels: {}, checks: {}, errors: ["sortFilter: " + String(e)] };
+    return { source: "?", paged: false, rowsEpoch: 0, levels: {}, checks: {}, errors: ["sortFilter: " + String(e)] };
   }
 });

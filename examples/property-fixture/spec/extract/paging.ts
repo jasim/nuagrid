@@ -18,13 +18,10 @@
 // The debug bridge is used only where the screen has no plain equivalent:
 // the level's sort and filter (to group pages into walks) and the raw values
 // of the formatted columns (`qty`, `price`, `color`, `done`), compared with
-// the server's stored values. The write count (to tell when stored rows may
-// have moved) is `writeCount` (extract/debug.ts): the writes the grid made
-// (the counting data source) and the ops that reached the data source's
-// adapter (`__nuagridHost.sourceWriteSeq()`, src/host.ts). The insert log (`window.__nuagridFixtureInserts`,
-// src/insert-log.ts) says when a row insert is still unanswered or was
-// answered since the previous state: an insert is a write until its answer
-// lands, as the grid adds the saved row then. The fake server's ledger
+// the server's stored values. Whether stored rows may have moved because of
+// a write is `rowsEpoch` (extract/debug.ts). The insert log
+// (`window.__nuagridFixtureInserts`, src/insert-log.ts) says when a row
+// insert is still unanswered (below). The fake server's ledger
 // (`window.__nuagridFixtureServer`) gates the row comparison (below).
 //
 // The rows a filtered walk must show are the stored rows the spec-local filter
@@ -59,7 +56,7 @@ import type { JSON } from "@antithesishq/bombadil";
 import columnsJson from "../../shared/columns.json";
 import { SEL, colIdOf, levelRoots, ownedBy, pathOf, rowIdOf, rowsOfLevel } from "../lib/dom.ts";
 import { levelOrder } from "./core.ts";
-import { writeCount } from "./debug.ts";
+import { rowsEpoch } from "./debug.ts";
 import { matcherFor } from "./sort-filter.ts";
 import { currentRuntimeId } from "./lifecycle.ts";
 import { nothingOnTop } from "../lib/nothing-on-top.ts";
@@ -91,9 +88,8 @@ type Memory = {
   prev: {
     keys: string[];
     query: string;
-    writes: number;
-    /** Row inserts the data source had answered (the insert log). */
-    insertsAnswered: number;
+    /** `rowsEpoch` (extract/debug.ts) at that read. */
+    rowsEpoch: number;
     cursorRow: string | null;
     cursorCol: string | null;
     settled: boolean;
@@ -199,13 +195,11 @@ function read(state: State): PagingDigest | null {
   const m = memoryOf(window, probe.generation);
   const errors: string[] = [];
 
-  // ---- Bridge: grouping key, formatted columns' values. Write count:
-  // writes made (the counting data source) and writes that reached the
-  // source (the test page's recorder), `writeCount`.
+  // ---- Bridge: grouping key, formatted columns' values. `rowsEpoch`.
   const bridge = (window as unknown as { __nuagridDebug?: Bridge }).__nuagridDebug;
   let level: BridgeLevel | undefined;
   if (bridge && bridge.runtime() === "live") level = bridge.levels().find((l) => l.path === rootPath);
-  const writes = writeCount(window);
+  const epochNow = rowsEpoch(window);
   // Under a declared row window (README, "Windowed rules") the page's rows
   // are the root level's displayed data rows (the bridge's), mounted or not;
   // the screen holds a window of them. Otherwise the page's rows are the
@@ -260,7 +254,6 @@ function read(state: State): PagingDigest | null {
   // the call, and the grid adds the saved row when the answer comes, so a
   // page fetched while an insert is unanswered is not after that write.
   let insertPending = false;
-  let insertsAnswered = 0;
   // Only the inserts of the grid on screen count: records stamped with
   // `currentRuntimeId` (extract/lifecycle.ts, mounted and not disposed).
   // Each remount makes a new runtime with a new fake server and probe
@@ -281,7 +274,6 @@ function read(state: State): PagingDigest | null {
   for (const r of insertLog ? insertLog.all() : []) {
     if (r.runtime !== runtimeId) continue;
     if (r.status === "pending") insertPending = true;
-    else insertsAnswered += 1;
     if (r.path === rootPath && r.savedKey !== null) savedKeys.add(r.savedKey);
   }
   // Nothing on top (`nothingOnTop`, lib/nothing-on-top.ts): rows are compared
@@ -291,7 +283,7 @@ function read(state: State): PagingDigest | null {
   const server = (window as unknown as { __nuagridFixtureServer: PagingServer }).__nuagridFixtureServer;
   const rootKey = server.levelKey(rootPath);
   const caughtUp = nothingOnTop(server.ledger(0), rootKey, server.level(rootKey));
-  if (pending || insertPending || (m.prev && (m.prev.writes !== writes || m.prev.insertsAnswered !== insertsAnswered))) {
+  if (pending || insertPending || (m.prev && m.prev.rowsEpoch !== epochNow)) {
     m.dirtyStart = probe.fetchStarts;
   }
   const fresh = latest !== null && latest.start > m.dirtyStart;
@@ -311,10 +303,10 @@ function read(state: State): PagingDigest | null {
       " for page " + latest.page;
   }
 
-  // ---- Walk: pages seen on screen under one query and write count.
+  // ---- Walk: pages seen on screen under one query and `rowsEpoch`.
   let walk: string | null = null;
   if (settled && latest && fresh && latest.page === page && level) {
-    const wk = query + "|" + writes;
+    const wk = query + "|" + epochNow;
     let w = m.walks.get(wk);
     if (!w || w.total !== latest.totalCount) {
       w = { total: latest.totalCount, pages: new Map(), completed: false };
@@ -381,7 +373,7 @@ function read(state: State): PagingDigest | null {
   let turnRange: string | null = null;
   let turnSelection: string | null = null;
   const action = state.lastAction;
-  if (prev && n > 0 && prev.keys.length > 0 && prev.query === query && prev.writes === writes &&
+  if (prev && n > 0 && prev.keys.length > 0 && prev.query === query && prev.rowsEpoch === epochNow &&
     !refreshing && latest && latest.page === page && keys.every((k) => prev.keys.indexOf(k) < 0)) {
     // The boundary call whose load brought these rows: the latest fetch's tag,
     // or, when that fetch is untagged (a re-sent fetch, or a later load the
@@ -478,7 +470,7 @@ function read(state: State): PagingDigest | null {
   // the root is neither refreshing nor showing the error band.
   const failureUnshown = probe.lastFailedStart === probe.fetchStarts && probe.fetchStarts > 0 && band !== "error" && !refreshing;
 
-  m.prev = { keys, query, writes, insertsAnswered, cursorRow: cursorIndex >= 0 ? cursorRow : null, cursorCol, settled };
+  m.prev = { keys, query, rowsEpoch: epochNow, cursorRow: cursorIndex >= 0 ? cursorRow : null, cursorCol, settled };
 
   const lb = probe.boundary.length ? probe.boundary[probe.boundary.length - 1] : null;
   return {

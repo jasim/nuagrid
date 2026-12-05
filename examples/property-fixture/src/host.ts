@@ -54,6 +54,10 @@ const sourceWrites: SourceWrite[] = [];
 let sourceSeq = 0;
 // Commits sent to the newest recording adapter and not yet answered.
 let commitsOut = 0;
+// Commits the adapter answered (its results came back, or it threw or
+// rejected), counted before the grid acts on the answer, whichever recording
+// adapter made them. For `sourceCommitAnswers`.
+let commitAnswers = 0;
 
 function recordWrite(entry: Omit<SourceWrite, "seq">): void {
   sourceWrites.push({ seq: ++sourceSeq, ...entry });
@@ -122,6 +126,7 @@ function recordingLevel(level: AdapterLevel, path: GridPath, store: Map<string, 
             const mine = store === held;
             if (mine) commitsOut++;
             return andThen(callCommit(commit, ops), (results) => {
+              commitAnswers++;
               if (mine && store === held) {
                 commitsOut--;
                 results.forEach((r, i) => heldAnswer(path, ops[i]!, r));
@@ -206,6 +211,8 @@ export type FixtureHostApi = {
   readonly capabilitiesFor: typeof capabilitiesFor;
   /** The last write that reached the data source's adapter, numbered from 1 (0: none yet). */
   sourceWriteSeq(): number;
+  /** Commits the data source's adapter answered so far (results back, or it threw or rejected). */
+  sourceCommitAnswers(): number;
   /**
    * Writes that reached the data source's adapter after `seq`, oldest first (see `SourceWrite`). Only the last
    * `MAX_SOURCE_WRITES` are kept: fewer than `sourceWriteSeq() - seq` come
@@ -259,6 +266,7 @@ export function installHost(): FixtureHost {
     rowKeyOfRowId,
     capabilitiesFor,
     sourceWriteSeq: () => sourceSeq,
+    sourceCommitAnswers: () => commitAnswers,
     sourceWritesSince: (seq: number) => sourceWrites.filter((w) => w.seq > seq),
     sourceCommitsOut: () => commitsOut,
     sourceValue,

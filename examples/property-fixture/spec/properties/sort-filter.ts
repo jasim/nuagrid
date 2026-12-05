@@ -88,7 +88,7 @@ export function isFilterAction(a: NormalAction): boolean {
 
 /**
  * Compares the state before an action with the state after it, when the
- * action matches and nothing wrote rows in between (any write, any level)
+ * action matches, `rowsEpoch` (extract/debug.ts) did not move in between
  * and the document is the same.
  */
 function across(
@@ -105,7 +105,7 @@ function across(
       const dAfter = debug.current as Record<string, any> | null;
       if (!before || !after || !dBefore || !dAfter) return true;
       if (epoch.current !== epochBefore || !matches(currentAction())) return true;
-      if (before.writes !== after.writes) return true;
+      if (before.rowsEpoch !== after.rowsEpoch) return true;
       return check(before, after, dBefore, dAfter, editorBefore);
     });
   });
@@ -323,9 +323,8 @@ export const filterIsSubset = always(everyLevel((l) => l.unknownIds.length === 0
  *
  * Flat: clearing the filter restores the data-row sequence
  * from before it was set. Tree: a row displayed and collapsed throughout
- * keeps its collapse. Both only when no write was made in between (a cell
- * change, row insert or remove the data source received: the test page's
- * recorder, `sourceWriteSeq`) and the sort is the same.
+ * keeps its collapse. Both only when `rowsEpoch` (extract/debug.ts) did not
+ * move in between and the sort is the same.
  */
 export const filterRoundTrip = always(everyLevel((l) => l.roundTrip === null && l.collapseLost.length === 0));
 

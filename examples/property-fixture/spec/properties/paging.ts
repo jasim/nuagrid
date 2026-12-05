@@ -75,8 +75,8 @@ export const pageShowsFetchedRows = always(holds((d) => d.rows === null));
  *   user who walks forward and back to it.
  *
  * Screen against screen, and against the rows the server holds. Per sort,
- * filter and write count, the rows each settled page shows (pages fetched
- * after the last write only): a page seen again shows the same rows in the
+ * filter and `rowsEpoch` (extract/debug.ts), the rows each settled page
+ * shows (pages fetched after it last moved only): a page seen again shows the same rows in the
  * same order; no row shows on two pages; once every page from 0 to the last
  * has shown, they hold the server's total in distinct rows, all of them
  * rows the server holds, and every stored row that should show: with no
@@ -97,7 +97,7 @@ export const pageWalkShowsEveryRowOnce = always(holds((d) => d.walk === null));
  *   leave it on a row that left, or move it to another column.
  *
  * On screen (`data-cell-status`), on the first state whose rows share none
- * with the previous state's (same sort, filter and write count), when a
+ * with the previous state's (same sort, filter and `rowsEpoch`), when a
  * cursor was on the root and the state's action could not move it (Wait, a
  * page button, Retry, or the key that made the boundary call). Which row of
  * the page a plain turn picks is not judged here (owner question 3 and open
