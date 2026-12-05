@@ -9,3 +9,5 @@ dist/
 .idea/
 .vscode/
 *.log
+.playwright-mcp
+.claude/launch.json

@@ -8,3 +8,6 @@ packages:
 allowBuilds:
   esbuild: true
   sharp: true
+
+minimumReleaseAgeExclude:
+  - '@antithesishq/bombadil@0.8.1'

@@ -17,8 +17,8 @@ Run these from the repository root.
 | Command | What it does |
 | --- | --- |
 | `pnpm build` | Builds `@nuagrid/grid` into `packages/grid/dist` |
-| `pnpm typecheck` | Type-checks the package and the example |
-| `pnpm test` | Runs the package's tests (Vitest) |
+| `pnpm typecheck` | Type-checks the package, the plain Vite example and the property fixture (its specs and check scripts too) |
+| `pnpm test` | Runs every workspace package's `test` script: the package's Vitest tests and the property fixture's check scripts |
 | `pnpm bench` | Runs one quick runtime benchmark (see below) |
 | `pnpm example:dev` | Starts the plain Vite example; it reads the grid's source |
 | `pnpm example:build` | Builds the grid, then the example against `dist/` |
@@ -142,7 +142,7 @@ Write commit subjects as `<area>: <what changed>`, for example
 should see also needs a changeset (`pnpm changeset`); see
 [PUBLISHING.md](PUBLISHING.md).
 
-## Importing history from Sapporta
+## History from Sapporta
 
 The grid was developed in the Sapporta repository until it moved here. The
 move is finished: Sapporta no longer carries the package and depends on
@@ -150,10 +150,7 @@ move is finished: Sapporta no longer carries the package and depends on
 `pnpm package-sources use:local --nuagrid <path>`. Changes to the grid are
 made here, with their changesets here.
 
-`scripts/import-from-sapporta.sh` did the one-time import and is kept for
-reference. It cloned Sapporta, kept the paths the grid lived at
-(`packages/ui/src/{grid,column-preset,lookup}`, `packages/grid`,
-`packages/nuagrid`), renamed them into `packages/grid/` with
-`git-filter-repo`, and fetched the result as the branch
-`import/sapporta-grid`, which was merged into `main`. Running it again finds
-no new grid commits in Sapporta.
+The grid's earlier commits were imported with `git-filter-repo`, which kept
+the paths the grid lived at in Sapporta (`packages/ui/src/{grid,column-preset,lookup}`,
+`packages/grid`, `packages/nuagrid`) and renamed them into `packages/grid/`.
+`git log --follow` therefore reaches back to the grid's first commit.

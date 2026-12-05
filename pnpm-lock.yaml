@@ -2376,7 +2376,7 @@ packages:
     resolution: {integrity: sha512-lqjrjmaOoAnWfMmBPL+XNnynZh2+swxiX3WUE0s4yEHI6m+AwrK2UZOimIRl3X/4QctVqS8AiZjFqyOGrMXb/w==}
 
   nuaj-agent-docs@https://codeload.github.com/jasim/nuaj-agent-docs/tar.gz/ecf2880515e6a3a207b77b13adcfe3cd52972e48:
-    resolution: {gitHosted: true, tarball: https://codeload.github.com/jasim/nuaj-agent-docs/tar.gz/ecf2880515e6a3a207b77b13adcfe3cd52972e48}
+    resolution: {gitHosted: true, integrity: sha512-rErDXl+ooNScvjRcCuIx0t1+tuGEYO6oMoQYX4E1QT+T6NAPg9UwmRA9N/TmHp/wLAP9IN7U5tRzFbkPDWowog==, tarball: https://codeload.github.com/jasim/nuaj-agent-docs/tar.gz/ecf2880515e6a3a207b77b13adcfe3cd52972e48}
     version: 0.1.0
     peerDependencies:
       '@astrojs/starlight': '>=0.38.0'
