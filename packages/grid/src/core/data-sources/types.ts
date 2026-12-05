@@ -8,7 +8,7 @@
 // route/API page state while a custom source can expose a different loading
 // capability without changing the render contract.
 
-import type { ColId, GridPath, RowKey } from "../types/identity";
+import { rowKeyListsEqual, type ColId, type GridPath, type RowKey } from "../types/identity";
 import type {
   FooterRow,
   PhantomRow,
@@ -63,6 +63,31 @@ export type LevelSnapshot = {
   // sort's rows land, the rows on screen are the old sort's.
   readonly sort?: readonly SortDescriptor[];
 };
+
+/**
+ * Whether two snapshots hold the same parts apart from their nodes: each
+ * part the same object, and the tree context keys the same keys, since a
+ * source may build that list anew. It walks the parts the snapshots carry,
+ * so a part added to `LevelSnapshot` is compared with no change here.
+ */
+export function snapshotPartsEqual(a: LevelSnapshot, b: LevelSnapshot): boolean {
+  return partsIn(a, b) && partsIn(b, a);
+}
+
+// Whether every part of `a` but its nodes equals the same part of `b`.
+function partsIn(a: LevelSnapshot, b: LevelSnapshot): boolean {
+  for (const key of Object.keys(a) as (keyof LevelSnapshot)[]) {
+    if (key === "nodes") continue;
+    if (
+      key === "treeContextRowKeys"
+        ? !rowKeyListsEqual(a.treeContextRowKeys, b.treeContextRowKeys)
+        : a[key] !== b[key]
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 /** An opaque name for one subscription to a level's query. */
 export type Epoch = number;

@@ -1,5 +1,4 @@
 import {
-  rowKeyListsEqual,
   trailingEdge,
   type GridPath,
   type RowKey,
@@ -20,7 +19,7 @@ import type {
   RuntimeLevelDataSource,
   SourceLoadResult,
 } from "../data-sources/types";
-import { hasLoaded } from "../data-sources/types";
+import { hasLoaded, snapshotPartsEqual } from "../data-sources/types";
 import type { CellsChange } from "../data-sources/types";
 import {
   createStructuralSnapshotCache,
@@ -122,9 +121,10 @@ export function createSourceRegistry(args: {
   const entriesByHandle = new WeakMap<LevelHandle, SourceEntry>();
   const adaptedSourceSnapshots = new WeakMap<LevelSnapshot, LevelSnapshot>();
   const adaptedStructuralSnapshots = createStructuralSnapshotCache();
+  // The last snapshot adapted for each nodes list, and its adaptation.
   const adaptedSnapshotsByNodes = new WeakMap<
     readonly TreeNode[],
-    SnapshotRest & { readonly snapshot: LevelSnapshot }
+    { readonly source: LevelSnapshot; readonly adapted: LevelSnapshot }
   >();
   let membershipGeneration = 0;
   // Set by `close()`: the registry still caches what sources publish but
@@ -207,9 +207,9 @@ export function createSourceRegistry(args: {
     const existing = adaptedSourceSnapshots.get(snapshot);
     if (existing) return existing;
     const byNodes = adaptedSnapshotsByNodes.get(snapshot.nodes);
-    if (byNodes && restAdaptsAlike(byNodes, snapshot)) {
-      adaptedSourceSnapshots.set(snapshot, byNodes.snapshot);
-      return byNodes.snapshot;
+    if (byNodes && snapshotPartsEqual(byNodes.source, snapshot)) {
+      adaptedSourceSnapshots.set(snapshot, byNodes.adapted);
+      return byNodes.adapted;
     }
     return rememberAdapted(
       snapshot,
@@ -222,18 +222,7 @@ export function createSourceRegistry(args: {
     adapted: LevelSnapshot,
   ): LevelSnapshot {
     adaptedSourceSnapshots.set(snapshot, adapted);
-    adaptedSnapshotsByNodes.set(snapshot.nodes, {
-      footerRows: snapshot.footerRows,
-      treeContextRowKeys: snapshot.treeContextRowKeys,
-      grouping: snapshot.grouping,
-      cellWrites: snapshot.cellWrites,
-      rowWrites: snapshot.rowWrites,
-      drafts: snapshot.drafts,
-      updating: snapshot.updating,
-      sort: snapshot.sort,
-      epoch: snapshot.epoch,
-      snapshot: adapted,
-    });
+    adaptedSnapshotsByNodes.set(snapshot.nodes, { source: snapshot, adapted });
     return adapted;
   }
 
@@ -256,7 +245,7 @@ export function createSourceRegistry(args: {
         next.snapshot.epoch === read.epoch
       ) {
         const cells = cellsChangeFrom(next.nodesChange ?? RESET, read.nodes);
-        if (cells && restAdaptsAlike(next.snapshot, read)) {
+        if (cells && snapshotPartsEqual(next.snapshot, read)) {
           const change = cacheCellsChange(
             entry,
             next.snapshot,
@@ -731,35 +720,6 @@ export function createSourceRegistry(args: {
     locateNode,
     isWritable,
   };
-}
-
-// The parts of a snapshot besides its nodes that decide how it adapts.
-type SnapshotRest = Pick<
-  LevelSnapshot,
-  | "footerRows"
-  | "treeContextRowKeys"
-  | "grouping"
-  | "cellWrites"
-  | "rowWrites"
-  | "drafts"
-  | "updating"
-  | "sort"
-  | "epoch"
->;
-
-// Whether two snapshots with the same (or patched) nodes adapt alike.
-function restAdaptsAlike(a: SnapshotRest, b: SnapshotRest): boolean {
-  return (
-    a.footerRows === b.footerRows &&
-    rowKeyListsEqual(a.treeContextRowKeys, b.treeContextRowKeys) &&
-    a.grouping === b.grouping &&
-    a.cellWrites === b.cellWrites &&
-    a.rowWrites === b.rowWrites &&
-    a.drafts === b.drafts &&
-    a.updating === b.updating &&
-    a.sort === b.sort &&
-    a.epoch === b.epoch
-  );
 }
 
 function snapshotSourceState(

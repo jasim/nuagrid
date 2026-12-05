@@ -23,6 +23,7 @@ import type {
   RowWriteState,
   SourceLoadResult,
 } from "../data-sources/types";
+import { snapshotPartsEqual } from "../data-sources/types";
 import type { SyncStep } from "./apply";
 import { createSyncDriver, DataSourceClosedError, type OpSettlement, type SyncDriver } from "./driver";
 import type { SyncInput } from "./plan";
@@ -523,18 +524,7 @@ function cellWritesEqual(
 }
 
 function snapshotsEqual(a: LevelSnapshot, b: LevelSnapshot): boolean {
-  return (
-    a.nodes === b.nodes &&
-    a.footerRows === b.footerRows &&
-    a.treeContextRowKeys === b.treeContextRowKeys &&
-    a.grouping === b.grouping &&
-    a.cellWrites === b.cellWrites &&
-    a.rowWrites === b.rowWrites &&
-    a.drafts === b.drafts &&
-    a.updating === b.updating &&
-    a.sort === b.sort &&
-    a.epoch === b.epoch
-  );
+  return a.nodes === b.nodes && snapshotPartsEqual(a, b);
 }
 
 // How `next` was made from `from` when only some rows were replaced in
