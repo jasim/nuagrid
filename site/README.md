@@ -16,7 +16,12 @@ pnpm site:build   # builds the grid, then static output in site/dist
   `/start/…`, `/guides/…`, `/reference/…`. Every page must be listed in
   `sidebar.mjs`, and must have a `title` and `description`; the build fails
   otherwise.
-- `src/pages/index.astro` — the site index, with the basic demo and the
+- `src/pages/index.astro` — the landing page's text, outside the docs frame.
+  `landing-research.md` explains its order. Its frame is
+  `src/layouts/Landing.astro` and its styles `src/styles/landing.css`.
+- `src/components/landing/` — the landing page's section components, its
+  live demos, and `snippets/`, the code shown beside the demos.
+- `src/pages/overview.astro` — the docs overview, with the basic demo and the
   feature index.
 - `src/components/grid-catalog/` — the eighteen live feature demos; see its
   README. A guide places one with a `<!-- grid-demo: <id> -->` line, which

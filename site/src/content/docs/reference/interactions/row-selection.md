@@ -30,16 +30,21 @@ a read-only projection. `independent` stores a path-local row selection that can
 differ from the active row.
 
 ```ts
-type RowSelection =
-  | { readonly kind: "single"; readonly rowId: RowId }
-  | {
-      readonly kind: "range";
-      readonly anchor: RowId;
-      readonly head: RowId;
-    }
-  | { readonly kind: "set"; readonly rowIds: ReadonlySet<RowId> }
-  | null;
+// The selected row ids. `null` means nothing is selected; an empty set is
+// never stored.
+type RowSelection = ReadonlySet<RowId> | null;
 ```
+
+The selection holds row ids, never positions, so sorting does not change which
+rows are selected. `selectedRowIds()` returns them in displayed order.
+
+In `"multi"` mode any set of rows can be selected. In `"range"` mode a toggle
+selects only the toggled row, or clears the selection when that row was
+selected, and a Shift gesture selects only the rows in its range. Each gesture
+therefore leaves one run of rows, but the grid does not keep it one: sorting
+or filtering can split the run, and `setRowSelection` stores any set you pass.
+In `"single"` mode at most one row is selected, and a Shift gesture selects
+only the pressed row.
 
 Read and change row state through a `GridLevelRuntime`:
 
@@ -70,7 +75,7 @@ independent selection:
 | Gesture                 | Effect on the selection                                                                                                                                                                                                                                                      |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Click                   | None. The click only moves the row cursor.                                                                                                                                                                                                                                   |
-| Shift-click             | Selects the range from the previous row cursor to the clicked row, when `activeRow.keyboard.shiftArrows` is `"extend-selected-rows"`.                                                                                                                                        |
+| Shift-click             | Selects the range from the anchor to the clicked row, when `activeRow.keyboard.shiftArrows` is `"extend-selected-rows"`. See [Shift gestures](#shift-gestures).                                                                                                              |
 | Cmd-click or Ctrl-click | Toggles the clicked row, the same way Shift+Space toggles the active row. A `"multi"` selection adds or removes the row and keeps the other selected rows. A `"single"` selection selects the row, or clears it when it is already selected. Adding Shift is still a toggle. |
 
 When the configuration does not allow a gesture, the press only moves the row
@@ -88,14 +93,13 @@ that ticking several rows one after another keeps each of them selected:
 
 - A press on a checkbox toggles that row only. It keeps the other selected rows,
   and it does not move the active cell or the row cursor.
-- A Shift-press on a checkbox replaces the selection with the range from the row
-  most recently ticked on that level to the pressed row. When no row has been
-  ticked on the level, the range starts at the row cursor. A second Shift-press
-  keeps the starting row of the range the first one made.
+- A Shift-press on a checkbox selects the range from the anchor to the pressed
+  row and keeps the rows that were selected before. It does not move the row
+  cursor either. See [Shift gestures](#shift-gestures).
 
 For example, under `CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION`, ticking rows 2
 and 5 selects both rows. A Shift-press on row 8 then selects rows 5 to 8, and
-row 2 is no longer selected. This applies also when the selection column is the
+row 2 stays selected. This applies also when the selection column is the
 level's row header: a press on the checkbox toggles the row, while the
 row-header rule above applies to the other row-header cells.
 
@@ -105,6 +109,33 @@ to the pressed cell. For example, under
 `CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION`, a user who ticks three rows and then
 clicks a data cell to edit it has no selected rows afterwards. Keyboard movement
 between cells does not clear the selection.
+
+## Shift gestures
+
+Shift-click, a Shift-press on a checkbox, and Shift+arrow all extend from an
+anchor row. The anchor is set by the last gesture that was not a Shift
+gesture:
+
+- a click on a row or row header, a tick, a Cmd-click or Ctrl-click, or
+  Shift+Space sets the anchor to that row;
+- in a row list, moving the row cursor without Shift sets the anchor to the
+  cursor's new row.
+
+Each Shift gesture selects the rows from the anchor to the pressed row, or to
+the cursor for Shift+arrow, plus the rows that were selected when the anchor
+was set. The anchor stays put, so a later Shift gesture in the other direction
+shrinks the range instead of growing it from the far end. For example, with the
+row cursor on row 10, Shift+Up three times selects rows 7 to 10, and Shift+Down
+then selects rows 8 to 10.
+
+Because the rows selected before the anchor are kept, ticks and ranges combine:
+ticking rows 3 and 7 and then Shift-pressing row 10 selects row 3 and rows 7 to
+10. A plain click on a row header replaces the selection first, so a Shift-click
+after it selects only the range.
+
+Clearing the selection, setting it with `setRowSelection`, or hiding the anchor
+row ends the gesture. The next Shift gesture then starts its range at the row
+cursor's previous row for Shift+arrow, or at the pressed row for a click.
 
 ## Subscriptions
 

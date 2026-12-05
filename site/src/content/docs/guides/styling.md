@@ -89,11 +89,15 @@ any element that contains a grid:
 
 | Group   | Tokens                                                                                                                                                                                                                        |
 | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Color   | `--nua-surface`, `--nua-fg`, `--nua-fg-muted`, `--nua-fg-subtle`, `--nua-border`, `--nua-border-strong`, `--nua-border-soft`, `--nua-row-hover`, `--nua-selection`, `--nua-accent`, `--nua-focus-ring`, `--nua-link`, `--nua-loading-bar`, `--nua-positive`, `--nua-negative`, `--nua-numeric-negative`, `--nua-tooltip-background`, `--nua-tooltip-color`, `--nua-checkbox-color`, `--nua-checkbox-check-color`, `--nua-shadow-elevated` |
+| Color   | `--nua-surface`, `--nua-fg`, `--nua-fg-muted`, `--nua-fg-subtle`, `--nua-border`, `--nua-border-strong`, `--nua-border-soft`, `--nua-row-hover`, `--nua-cell-hover`, `--nua-selection`, `--nua-accent`, `--nua-focus-ring`, `--nua-link`, `--nua-loading-bar`, `--nua-positive`, `--nua-negative`, `--nua-numeric-negative`, `--nua-tooltip-background`, `--nua-tooltip-color`, `--nua-checkbox-color`, `--nua-checkbox-check-color`, `--nua-shadow-elevated` |
 | Type    | `--nua-font-mono`, `--nua-font-size`, `--nua-font-size-data`, `--nua-font-size-menu`, `--nua-font-size-meta`, `--nua-font-size-label`, `--nua-font-size-tiny`, `--nua-header-font-weight`, `--nua-header-letter-spacing`        |
 | Density | `--nua-row-height`, `--nua-header-height`, `--nua-cell-padding`, `--nua-header-cell-padding`, `--nua-row-header-column-width`, `--nua-nested-row-header-column-width`, `--nua-nested-cell-min-height`, `--nua-nested-indent`, `--nua-nested-indent-deep`, `--nua-tree-indent` |
 | Shape   | `--nua-radius-sm`, `--nua-radius-lg`, `--nua-radius-xl`                                                                                                                                                                       |
-| Stacking | `--nua-z-row-indicator`, `--nua-z-cell-focus`, `--nua-z-editor`, `--nua-z-header`, `--nua-z-header-popover`, `--nua-z-popover`                                                                                              |
+| Stacking | `--nua-z-row-indicator`, `--nua-z-cell-focus`, `--nua-z-frozen`, `--nua-z-editor`, `--nua-z-header`, `--nua-z-header-popover`, `--nua-z-popover`                                                                                              |
+
+In a cell grid, `--nua-cell-hover` is drawn over the hovered cell's row color,
+app tints and marks, so give it a translucent color such as
+`rgb(0 0 0 / 0.04)`. An opaque color hides what is under it.
 
 The grid sets no font family for its text, so its cells use the page's font.
 Identifiers and figures that the column presets show in a monospace font use
@@ -368,10 +372,7 @@ filter match. The preset draws those rows in `var(--nua-fg-muted)`:
 
 `withTreeColumn(column, { indentStep: "24px" })` sets the indent of one column.
 
-## Verify
-
-Typecheck the example and exercise its visible loading, ready, interaction, and
-failure states. Use only public `@nuagrid/grid` export paths.
+## Next steps
 
 Continue with the
 [Grid DOM state contract](/reference/dom-and-styling-contract/).

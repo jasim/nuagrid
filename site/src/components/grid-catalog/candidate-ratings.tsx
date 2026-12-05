@@ -4,8 +4,10 @@ import {
   GridRuntimeProvider,
   createGridRuntime,
   inMemoryGridDataSource,
+  useGridRuntime,
   useGridRuntimeEffect,
   type CellEditorProps,
+  type CellRenderProps,
   type GridSchema,
   type TreeNode,
 } from "@nuagrid/grid";
@@ -17,12 +19,46 @@ import {
   text,
 } from "@nuagrid/grid/column-preset";
 
-const stars = (n: number) => "★".repeat(n) + "☆".repeat(5 - n);
+// #region excerpt
+// A renderer is a React component too. Clicking a star writes the rating
+// through the runtime, the same call the editor's commit makes, so the write
+// is saved and shown like a typed edit. The click also moves the cursor to
+// the cell, so typing a digit next changes the same rating.
+function RatingCell({ value, row, column, path }: CellRenderProps) {
+  const runtime = useGridRuntime();
+  const rating = Number(value ?? 0);
+  return (
+    <span style={{ color: "#b7791f" }}>
+      {[1, 2, 3, 4, 5].map((n) => (
+        <span
+          key={n}
+          onClick={() =>
+            runtime
+              .level(path)
+              .writeCell({ rowId: row.id, colId: column.id }, n)
+          }
+          style={{ cursor: "pointer" }}
+        >
+          {n <= rating ? "★" : "☆"}
+        </span>
+      ))}
+    </span>
+  );
+}
+// #endregion
 
 // #region excerpt
 // A custom editor is a React component. The grid positions it over the cell
-// and passes it the value and two callbacks. The editor handles its own keys.
-function RatingEditor({ value, editStart, commit, cancel }: CellEditorProps) {
+// and passes it the value and three callbacks. The editor handles its own
+// keys, and reports the rating it holds so the grid can commit it if it
+// closes the editor itself, as when the row is collapsed out of view.
+function RatingEditor({
+  value,
+  editStart,
+  commit,
+  cancel,
+  setValue,
+}: CellEditorProps) {
   const typed =
     editStart.trigger === "type" ? Number(editStart.typedSeed) : NaN;
   const [rating, setRating] = useState(
@@ -30,6 +66,7 @@ function RatingEditor({ value, editStart, commit, cancel }: CellEditorProps) {
   );
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => ref.current?.focus(), []);
+  useEffect(() => setValue(rating), [rating, setValue]);
 
   return (
     <div
@@ -57,8 +94,6 @@ function RatingEditor({ value, editStart, commit, cancel }: CellEditorProps) {
         if (event.key === "ArrowLeft") setRating((r) => Math.max(0, r - 1));
         if (/^[0-5]$/.test(event.key)) setRating(Number(event.key));
         if (event.key === "Enter") commit(rating, "down");
-        if (event.key === "Tab")
-          commit(rating, event.shiftKey ? "prev" : "next");
         if (event.key === "Escape") cancel();
       }}
     >
@@ -94,6 +129,8 @@ const schema: GridSchema = {
         // #region excerpt
         // `column` is the preset escape hatch: our renderer and editor, with
         // the preset's alignment, sorting, and copy (the raw number) intact.
+        // A click sets the rating directly, so the editor opens only from
+        // the keyboard.
         column({
           kind: "rating",
           id: "rating",
@@ -102,13 +139,9 @@ const schema: GridSchema = {
           compare: (a, b) => Number(a ?? 0) - Number(b ?? 0),
           edit: {
             editor: RatingEditor,
-            startsOn: ["enter", "type", "doubleClick"],
+            startsOn: ["enter", "type"],
           },
-          renderCell: ({ value }) => (
-            <span style={{ color: "#b7791f" }}>
-              {stars(Number(value ?? 0))}
-            </span>
-          ),
+          renderCell: (props) => <RatingCell {...props} />,
         }),
         // #endregion
         text({ id: "notes", name: "Notes", edit: "default" }),
@@ -154,7 +187,7 @@ export default function CandidateRatings() {
 
   return (
     <GridRuntimeProvider runtime={runtime}>
-      <GridCopyContextMenu>
+      <GridCopyContextMenu presentation="tabular">
         <GridLevel
           path={runtime.root.path}
           chrome={presetChrome}

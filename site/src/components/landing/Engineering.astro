@@ -1,0 +1,24 @@
+---
+// The Engineering section: how the grid is property-tested. EngRows in the
+// default slot, then the links (slot "links") under them.
+interface Props {
+  eyebrow: string;
+  title: string;
+}
+
+const { eyebrow, title } = Astro.props;
+---
+
+<section class="engineering" id="engineering" aria-labelledby="engineering-title">
+  <div class="wrap wrap--full">
+    <header class="sec-head">
+      <span class="sec-head__eyebrow">{eyebrow}</span>
+      <h2 class="sec-head__title" id="engineering-title">{title}</h2>
+    </header>
+    <slot />
+
+    <p class="engineering__links">
+      <slot name="links" />
+    </p>
+  </div>
+</section>

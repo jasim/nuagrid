@@ -1,6 +1,6 @@
 # Grid feature demos
 
-Eighteen live demos, one per feature, each running in the grid guide page that
+Twenty live demos, one per feature, each running in the grid guide page that
 explains that feature. The site index page (`src/pages/index.astro`) lists them by feature area in the
 order a reader meets them (columns, keyboard and selection, sorting and search,
 editing and saving, hierarchy, totals, the clipboard) and links to each one.
@@ -38,25 +38,28 @@ API.
 | Columns | Column types | `product-catalog.tsx` | `text`, `select`, `number`, `currency`, `percentage`, `date`, `boolean`, `columnPreset.chrome()`, `inMemoryGridDataSource` with `sortMode: "client"`, `setDisplayTimeZone` |
 | Columns | Custom cell rendering | `status-pills.tsx` | `select({ renderCell })` wrapping `defaultContent` |
 | Columns | Column resizing | `column-resizing.tsx` | `chrome({ columnSizing: { storageKey } })` |
+| Columns | Frozen columns | `frozen-columns.tsx` | `LevelSchema.frozenColumns` per level (2 on reps, 1 on nested accounts), `withRowExpansionColumn`, fixed `width: { min, max }` |
 | Keyboard and selection | Selection modes | `selection-modes.tsx` | `CELL_EDITING_GRID`, `CELL_EDITING_NO_SELECTION_GRID`, `ROW_PRIMARY_MASTER_DETAIL`, `ROW_MULTISELECT_LIST`, `useSelectedRowIds`, chrome selection summary |
 | Keyboard and selection | Row cursor and activation | `support-inbox.tsx` | `ROW_PRIMARY_MASTER_DETAIL_WITH_ACTIVATION`, `useGridActiveRow`, `runtime.on("rowActivated")` |
 | Keyboard and selection | Checkbox selection and bulk actions | `bulk-actions.tsx` | `CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION`, `level.toggleRowSelection`, `useSelectedRowIds`, `level.applyChanges`, `level.removeRow`, `column({ renderCell })` |
-| Sorting and search | Search and filter | `search-filter.tsx` | `filterMode: "client"` + `compileFilter`, `level.data.query.filter.set` |
+| Sorting and search | Quick filter across columns | `search-filter.tsx` | `filterMode: "client"` + `compileFilter`, `level.data.query.filter.set` |
 | Sorting and search | Server-side sorting | `server-sort.tsx` | `restGridDataSource`, `fetchPage({ sort })`, `sourceOwnedRowQuery` |
-| Editing and saving | Custom editor | `candidate-ratings.tsx` | `column({ kind, renderCell, compare, width, edit: { editor } })`, `CellEditorProps` (`editStart.typedSeed`, `commit(value, "down")`, `cancel`) |
+| Sorting and search | Row grouping | `issue-groups.tsx` | `groupMode: "client"`, `initialGroupBy`, `number({ aggregate: "sum" })`, the preset header menu's grouping verbs, `level.groups.collapseAll/expandAll` |
+| Editing and saving | Custom editor | `candidate-ratings.tsx` | `column({ kind, renderCell, compare, width, edit: { editor } })`, `CellEditorProps` (`editStart.typedSeed`, `commit(value, "down")`, `cancel`, `setValue`) |
 | Editing and saving | Lookup columns | `customer-lookup.tsx` | `foreignKey`, `CachedValueLookup`, `CachedSearchLookup`, `renderEntry`, `startLoadingValueLookupEntriesForGridRows` |
-| Editing and saving | Adding rows | `time-log-drafts.tsx` | `phantomRows: { isBlank }`, `options.allowPhantoms`, REST `insertNode` + `canAppendRow`, `phantomRowCommitted` / `phantomRowCreateFailed` |
-| Editing and saving | Saving edits to a server | `inventory-counts.tsx` | `patchCells` → `{ kind: "patch" }`, `cellReconciled`, `timestamp`, `sortable: false` |
+| Editing and saving | Adding rows | `time-log-drafts.tsx` | `phantomRows: { isBlank }`, `options.allowPhantoms`, REST `commitEach({ insertNode })` + `canAppendRow`, `saved` / `failed` for the insert |
+| Editing and saving | Saving edits to a server | `inventory-counts.tsx` | `commitEach({ patchCell })` → `{ values }`, `saved` / `failed`, `timestamp`, `sortable: false` |
 | Hierarchy | Tree data | `chart-of-accounts.tsx` | `LevelSchema.tree`, `withTreeColumn`, `filterMode: "client"` + `compileFilter`, `treeMatchContext: "ancestors"`, `level.tree.collapseAll/expandAll` |
 | Hierarchy | Master-detail | `orders-and-lines.tsx` | `childLevels`, `children` in the tree, `withRowExpansionColumn`, `runtime.root.childLevels?.expand(makeRowId(...))` |
 | Hierarchy | Loading children on demand | `customer-invoices.tsx` | `restGridDataSource` with an `endpoints` factory per level, `ancestors`, `sourceOwnedRowQuery`, preset status band |
-| Totals and summary rows | Calculated columns and footer totals | `invoice-lines.tsx` | `runtime.on("mutationCommitted")`, `level.writeCell`, in-memory `aggregator` returning `footerRows` |
+| Totals and summary rows | Calculated columns and footer totals | `invoice-lines.tsx` | `runtime.on("saved")`, `level.applyChanges`, in-memory `aggregator` returning `footerRows` |
 | Totals and summary rows | Opening and closing rows | `bank-statement.tsx` | `TreeNode.kind: "opening" \| "closing"`, `currency({ colorRule: "signed", strong })`, `readonly: true` |
 | Clipboard | Copy and paste | `budget-paste.tsx` | `CELL_EDITING_GRID`, keyboard copy and paste, `chrome()` selection summary, `columnSizing.minWidths`, `GridCopyContextMenu` from `@nuagrid/grid/column-preset` |
 
-Not shown, because GridCore does not have them yet: filter UI, column pinning,
-reordering and hiding, header groups, group-by-value, pagination or infinite
-loading, export, undo, and virtualization for large row counts.
+Not shown, because GridCore does not have them yet: per-column filter UI, column
+reordering and hiding, header groups, pagination or infinite
+loading, export, and undo. Virtualization for large row counts is in GridCore
+and on by default, but no demo here is large enough to show it.
 
 Each demo was checked in the browser: it renders, and its headline interaction
 works. The search narrows the contact list. Server sort reorders on each

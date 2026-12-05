@@ -1,0 +1,13 @@
+---
+// One question in Get started's list: the question, and the answer as its slot.
+interface Props {
+  q: string;
+}
+
+const { q } = Astro.props;
+---
+
+<details>
+  <summary>{q}</summary>
+  <p><slot /></p>
+</details>

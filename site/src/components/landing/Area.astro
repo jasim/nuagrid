@@ -1,0 +1,39 @@
+---
+// One feature area: its heading, the lead paragraph (the "lead" slot), and
+// its FeatureRows (the default slot). An area with two or more features also
+// lists them under the lead, as in-page links. The list is read from the
+// rendered rows' ids and names, so each feature's title is written once, on
+// its FeatureRow.
+interface Props {
+  id: string;
+  title: string;
+}
+
+const { id, title } = Astro.props;
+const rows = await Astro.slots.render("default");
+// The dev server adds its own attributes to every tag, so match loosely.
+const features = [...rows.matchAll(/<article\b[^>]*\bclass="frow"[^>]*>\s*<h3\b[^>]*>([^<]*)<\/h3>/g)].map(([tag, name]) => ({
+  id: tag.match(/\bid="([^"]+)"/)![1],
+  name,
+}));
+---
+
+<section class="area" id={id} aria-labelledby={`area-${id}`}>
+  <header class="area__head">
+    <h2 class="area__title" id={`area-${id}`}>{title}</h2>
+    <p class="area__lead"><slot name="lead" /></p>
+    {
+      features.length > 1 && (
+        <ul class="area__index">
+          {features.map((f) => (
+            <li>
+              <a href={`#${f.id}`} set:html={f.name} />
+            </li>
+          ))}
+        </ul>
+      )
+    }
+  </header>
+
+  <Fragment set:html={rows} />
+</section>

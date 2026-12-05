@@ -113,9 +113,8 @@ provides schema, columns, data sources, and persistence. Use `runtime.root` or
 `runtime.registeredLevels()` only when a command intentionally spans the
 expanded hierarchy.
 
-## Verify
+## Next steps
 
-Typecheck the example and exercise its visible loading, ready, interaction, and
-failure states. Use only public `@nuagrid/grid` export paths. Continue with
+Continue with
 [Schema, rows, paths, and identity](/reference/grid-core/schema-rows-and-identity/)
 or [GridRuntime](/reference/grid-core/grid-runtime/).

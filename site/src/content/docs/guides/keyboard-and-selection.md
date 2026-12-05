@@ -52,6 +52,13 @@ const runtime = createGridRuntime({
 });
 ```
 
+## Tab and Shift+Tab
+
+In a cell grid, Tab moves the cursor to the next cell and Shift+Tab to the
+previous one. With an editor open, Tab and Shift+Tab commit the edit and then
+move, so focus stays in the grid. A custom editor can take these keys for
+itself; see [Tab in an open editor](/guides/editing-and-saving/#tab-in-an-open-editor).
+
 ## Selection modes
 
 The demo runs one schema and one set of rows under four interaction presets.
@@ -62,6 +69,12 @@ Each preset sets what a click, an arrow key, Shift and Enter do.
 Let the preset own focus, active row, and selection rules. Custom cells should
 use the runtime state instead of creating a second keyboard model in component
 state.
+
+A click on a cell, or on a row in a row list, puts keyboard focus on the
+grid, as a click on any page control would. This holds for the cell or row
+that already has the cursor too: after the user types in a search box, a
+click on the current cell sends the arrow keys to the grid again. An editor
+open on the clicked cell keeps its focus.
 
 Cell selection and row selection are separate concepts. A cell range is a
 rectangular selection inside one rendered level. Row selection identifies rows
@@ -138,10 +151,7 @@ See
 [Keyboard copy and paste](/guides/copying-grid-data/#keyboard-copy-and-paste)
 for how pasted values are parsed and how a paste fills a larger selected range.
 
-## Verify
-
-Typecheck the example and exercise its visible loading, ready, interaction, and
-failure states. Use only public `@nuagrid/grid` export paths.
+## Next steps
 
 Continue with
 [Interaction configuration and presets](/reference/interactions/configuration-and-presets/).

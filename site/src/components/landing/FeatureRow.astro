@@ -1,0 +1,84 @@
+---
+// One feature on the landing page, set like a row of the product: the name
+// and write-up in the first column, the live grid in the second. The row
+// opens with a hairline, so the page reads as one ruled sheet from top to
+// bottom.
+//
+// Slots: "demo" is the live grid, "line" the one-line summary, and the
+// default slot the facts, as `<li>`s. `code` names a file in ./snippets; when
+// given, the "Code" button swaps the demo for it in place through DemoSwap.
+// Styles are in src/styles/landing.css.
+import { Code } from "astro:components";
+import DemoSwap from "./DemoSwap.astro";
+import { codeThemes } from "../../lib/code-themes.mjs";
+
+interface Props {
+  id: string;
+  name: string;
+  guide?: string;
+  /** A file in ./snippets, such as "tree-schema.ts"; its extension sets the highlighting. */
+  code?: string;
+  /** Wrap the demo in DemoSwap even with no code (the demo marks its own panes). */
+  swap?: boolean;
+  /** The width the demo's grid reads best at, as a CSS length. */
+  width?: string;
+}
+
+const snippets = import.meta.glob<string>("./snippets/*", { query: "?raw", import: "default", eager: true });
+
+const { id, name, guide, code, width = "56rem" } = Astro.props;
+const source = code === undefined ? undefined : snippets[`./snippets/${code}`];
+if (code !== undefined && source === undefined) throw new Error(`FeatureRow ${id}: no snippet named ${code}`);
+const lang = code?.split(".").pop();
+const swap = Astro.props.swap ?? source !== undefined;
+---
+
+<article class="frow" id={id} style={`--demo-w: ${width}`}>
+  <h3 class="frow__name">{name}</h3>
+  <div class="frow__text">
+    <p class="frow__line"><slot name="line" /></p>
+    <ul class="frow__facts"><slot /></ul>
+    {
+      (guide || swap) && (
+        <p class="frow__links">
+          {swap && (
+            <button type="button" class="frow__code" data-frow-code aria-pressed="false">
+              Code
+            </button>
+          )}
+          {guide && <a href={guide}>Guide</a>}
+        </p>
+      )
+    }
+  </div>
+  <div class="frow__demo">
+    {
+      source !== undefined ? (
+        <DemoSwap>
+          <figure class="demo"><slot name="demo" /></figure>
+          <Code slot="code" code={source.trimEnd()} lang={lang} themes={codeThemes} />
+        </DemoSwap>
+      ) : swap ? (
+        <DemoSwap>
+          <figure class="demo"><slot name="demo" /></figure>
+        </DemoSwap>
+      ) : (
+        <figure class="demo"><slot name="demo" /></figure>
+      )
+    }
+  </div>
+</article>
+
+<script>
+  // A row's Code button swaps its demo for the code, and back.
+  document.addEventListener("click", (event) => {
+    const btn = (event.target as Element | null)?.closest<HTMLButtonElement>("[data-frow-code]");
+    if (!btn) return;
+    const swap = btn.closest(".frow")?.querySelector<HTMLElement>(".swap");
+    if (!swap) return;
+    const next = swap.dataset.view === "code" ? "demo" : "code";
+    swap.querySelector<HTMLButtonElement>(`.swap__toggle button[data-show="${next}"]`)?.click();
+    btn.setAttribute("aria-pressed", String(next === "code"));
+    btn.textContent = next === "code" ? "Demo" : "Code";
+  });
+</script>

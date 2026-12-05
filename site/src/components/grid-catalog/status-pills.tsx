@@ -100,7 +100,7 @@ export default function StatusPills() {
 
   return (
     <GridRuntimeProvider runtime={runtime}>
-      <GridCopyContextMenu>
+      <GridCopyContextMenu presentation="tabular">
         <GridLevel
           path={runtime.root.path}
           chrome={presetChrome}

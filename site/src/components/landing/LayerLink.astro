@@ -1,0 +1,15 @@
+---
+// The arrows between two Layers: what flows down to the next layer, and
+// what flows back up.
+interface Props {
+  down: string;
+  up: string;
+}
+
+const { down, up } = Astro.props;
+---
+
+<div class="layers__link" aria-hidden="true">
+  <span>{down}</span>
+  <span>{up}</span>
+</div>

@@ -39,12 +39,16 @@ import BudgetPaste from "../grid-catalog/budget-paste";
 import budgetPasteSource from "../grid-catalog/budget-paste.tsx?raw";
 import ColumnResizing from "../grid-catalog/column-resizing";
 import columnResizingSource from "../grid-catalog/column-resizing.tsx?raw";
+import FrozenColumns from "../grid-catalog/frozen-columns";
+import frozenColumnsSource from "../grid-catalog/frozen-columns.tsx?raw";
 import SelectionModes from "../grid-catalog/selection-modes";
 import selectionModesSource from "../grid-catalog/selection-modes.tsx?raw";
 import SearchFilter from "../grid-catalog/search-filter";
 import searchFilterSource from "../grid-catalog/search-filter.tsx?raw";
 import ServerSort from "../grid-catalog/server-sort";
 import serverSortSource from "../grid-catalog/server-sort.tsx?raw";
+import IssueGroups from "../grid-catalog/issue-groups";
+import issueGroupsSource from "../grid-catalog/issue-groups.tsx?raw";
 
 interface Props {
   id: string;
@@ -57,11 +61,13 @@ const sources: Record<string, string> = {
   "column-types": productCatalogSource,
   "custom-cells": statusPillsSource,
   "column-resizing": columnResizingSource,
+  "frozen-columns": frozenColumnsSource,
   "selection-modes": selectionModesSource,
   "row-activation": supportInboxSource,
   "row-selection": bulkActionsSource,
   "search": searchFilterSource,
   "server-sort": serverSortSource,
+  "row-grouping": issueGroupsSource,
   "custom-editor": candidateRatingsSource,
   "lookup-columns": customerLookupSource,
   "adding-rows": timeLogDraftsSource,
@@ -81,11 +87,13 @@ const sources: Record<string, string> = {
       {id === "column-types" && <ProductCatalog client:only="react" />}
       {id === "custom-cells" && <StatusPills client:only="react" />}
       {id === "column-resizing" && <ColumnResizing client:only="react" />}
+      {id === "frozen-columns" && <FrozenColumns client:only="react" />}
       {id === "selection-modes" && <SelectionModes client:only="react" />}
       {id === "row-activation" && <SupportInbox client:only="react" />}
       {id === "row-selection" && <BulkActions client:only="react" />}
       {id === "search" && <SearchFilter client:only="react" />}
       {id === "server-sort" && <ServerSort client:only="react" />}
+      {id === "row-grouping" && <IssueGroups client:only="react" />}
       {id === "custom-editor" && <CandidateRatings client:only="react" />}
       {id === "lookup-columns" && <CustomerLookup client:only="react" />}
       {id === "adding-rows" && <TimeLogDrafts client:only="react" />}

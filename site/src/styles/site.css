@@ -8,3 +8,9 @@
 @import "tailwindcss";
 @import "@nuagrid/grid/index.css";
 @import "nuaj-agent-docs/theme.css";
+
+/* The Nuagrid mark before the site title, larger than the theme's default. */
+.site-title::before {
+  height: 1.75rem;
+  width: 1.75rem;
+}

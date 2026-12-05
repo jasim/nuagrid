@@ -1,0 +1,223 @@
+---
+// The demos page (/demos/): three apps built on Nuagrid, one at a time.
+// A row of picker cards names each demo; the chosen one shows below with a
+// short write-up, a few things to try, and the live grid on a full-width
+// band. The </> toggle on the band swaps the grid for the demo's full
+// source, read from the component file itself so it never drifts.
+//
+// Each picker card is a link to the demo's hash (#services-console), so a
+// demo can be linked to directly and the back button steps between demos.
+// All three demos mount on load; the hidden ones stay out of the way, and
+// the freight board's ticker only runs while it is on screen.
+import { Code } from "astro:components";
+import Landing from "../layouts/Landing.astro";
+import DemoSwap from "../components/landing/DemoSwap.astro";
+import ServicesConsole from "../components/landing/services-console";
+import RestaurantBudget from "../components/landing/restaurant-budget";
+import FreightRates from "../components/landing/freight-rates";
+import { codeThemes } from "../lib/code-themes.mjs";
+import servicesSource from "../components/landing/services-console.tsx?raw";
+import budgetSource from "../components/landing/restaurant-budget.tsx?raw";
+import freightSource from "../components/landing/freight-rates.tsx?raw";
+import "../styles/demos.css";
+
+const repoUrl = "https://github.com/jasim/nuagrid";
+const sourceBase = `${repoUrl}/blob/main/site/src/components/landing`;
+
+const demos = [
+  {
+    id: "services-console",
+    name: "Services console",
+    line: "An ops team's services, by environment",
+    tags: ["Tree", "Cell actions", "Live rollups"],
+    file: "services-console.tsx",
+    source: servicesSource,
+    guide: "/guides/hierarchical-grids/",
+  },
+  {
+    id: "operating-plan",
+    name: "Operating plan",
+    line: "A restaurant group's annual budget",
+    tags: ["Tree", "Editing and paste", "Rollups"],
+    file: "restaurant-budget.tsx",
+    source: budgetSource,
+    guide: "/guides/hierarchical-grids/",
+  },
+  {
+    id: "freight-rates",
+    name: "Freight spot rates",
+    line: "A freight desk's live rate board",
+    tags: ["Live updates", "Custom cells", "Sorting"],
+    file: "freight-rates.tsx",
+    source: freightSource,
+    guide: undefined,
+  },
+];
+---
+
+<Landing
+  title="Nuagrid demos: three apps built on the grid"
+  description="Live demos of Nuagrid, a React data grid: a services console with a tree and cell actions, a restaurant operating plan with rollups and paste, and a freight rate board with live updates. Each shows its full source."
+  toc={[]}
+  repoUrl={repoUrl}
+>
+  <section class="demos">
+    <header class="demos__head wrap">
+      <span class="sec-head__eyebrow">Demos</span>
+      <h1>Three apps built on Nuagrid</h1>
+      <p>
+        Each demo is a real Nuagrid grid, dressed as the product it would ship in. Pick one to try
+        it, and use the <code>&lt;/&gt;</code> button
+        to read its full source.
+      </p>
+    </header>
+
+    <nav class="demos__picker wrap" aria-label="Choose a demo">
+      {
+        demos.map((demo, i) => (
+          <a
+            class="demos__pick"
+            href={`#${demo.id}`}
+            data-demo={demo.id}
+            aria-current={i === 0 ? "true" : undefined}
+          >
+            <span class="demos__pick-name">{demo.name}</span>
+            <span class="demos__pick-line">{demo.line}</span>
+            <span class="demos__pick-tags">{demo.tags.join(" · ")}</span>
+          </a>
+        ))
+      }
+    </nav>
+
+    <article class="demo-view" id="services-console" data-demo-view>
+      <div class="demo-view__intro wrap">
+        <div class="demo-view__about">
+          <h2>Services console</h2>
+          <p>
+            An ops team's services, grouped by environment in a one-level tree. The LIVE / PAUSED
+            chip that leads each row is a cell action: clicking it, or pressing Space or Enter on
+            it, writes the change through the grid's runtime. After every write, each environment
+            row recounts its live services, traffic, and cost.
+          </p>
+        </div>
+        <div class="demo-view__try">
+          <span class="demo-view__label">Try this</span>
+          <ul>
+            <li>Press <kbd>Space</kbd> on a LIVE chip to pause that service</li>
+            <li>Type a region or a health into the filter box</li>
+            <li>Collapse an environment, then copy a range of cells</li>
+          </ul>
+          <p class="demo-view__links">
+            <a href={`${sourceBase}/${demos[0].file}`}>Source on GitHub</a>
+            <a href={demos[0].guide}>Hierarchy guide</a>
+          </p>
+        </div>
+      </div>
+      <div class="demo-view__stage showcase">
+        <div class="wrap">
+          <DemoSwap demoLabel="live demo">
+            <div class="demo"><ServicesConsole client:only="react" /></div>
+            <Code slot="code" code={demos[0].source.trimEnd()} lang="tsx" themes={codeThemes} />
+          </DemoSwap>
+        </div>
+      </div>
+    </article>
+
+    <article class="demo-view" id="operating-plan" data-demo-view hidden>
+      <div class="demo-view__intro wrap">
+        <div class="demo-view__about">
+          <h2>Operating plan</h2>
+          <p>
+            A restaurant group's annual plan, drawn as a calm finance app rather than a
+            spreadsheet. Each line plans four quarters and nests one or two levels deep. Editing or
+            pasting any quarter rolls up every subtotal, the year-over-year pills, the share bars,
+            the net-income footer, and the KPI cards above the grid, which read the same runtime
+            the grid draws.
+          </p>
+        </div>
+        <div class="demo-view__try">
+          <span class="demo-view__label">Try this</span>
+          <ul>
+            <li>Type a new number into any quarter and watch the totals move</li>
+            <li>Paste a block of numbers copied from a spreadsheet</li>
+            <li>Press <kbd>Space</kbd> on a section to expand or collapse it</li>
+          </ul>
+          <p class="demo-view__links">
+            <a href={`${sourceBase}/${demos[1].file}`}>Source on GitHub</a>
+            <a href={demos[1].guide}>Hierarchy guide</a>
+          </p>
+        </div>
+      </div>
+      <div class="demo-view__stage showcase">
+        <div class="wrap">
+          <DemoSwap demoLabel="live demo">
+            <div class="demo"><RestaurantBudget client:only="react" /></div>
+            <Code slot="code" code={demos[1].source.trimEnd()} lang="tsx" themes={codeThemes} />
+          </DemoSwap>
+        </div>
+      </div>
+    </article>
+
+    <article class="demo-view" id="freight-rates" data-demo-view hidden>
+      <div class="demo-view__intro wrap">
+        <div class="demo-view__about">
+          <h2>Freight spot rates</h2>
+          <p>
+            A freight desk's rate board. While it is on screen, a timer reprices one lane every
+            couple of seconds through the runtime, the same way a websocket feed would. The green
+            and red moves, the sparklines, the signal arrows, and the price flash are custom cells,
+            so every column still sorts and copies its plain value.
+          </p>
+        </div>
+        <div class="demo-view__try">
+          <span class="demo-view__label">Try this</span>
+          <ul>
+            <li>Watch a lane flash as its rate moves</li>
+            <li>Click a header to sort by rate or weekly change</li>
+            <li>Type a price into Your quote, then copy the board into a spreadsheet</li>
+          </ul>
+          <p class="demo-view__links">
+            <a href={`${sourceBase}/${demos[2].file}`}>Source on GitHub</a>
+          </p>
+        </div>
+      </div>
+      <div class="demo-view__stage showcase">
+        <div class="wrap">
+          <DemoSwap demoLabel="live demo">
+            <div class="demo"><FreightRates client:only="react" /></div>
+            <Code slot="code" code={demos[2].source.trimEnd()} lang="tsx" themes={codeThemes} />
+          </DemoSwap>
+        </div>
+      </div>
+    </article>
+  </section>
+</Landing>
+
+<script>
+  // The URL hash picks the demo; with no hash, the first one shows. Picker
+  // links change the hash, so each choice is a history entry.
+  const views = [...document.querySelectorAll<HTMLElement>("[data-demo-view]")];
+  const picks = [...document.querySelectorAll<HTMLAnchorElement>(".demos__pick")];
+
+  const show = (id: string) => {
+    const view = views.find((v) => v.id === id) ?? views[0];
+    for (const v of views) v.hidden = v !== view;
+    for (const p of picks) {
+      if (p.dataset.demo === view.id) p.setAttribute("aria-current", "true");
+      else p.removeAttribute("aria-current");
+    }
+  };
+
+  // Keep the page where it is when the hash changes: the picker stays in
+  // view and only the demo below it swaps.
+  for (const p of picks) {
+    p.addEventListener("click", (event) => {
+      event.preventDefault();
+      const id = p.dataset.demo!;
+      if (location.hash !== `#${id}`) history.pushState(null, "", `#${id}`);
+      show(id);
+    });
+  }
+  window.addEventListener("popstate", () => show(location.hash.slice(1)));
+  show(location.hash.slice(1));
+</script>

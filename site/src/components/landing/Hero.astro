@@ -1,0 +1,41 @@
+---
+// The landing page's opening: a line of short facts in mono, the title with
+// the lead beside it, the live grid in a full-width band, and a single row of
+// links and the install command under it.
+//
+// The grid is the product's first proof, so it is the one element that runs
+// past the page's gutters; everything else sits on the page's one left edge.
+// The coding-agent prompt lives in Get started, after the reader has a reason
+// to try the grid; the hero only shows the install command.
+interface Props {
+  facts: string[];
+  install: string;
+  repoUrl: string;
+}
+
+const { facts, install, repoUrl } = Astro.props;
+---
+
+<section class="hero">
+  <div class="wrap wrap--full hero__top">
+    <ul class="spec-line" aria-label="At a glance">
+      {facts.map((fact) => <li>{fact}</li>)}
+    </ul>
+    <div class="hero__head">
+      <h1><slot /></h1>
+      <p class="hero__lead"><slot name="lead" /></p>
+    </div>
+  </div>
+
+  <figure class="demo hero__demo"><slot name="demo" /></figure>
+
+  <div class="wrap wrap--full hero__foot">
+    <nav class="hero__links" aria-label="Start">
+      <a href="/demos/">Live demos</a>
+      <a href="/start/install-and-render-the-first-grid/">First-grid tutorial</a>
+      <a href="/overview/">Docs</a>
+      <a href={repoUrl}>GitHub</a>
+    </nav>
+    <p class="install"><code>{install}</code></p>
+  </div>
+</section>

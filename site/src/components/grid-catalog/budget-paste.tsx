@@ -87,7 +87,7 @@ export default function BudgetPaste() {
       {/* #region excerpt */}
       {/* Cmd/Ctrl+C and Cmd/Ctrl+V need no wrapper: every GridLevel in a
           cell grid handles them. The context menu adds right-click copy. */}
-      <GridCopyContextMenu>
+      <GridCopyContextMenu presentation="tabular">
         <GridLevel
           path={runtime.root.path}
           chrome={presetChrome}

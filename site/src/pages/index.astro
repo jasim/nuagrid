@@ -1,356 +1,489 @@
 ---
-// The site index (/), the first page of the Nuagrid documentation. It renders in the
-// Starlight docs frame, so it has the grid sidebar and an "On this page" list.
-// Its basic demo is a React island, which is why this is an .astro page rather
-// than a Markdown entry. The feature demos run in the guide pages; the feature
-// index here links to each one.
-import StarlightPage from "@astrojs/starlight/components/StarlightPage.astro";
-import CodeAndGrid from "../components/grid-page/CodeAndGrid.astro";
-import TaskGrid from "../components/grid-page/TaskGrid";
-import taskGridSource from "../components/grid-page/TaskGrid.tsx?raw";
-import { catalogEntryHref, catalogGroups } from "../components/grid-page/catalog";
+// The Nuagrid landing page (/). This file holds the page's text, in reading
+// order. The frame is layouts/Landing.astro, the section components are in
+// components/landing/, the code shown beside demos is in
+// components/landing/snippets/, and the styles are in styles/landing.css.
+import Landing from "../layouts/Landing.astro";
+import Hero from "../components/landing/Hero.astro";
+import Approach from "../components/landing/Approach.astro";
+import Catalog from "../components/landing/Catalog.astro";
+import Area from "../components/landing/Area.astro";
+import FeatureRow from "../components/landing/FeatureRow.astro";
+import Runtime from "../components/landing/Runtime.astro";
+import ApiGroup from "../components/landing/ApiGroup.astro";
+import Layers from "../components/landing/Layers.astro";
+import Layer from "../components/landing/Layer.astro";
+import LayerLink from "../components/landing/LayerLink.astro";
+import Engineering from "../components/landing/Engineering.astro";
+import EngRow from "../components/landing/EngRow.astro";
+import TestLoop from "../components/landing/TestLoop.astro";
+import LoopStep from "../components/landing/LoopStep.astro";
+import ShrinkBars from "../components/landing/ShrinkBars.astro";
+import ShrinkBar from "../components/landing/ShrinkBar.astro";
+import GetStarted from "../components/landing/GetStarted.astro";
+import Faq from "../components/landing/Faq.astro";
 
-const description =
-  "Nuagrid is a keyboard-first React data grid for business applications: spreadsheet-style editing, tree and master-detail rows, totals, and copy and paste. Its behavior lives in a UI-free core, and React components render it.";
+import OrdersSpecimen from "../components/landing/orders-specimen";
+import BudgetTreeSpecimen from "../components/landing/budget-tree-specimen";
+import BudgetPaste from "../components/grid-catalog/budget-paste";
+import CandidateRatings from "../components/grid-catalog/candidate-ratings";
+import SavingEdits from "../components/landing/saving-edits";
+import CustomerInvoices from "../components/grid-catalog/customer-invoices";
+import DataChangesUnderYou from "../components/landing/data-changes-under-you";
+import AppWritesMidEdit from "../components/landing/app-writes-mid-edit";
+import SidePanelSpecimen from "../components/landing/side-panel-specimen";
+import VirtualizedStock from "../components/landing/virtualized-stock";
+import FrozenColumns from "../components/grid-catalog/frozen-columns";
+import StatusPills from "../components/grid-catalog/status-pills";
+import ThemePlayground from "../components/landing/theme-playground";
 
-const headings = [
-  { depth: 2, slug: "core-and-view", text: "A grid core and a React view" },
-  { depth: 2, slug: "basic-demo", text: "A basic demo" },
-  { depth: 2, slug: "layers", text: "GridCore and ColumnPreset" },
-  { depth: 2, slug: "features", text: "Features" },
-];
+import { Code } from "astro:components";
+import { codeThemes } from "../lib/code-themes.mjs";
+import firstGridCode from "../components/landing/snippets/first-grid.tsx?raw";
 
-const layers = [
-  {
-    name: "GridCore",
-    importPath: "@nuagrid/grid",
-    summary:
-      "The core, the data-source contract and a basic React view. You write the schema, the data source and each column’s renderer and editor yourself.",
-    useFor: "A renderer or editor that ColumnPreset doesn’t provide.",
-  },
-  {
-    name: "ColumnPreset",
-    importPath: "@nuagrid/grid/column-preset",
-    summary:
-      "Typed column constructors for text, number, currency, date, boolean, select, lookup and selection columns, with their editors, formatting and copying.",
-    useFor: "Most grids. The basic demo on this page uses ColumnPreset.",
-  },
+const repoUrl = "https://github.com/jasim/nuagrid";
+
+// The coding-agent prompt appears once, in Get started. It must point at the
+// public docs site, not a dev server, because visitors paste it into their
+// own agents. Astro.site is set in astro.config.mjs (NUAGRID_SITE_ORIGIN).
+const setupUrl = new URL("/setup", Astro.site ?? "http://localhost:4321").href;
+const agentPrompt = `Using Nuagrid, add a data grid with sample data that includes both a nested grid and a tree. Read ${setupUrl} for the installation steps.`;
+const install = "pnpm add @nuagrid/grid react react-dom zustand";
+
+const toc = [
+  { id: "scale", label: "Large data" },
+  { id: "hierarchy", label: "Hierarchy" },
+  { id: "editing", label: "Editing" },
+  { id: "server", label: "Server data" },
+  { id: "row-queues", label: "Row queues" },
+  { id: "look", label: "Styling" },
+  { id: "runtime", label: "Runtime" },
+  { id: "engineering", label: "Testing" },
 ];
 ---
 
-<StarlightPage
-  frontmatter={{
-    title: "Nuagrid",
-    description,
-    tableOfContents: { minHeadingLevel: 2, maxHeadingLevel: 3 },
-  }}
-  headings={headings}
+<Landing
+  title="Nuagrid: a keyboard-first React data grid for tables, nested grids, and trees"
+  description="Nuagrid is an MIT-licensed React data grid for flat tables, nested master-detail grids, and trees. It supports keyboard navigation across every level, spreadsheet-style copy and paste, and custom React cells, and it keeps all grid state in a plain TypeScript runtime so you can control and test it without React."
+  toc={toc}
+  repoUrl={repoUrl}
 >
-  <div class="grid-overview">
-    <p class="grid-overview__lede">
-      Nuagrid is a keyboard-first data grid for React, made for business applications where
-      people enter and review rows of data. It edits cells the way a spreadsheet does, shows tree
-      and master-detail rows, adds calculated columns and summary rows, and copies and pastes to
-      and from spreadsheets. It runs on its own in any React app, with in-memory rows or your own
-      API.
-    </p>
+  <Hero
+    facts={["React 19", "MIT license", "No paid tier", "Headless TypeScript core"]}
+    install={install}
+    repoUrl={repoUrl}
+  >
+    A fast, keyboard-first React data grid for tables, nested grids, and&nbsp;trees
+    <Fragment slot="lead">
+      Advanced, enterprise-grade features — nested master-detail grids, tree data, and
+      spreadsheet editing with Excel and Google Sheets copy and paste — all in one MIT-licensed
+      package, with no paid tier.
+    </Fragment>
+    <Fragment slot="demo">
+      {/*
+        ==================================================================
+        PLACEHOLDER GRID — REPLACE.
+        This reuses OrdersSpecimen (also shown in the master-detail row
+        below) so the hero shows a real grid on the first screen. Replace
+        it with a purpose-built hero specimen:
+        - compact: ~5 rows, no toolbar, no search box, ~300px tall
+        - one order pre-expanded, so the nested child grid is visible
+          without any interaction
+        - the cell cursor visible on load, so "keyboard-first" is legible
+          at a glance
+        - read-only or lightly editable; it must not steal page scroll
+        ==================================================================
+      */}
+      <OrdersSpecimen client:only="react" />
+    </Fragment>
+  </Hero>
 
-    <h2 id="core-and-view">A grid core and a React view</h2>
+  <Approach>
     <p>
-      A data grid does two separate jobs. First, it computes state: which rows show and in what
-      order, where the cursor is, which cells are selected, what an edit or a paste changes, and
-      which rows are expanded. Second, it draws that state on screen and turns clicks and key
-      presses into actions.
+      Nuagrid uses one model for flat tables, nested master-detail grids, and trees, so pressing
+      the arrow keys moves the cursor into a nested grid and back out just as it moves between
+      cells. Also, all grid state is stored in a plain TypeScript runtime, so your own code (such
+      as a toolbar, a unit test, or a coding agent) can control the grid through the same methods
+      that keyboard input calls.
     </p>
-    <p>
-      Nuagrid keeps these jobs apart. Its core is a JavaScript runtime with no UI code, and
-      it holds all of the grid’s state and behavior. The React components read the state from the
-      core, render it, and send each click and key press back to the core as an action. So tests
-      can run the grid’s behavior without rendering anything, and a view written in another UI
-      framework would behave the same as the React one.
-    </p>
-    <div class="not-content">
-      <dl class="grid-split" aria-label="The two parts of the grid">
-        <div class="grid-split__row">
-          <dt>Core</dt>
-          <dd>
-            Rows, sort order, cursor, selection, edits, expanded rows and the data source. Plain
-            JavaScript, with no DOM.
-          </dd>
-        </div>
-        <div class="grid-split__row">
-          <dt>React view</dt>
-          <dd>
-            Renders the core’s state, and sends clicks and key presses to the core as actions.
-          </dd>
-        </div>
-      </dl>
-    </div>
+  </Approach>
 
-    <h2 id="basic-demo">A basic demo</h2>
-    <p>
-      Click a cell and move around with the arrow keys. Press <kbd class="demo-key">Enter</kbd>
-      to edit a cell, click a header to sort by that column, or right-click to copy.
-    </p>
-    <CodeAndGrid file="TaskGrid.tsx" source={taskGridSource}>
-      <TaskGrid client:only="react" />
-    </CodeAndGrid>
-    <p class="grid-overview__note">
-      The code beside the grid is its complete source. The grid uses an in-memory data source and
-      four ColumnPreset columns, so it doesn’t call a server. Install it with
-      <code>pnpm add @nuagrid/grid</code>, and import <code>@nuagrid/grid/index.css</code> once in
-      your app for the grid’s styles.
-    </p>
+  <Catalog>
+    <Area id="scale" title="Large data">
+      <Fragment slot="lead">
+        To handle large datasets without slowing down, Nuagrid virtualizes rows and columns by
+        default and mounts only the ones near the viewport. For example, a flat grid of 100,000
+        rows opens in under half a second, and a grid of 1,000 columns by 10,000 rows scrolls at
+        the display's frame rate. When scrolling across wide grids, you can also freeze columns so
+        they stay in place while the rest of the grid scrolls. You can set a separate frozen column
+        count on each level, so a parent grid and its child grids can freeze different columns.
+      </Fragment>
 
-    <h2 id="layers">GridCore and ColumnPreset</h2>
-    <p>
-      The core, together with the data-source contract and a basic React view, makes up GridCore.
-      ColumnPreset builds on GridCore and adds typed columns. Most grids start with ColumnPreset
-      columns and use raw GridCore columns only for a renderer or editor that ColumnPreset doesn’t
-      provide.
-    </p>
-    <div class="not-content">
-      <ol class="grid-layers" aria-label="Grid layers, from the bottom up">
-        {
-          layers.map((layer) => (
-            <li class="grid-layers__row">
-              <div class="grid-layers__name">
-                <span>{layer.name}</span>
-                <code>{layer.importPath}</code>
-              </div>
-              <p class="grid-layers__summary">{layer.summary}</p>
-              <p class="grid-layers__when">
-                <span>Use it for:</span> {layer.useFor}
-              </p>
-            </li>
-          ))
-        }
-      </ol>
-    </div>
-    <p class="grid-overview__links">
-      <a href="/start/install-and-render-the-first-grid/">Install and render the first grid</a>
-      <a href="/start/choose-a-grid-layer/">Choose a grid layer</a>
-      <a href="/guides/core-model/">Core model</a>
-    </p>
+      <FeatureRow id="virtualized" name="100,000 rows, virtualized" width="64rem" guide="/guides/large-grids/" code="virtualized.tsx">
+        <Fragment slot="line">This grid mounts only the rows and columns near the viewport, so scrolling stays at the display's frame rate.</Fragment>
+        <li>Pressing <kbd>Ctrl</kbd> + <kbd>End</kbd> jumps to the last row</li>
+        <li>Clicking a header sorts all 100,000 rows</li>
+        <li>SKU and Product stay frozen while you scroll</li>
+        <VirtualizedStock slot="demo" client:only="react" />
+      </FeatureRow>
 
-    <h2 id="features">Features</h2>
-    <p>
-      Each feature below links to its section in the guides, where a live demo runs next to the part
-      of its source that sets up the feature. The demos use only <code>@nuagrid/grid</code>, with
-      in-memory rows or a simulated API.
-    </p>
-    <div class="not-content">
-      <nav class="grid-catalog-index" aria-label="Features">
-        {
-          catalogGroups.map((group) => (
-            <div class="grid-catalog-index__group">
-              <p class="grid-catalog-index__title">{group.title}</p>
-              <ul>
-                {group.entries.map((entry) => (
-                  <li>
-                    <a href={catalogEntryHref(entry)}>{entry.title}</a>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ))
-        }
-      </nav>
-    </div>
-  </div>
-</StarlightPage>
+      <FeatureRow id="frozen-columns" name="Frozen columns in nested grids" width="52rem" guide="/guides/large-grids/#frozen-columns" code="frozen-columns.ts">
+        <Fragment slot="line">In this demo, the sales-rep grid freezes Sales rep and Region, while the accounts grid nested under each rep freezes Account.</Fragment>
+        <li>Set a <code>frozenColumns</code> count on each level</li>
+        <li>Pressing arrow keys and dragging a range selection work across the frozen edge</li>
+        <FrozenColumns slot="demo" client:only="react" />
+      </FeatureRow>
+    </Area>
 
-<style is:global>
-  /*
-   * The demos need more width than prose, so on screens wide enough for the
-   * "On this page" column this page widens Starlight's content column into
-   * whatever space is left beside the two sidebars, up to 80rem. The prose
-   * keeps a reading measure inside it.
-   */
-  @media (min-width: 72rem) {
-    :root:has(.grid-overview) {
-      --sl-content-width: clamp(
-        45rem,
-        100vw - 2 * var(--sl-sidebar-width) - 2 * var(--sl-content-pad-x),
-        80rem
-      );
-    }
-  }
+    <Area id="hierarchy" title="Hierarchical data">
+      <Fragment slot="lead">
+        In a master-detail grid, each row expands into a child grid with its own columns, whereas
+        in a tree grid, rows nest under one shared set of columns. Because both use the same model,
+        the cursor, selection, sorting, and copy work the same way at every level. For example,
+        pressing the arrow keys moves the cursor from a parent grid into its child grid and back.
+      </Fragment>
 
-  .grid-overview > :is(p, ul, h2),
-  .grid-overview .grid-split {
-    max-width: 44rem;
-  }
+      <FeatureRow id="master-detail" name="Nested master-detail grids" width="60rem" guide="/guides/hierarchical-grids/" code="nested-schema.ts">
+        <Fragment slot="line">Each order expands into its own grid of line items, with its own columns and headers.</Fragment>
+        <li>Pressing <kbd>Space</kbd> on an Order cell expands the row</li>
+        <li>Pressing arrow keys moves into the child grid and back out</li>
+        <OrdersSpecimen slot="demo" client:only="react" />
+      </FeatureRow>
 
-  .grid-overview .grid-overview__lede {
-    color: var(--ink-soft);
-    font-size: clamp(1.0625rem, 1rem + 0.3vw, 1.1875rem);
-    line-height: 1.55;
-  }
+      <FeatureRow id="tree-data" name="Tree grids" width="52rem" guide="/guides/hierarchical-grids/" code="tree-schema.ts">
+        <Fragment slot="line">Rows nest to any depth under one shared set of columns.</Fragment>
+        <li>Set <code>parentKeyField</code> to build the tree from flat rows</li>
+        <li>You can expand all, collapse all, and search across levels</li>
+        <BudgetTreeSpecimen slot="demo" client:only="react" />
+      </FeatureRow>
+    </Area>
 
-  .grid-overview .grid-overview__note {
-    color: var(--dim);
-    margin-top: 0.9rem;
-    font-size: 0.875rem;
-    line-height: 1.55;
-  }
+    <Area id="editing" title="Spreadsheet editing">
+      <Fragment slot="lead">
+        To edit a cell, select it and start typing, just as in a spreadsheet. For cells that need
+        more than a text box, you can supply your own React component as the editor. You can also
+        select a range of cells to copy or paste, including to and from Excel and Google Sheets.
+        When you paste, Nuagrid parses numbers and dates according to the type of column they land
+        in. Also, if a pasted block covers a read-only column, that column stays unchanged while
+        the other values are written to their own columns.
+      </Fragment>
 
-  .grid-overview .grid-overview__links {
-    margin-top: 1.25rem;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem 1.4rem;
-    font-size: 0.9375rem;
-  }
+      <FeatureRow id="copy-paste" name="Spreadsheet editing and paste" width="42rem" guide="/guides/keyboard-and-selection/">
+        <Fragment slot="line">Type on a cell to edit it, or select a range to copy and paste with Excel or Google Sheets.</Fragment>
+        <li>Pressing <kbd>Shift</kbd> + arrow keys selects a range</li>
+        <li>Pasted values are parsed by column type</li>
+        <BudgetPaste slot="demo" client:only="react" />
+      </FeatureRow>
 
-  /* Core and view: two definition rows on hairlines. */
-  .grid-overview .grid-split {
-    margin: 1.75rem 0 0;
-  }
+      <FeatureRow id="custom-editor" name="Custom cell editors" width="34rem" code="rating-editor.tsx">
+        <Fragment slot="line">You can use any React component as a cell's editor, and a cell's renderer can write values too.</Fragment>
+        <li>Click a star to set the rating</li>
+        <li>Type <kbd>0</kbd>–<kbd>5</kbd> on a Rating cell to set it</li>
+        <li>The editor opens when you press <kbd>Enter</kbd> or start typing</li>
+        <CandidateRatings slot="demo" client:only="react" />
+      </FeatureRow>
+    </Area>
 
-  .grid-overview .grid-split__row {
-    border-top: 1px solid var(--rule-strong);
-    display: grid;
-    gap: 0.25rem 2rem;
-    grid-template-columns: 9rem minmax(0, 1fr);
-    padding: 0.85rem 0 0.95rem;
-  }
+    <Area id="server" title="Server data">
+      <Fragment slot="lead">
+        Data stored on a server needs more careful handling than local data, because every request
+        takes time. When a user edits a cell, the save takes a moment to reach the server and come
+        back, and meanwhile the user may edit the next cell, sort, expand a row, or edit the same
+        cell again. To handle this, every edit shows at once, the edits go to the server one
+        request at a time in the order the user made them, and each cell shows the status of its
+        own save. Also, when rows change on the server, the cursor and any open editor stay on rows
+        that still exist.
+        Similarly, <a href="/guides/sorting-and-search/">server-side sorting</a> shows only the
+        latest response, and <a href="/guides/advanced-rows/phantom-rows-and-inserts/">new rows
+        typed at the end of the grid</a> save when you leave them and keep your values if the
+        server rejects them.
+      </Fragment>
 
-  .grid-overview .grid-split__row:last-child {
-    border-bottom: 1px solid var(--rule-strong);
-  }
+      <FeatureRow id="saving-edits" name="Saving edits to a server" width="44rem" guide="/guides/editing-and-saving/">
+        <Fragment slot="line">An edited cell shows its new value immediately, and stays dimmed until the server confirms the save.</Fragment>
+        <li>Edit a Price, then edit it again before the first save finishes: the second save waits for the first</li>
+        <li>If you set Stock above 500, the server caps it at 500</li>
+        <li>If the server refuses a save, the cell is marked and shows the server's reason</li>
+        <SavingEdits slot="demo" client:only="react" />
+      </FeatureRow>
 
-  .grid-overview .grid-split dt {
-    color: var(--ink);
-    font-family: var(--font-display);
-    font-weight: var(--weight-display);
-  }
+      <FeatureRow id="lazy-children" name="Loading child rows on demand" width="36rem" guide="/guides/hierarchical-grids/">
+        <Fragment slot="line">Expanding a row fetches only that row's children, and the rest of the grid stays usable while they load.</Fragment>
+        <li>A failed load shows the error and a Retry button under the row</li>
+        <li>Expand <strong>Harbor Books</strong> to see this, because its first fetch fails</li>
+        <CustomerInvoices slot="demo" client:only="react" />
+      </FeatureRow>
 
-  .grid-overview .grid-split dd {
-    color: var(--ink-soft);
-    line-height: 1.6;
-    margin: 0;
-  }
+      <FeatureRow id="data-changes" name="Data that changes while you work" width="48rem" guide="/guides/editing-and-saving/">
+        <Fragment slot="line">In this demo, another user deletes the row you are on, so the grid refreshes and you can keep working.</Fragment>
+        <li>The cursor moves to the next order that still exists</li>
+        <li>An edit open on the deleted row is still sent, and the server's answer is shown</li>
+        <li>Keyboard focus stays in the grid</li>
+        <DataChangesUnderYou slot="demo" client:only="react" />
+      </FeatureRow>
+    </Area>
 
-  /* Layer table: definition rows on hairlines, bottom layer last. */
-  .grid-overview .grid-layers {
-    display: flex;
-    flex-direction: column-reverse;
-    list-style: none;
-    margin: 1.75rem 0 0;
-    max-width: 52rem;
-    padding: 0;
-  }
+    <Area id="row-queues" title="Row queues">
+      <Fragment slot="lead">
+        Some screens, such as inboxes, review queues, and approval lists, work on whole rows rather
+        than single cells. For these screens, you can switch the cursor from cells to rows. Your
+        own detail panel can display the active row, and pressing <kbd>Enter</kbd> runs an action
+        on it. Users can also select several rows and apply a bulk action to them. Also, row mode
+        works in nested grids and trees.
+      </Fragment>
 
-  .grid-overview .grid-layers__row {
-    border-top: 1px solid var(--rule-strong);
-    display: grid;
-    gap: 0.35rem 2rem;
-    grid-template-columns: 14rem minmax(0, 1fr);
-    padding: 1.1rem 0 1.2rem;
-  }
+      <FeatureRow id="row-activation" name="Row queues with a detail panel" width="60rem" guide="/guides/keyboard-and-selection/">
+        <Fragment slot="line">You can step through records with the row cursor while your own side panel shows the active one.</Fragment>
+        <li>Pressing <kbd>↑</kbd> and <kbd>↓</kbd> moves between rows</li>
+        <li>Pressing <kbd>Enter</kbd> approves the active invoice</li>
+        <SidePanelSpecimen slot="demo" client:only="react" />
+      </FeatureRow>
+    </Area>
 
-  .grid-overview .grid-layers__row:first-child {
-    border-bottom: 1px solid var(--ink);
-  }
+    <Area id="look" title="Custom cells and theming">
+      <Fragment slot="lead">
+        When you render custom React content inside a cell, the cell still keeps its editor, its
+        sort order, and the value it copies to the clipboard. Also, to restyle the whole grid, you
+        can override about 50 CSS variables. Because the grid's built-in styles are in a cascade
+        layer, your CSS overrides them without <code>!important</code>.
+      </Fragment>
 
-  .grid-overview .grid-layers__row:last-child {
-    border-top-color: var(--ink);
-  }
+      <FeatureRow id="custom-cells" name="Custom cell renderers" width="34rem" code="status-pill.tsx">
+        <Fragment slot="line">This Status column draws each value as a pill, while editing, sorting, and copy still work.</Fragment>
+        <li>Press <kbd>Enter</kbd> on a pill, then type to filter its options</li>
+        <StatusPills slot="demo" client:only="react" />
+      </FeatureRow>
 
-  .grid-overview .grid-layers__name {
-    display: flex;
-    flex-direction: column;
-    gap: 0.2rem;
-    grid-row: span 2;
-  }
+      <FeatureRow id="theming" name="Theming with CSS variables" width="56rem" guide="/guides/styling/" swap>
+        <Fragment slot="line">To restyle the whole grid, override any of about 50 <code>--nua-*</code> CSS custom properties.</Fragment>
+        <li>Plain CSS overrides the defaults without <code>!important</code></li>
+        <li>Dark mode follows the system setting, or you can set it yourself</li>
+        <ThemePlayground slot="demo" client:only="react" />
+      </FeatureRow>
+    </Area>
+  </Catalog>
 
-  .grid-overview .grid-layers__name span {
-    color: var(--ink);
-    font-family: var(--font-display);
-    font-weight: var(--weight-display);
-  }
+  <Runtime eyebrow="Runtime" title="Everything the grid does is a call your code can make">
+    <Fragment slot="intro">
+      <p>
+        Nuagrid has three layers. A <strong>data source</strong> stores and updates the rows. A
+        plain TypeScript <strong>runtime</strong> tracks everything else, including the cursor, cell
+        ranges, row selection, which rows are expanded, open editors, drafts, and the rows each
+        level displays. A <strong>React view</strong> renders the grid from the runtime and turns
+        key presses, clicks, typing, and pastes into runtime calls.
+      </p>
+      <p>
+        The runtime has no React or DOM imports, so you can test grid behavior in Node without
+        rendering React, or build a view for another UI framework. It also does not store the source
+        data directly. Instead, for each data source, it keeps a frozen, read-only copy of the rows
+        the source last published, and every write goes back through the source (whether that source
+        is an in-memory array, a REST endpoint, or an adapter you write yourself). As a result, you can
+        swap one data source for another without changing any grid code.
+      </p>
+      <p>
+        Each part of the view subscribes only to the state it renders. For example, a row subscribes
+        to its own data, a level's body subscribes to its row order, and a cell subscribes to its
+        own status. So when the cursor moves, only the cell it left and the cell it reached
+        re-render.
+      </p>
+    </Fragment>
 
-  .grid-overview .grid-layers__name code {
-    background: none;
-    border: 0;
-    color: var(--dim);
-    padding: 0;
-    font-family: var(--font-mono);
-    font-size: 0.8rem;
-  }
+    <Layers slot="layers" label="The three layers of Nuagrid">
+      <Layer n="1" name="Data source">
+        <Fragment slot="api"><code>inMemoryGridDataSource</code>, <code>restGridDataSource</code>, or your own adapter</Fragment>
+        <li>stores the rows of every level</li>
+        <li>sorts, filters, and pages them</li>
+        <li>shows writes at once, sends them in order, and fetches again after them</li>
+      </Layer>
+      <LayerLink down="snapshots →" up="← writes, queries" />
+      <Layer n="2" name="Grid runtime" core>
+        <Fragment slot="api"><code>createGridRuntime()</code>, plain TypeScript</Fragment>
+        <li>displayed rows of every level</li>
+        <li>cursor, cell ranges, row selection</li>
+        <li>expansion of child levels and trees</li>
+        <li>editors, drafts, row operations, events</li>
+      </Layer>
+      <LayerLink down="state updates →" up="← input, as runtime calls" />
+      <Layer n="3" name="React view">
+        <Fragment slot="api"><code>&lt;GridLevel&gt;</code> and its cells</Fragment>
+        <li>renders cells, headers, and editors</li>
+        <li>turns key and pointer input into runtime calls</li>
+        <li>virtualizes rows and columns, sizes columns</li>
+      </Layer>
+    </Layers>
 
-  .grid-overview .grid-layers__summary,
-  .grid-overview .grid-layers__when {
-    color: var(--ink-soft);
-    font-size: 1rem;
-    line-height: 1.6;
-    margin: 0;
-  }
+    <Fragment slot="demo">
+      <h3>Example: controls outside the grid</h3>
+      <p>
+        In this demo, every control is outside the grid and controls it through the runtime,
+        including search, region filters, sorting, expansion, cursor moves, cell ranges, edits,
+        paste, new rows, removals, and undo. The log on the right shows each call and the events the
+        runtime emits. If you click into the grid and use the keyboard instead, the same events
+        appear, because keyboard input goes through the same runtime. The runtime reports every
+        write once it is saved, so undo is a listener on the <code>saved</code> event, and the order
+        totals update after every save in the same way.
+      </p>
+    </Fragment>
 
-  .grid-overview .grid-layers__when {
-    color: var(--dim);
-    font-size: 0.9375rem;
-  }
+    <Fragment slot="write">
+      <h3>Writing cells from your code</h3>
+      <p>
+        Your code can write to a cell at any time, even while the user is editing, because the write
+        goes through the same runtime that keyboard input uses. A write from your code is saved and
+        shown just like a typed edit. If an editor is open and the user has not changed it yet, the
+        editor updates to show your code's value. Otherwise, if the user has already typed, the
+        user's value is kept. Try it below by pressing <strong>Receive a shipment</strong> while
+        editing a cell.
+      </p>
+      <figure class="demo"><AppWritesMidEdit client:only="react" /></figure>
+    </Fragment>
 
-  .grid-overview .grid-layers__when span {
-    color: var(--ink);
-    font-weight: var(--weight-emphasis);
-  }
+    <Fragment slot="api">
+      <h3>Runtime API methods</h3>
+      <p>
+        Anything a key press, a click, or a header menu does, your code can do with these methods,
+        so a toolbar, a test, or a coding agent can control the grid the same way a user does. Most
+        methods are on a level object, and to get any open level (including a nested one), you call
+        <code>runtime.level(path)</code>. Below are two groups of methods for reading and editing,
+        and the full API (sorting, expansion, selection, rows, subscriptions, and events) is
+        documented in the <a href="/guides/core-model/">core model guide</a>.
+      </p>
+    </Fragment>
 
-  @media (max-width: 40rem) {
-    .grid-overview .grid-split__row,
-    .grid-overview .grid-layers__row {
-      grid-template-columns: minmax(0, 1fr);
-    }
+    <ApiGroup title="Read the grid" calls="level.displayedRows() displayedRow(id) displayedRowSequence() runtime.activeRow() level.selectedRowIds() runtime.registeredLevels() runtime.level(path)">
+      The rows exactly as the view renders them, in order, including footers and draft rows.
+    </ApiGroup>
+    <ApiGroup title="Edit cells" calls="level.writeCell() applyChanges() pasteCells() controller.startEdit() commitEdit() cancelEdit() activateCell()">
+      <code>pasteCells()</code> parses each value by column type, just like a paste from the clipboard.
+    </ApiGroup>
 
-    .grid-overview .grid-layers__name {
-      grid-row: auto;
-    }
-  }
+    <Fragment slot="code">
+      <h3>The demo's toolbar, simplified</h3>
+      <p>
+        The toolbar does not need a React ref or a separate copy of the grid's state, because each
+        button calls the runtime directly and the grid re-renders from the runtime's state.
+      </p>
+      <p>
+        The same calls also work in a unit test or a Node script without mounting React. For
+        example, <code>displayedRows()</code> returns the exact rows the view would render. The
+        <a href="/guides/core-model/">core model guide</a> shows how to run the grid headless.
+      </p>
+    </Fragment>
+  </Runtime>
 
-  /* Feature index: one column per group, on hairlines. */
-  .grid-overview .grid-catalog-index {
-    border-top: 1px solid var(--rule-strong);
-    display: grid;
-    gap: 1.5rem 2rem;
-    grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
-    margin-top: 1.5rem;
-    padding-top: 1.25rem;
-  }
+  <Engineering eyebrow="Testing" title="Fuzz-tested in Chrome">
+    <EngRow>
+      <h3>Property testing with random input</h3>
+      <p>
+        In addition to unit tests, Nuagrid uses property tests in a real Chrome browser to send
+        random clicks, key presses, typing, sorting, filtering, and pasting to the grid. After every
+        action, the test checks more than a hundred rules that must always hold, such as that at
+        most one cell shows the cursor, pressing an arrow key moves it by at most one row or column,
+        and copying a range and pasting it back leaves the data unchanged.
+      </p>
+      <p>
+        Random input reaches states that are hard to anticipate in unit tests, such as an editor
+        open on a row hidden by a filter, or a sort applied while a paste is still saving. In the
+        first fuzzing pass, we ran 99 sessions across flat, tree, and nested grids and checked
+        75,877 states. One of those sessions also used a mock server configured to fail 20% of its
+        writes, so error recovery and overlapping saves are tested too.
+      </p>
+      <TestLoop slot="figure" label="One step of a property-test run" repeat="Repeat, 10 to 20 states a second, until time runs out or a rule fails">
+        <LoopStep n="1" name="Capture the state">rows, cursor, selection, editor, focus, subscriptions</LoopStep>
+        <LoopStep n="2" name="Pick an action">at random, from the actions that are valid in this state</LoopStep>
+        <LoopStep n="3" name="Check every rule">100+ properties, checked against every state so far</LoopStep>
+      </TestLoop>
+    </EngRow>
 
-  .grid-overview .grid-catalog-index__title {
-    color: var(--ink);
-    margin: 0;
-    font-family: var(--font-display);
-    font-size: 0.75rem;
-    font-weight: var(--weight-display-label);
-    letter-spacing: 0.045em;
-    text-decoration: none;
-    text-transform: uppercase;
-  }
+    <EngRow cont>
+      <p>
+        When a rule fails, the test runner shrinks the failing sequence by removing as many actions
+        as possible while keeping the failure. For example, one failing run of 5,749 actions shrank
+        to 15, which showed that pressing Tab in a select editor moved focus out of the grid. For
+        each bug found this way, we add a small reproduction and unit tests to verify the fix, while
+        the property rule continues checking for the bug in future runs.
+      </p>
+      <ShrinkBars slot="figure" label="A failing run shrunk from 5,749 actions to 15">
+        <ShrinkBar label="Failing run" value="5,749 actions" width="100%" />
+        <ShrinkBar label="After shrinking" value="15 actions" width="0.26%" short />
+      </ShrinkBars>
+    </EngRow>
 
-  .grid-overview .grid-catalog-index ul {
-    list-style: none;
-    margin: 0.5rem 0 0;
-    padding: 0;
-  }
+    <Fragment slot="links">
+      <a href="/testing/">How Nuagrid is tested</a>
+      <a href="/guides/core-model/">Core model guide</a>
+      <a href="/llms.txt">llms.txt</a>
+    </Fragment>
+  </Engineering>
 
-  .grid-overview .grid-catalog-index li {
-    font-size: 0.875rem;
-    line-height: 1.45;
-    margin-top: 0.4rem;
-  }
+  <GetStarted
+    eyebrow="Get started"
+    title="Render your first grid"
+    prompt={agentPrompt}
+    install={install}
+  >
+    <a class="btn" href="/start/install-and-render-the-first-grid/">First-grid tutorial</a>
+    <a class="btn btn--ghost" href={repoUrl}>View on GitHub</a>
 
-  .grid-overview .grid-catalog-index li a {
-    color: var(--ink-soft);
-    text-decoration: none;
-  }
+    <Fragment slot="code">
+      <span class="prompt-box__label">A complete first grid</span>
+      {/*
+        NOTE: verify this sample compiles against the current @nuagrid/grid
+        before shipping. It was written from grid-catalog/budget-paste.tsx,
+        which was checked against @nuagrid/grid 0.10.1.
+      */}
+      <div class="code"><Code code={firstGridCode.trimEnd()} lang="tsx" themes={codeThemes} /></div>
+    </Fragment>
 
-  .grid-overview .grid-catalog-index a:hover {
-    color: var(--link);
-    text-decoration: underline;
-    text-underline-offset: 0.2em;
-  }
-
-</style>
+    <Faq slot="faq" q="How many rows can it handle, and does it virtualize rows?">
+      Yes. Nuagrid virtualizes rows and columns by default by mounting only the ones near the
+      viewport, and the Large data section above shows 100,000 rows live. If you need browser
+      find-in-page or printing, you can pass {"virtualization={false}"} to mount every row instead.
+    </Faq>
+    <Faq slot="faq" q="Is anything gated behind a paid or enterprise tier?">
+      No. Nuagrid is MIT licensed, with no paid add-ons and no license keys. Every feature ships in
+      @nuagrid/grid, including tree grids, nested master-detail grids, range copy and paste, lookup
+      columns, summary and draft rows, and server-side data.
+    </Faq>
+    <Faq slot="faq" q="Which frameworks and peer dependencies does it require?">
+      Nuagrid has two peer dependencies, React 19 (^19.1.0) and Zustand 5 (^5.0.5), and you also
+      import one stylesheet, @nuagrid/grid/index.css. Only a React view ships today. However,
+      because createGridRuntime() has no React or DOM imports, views for other frameworks could
+      share the same runtime in the future.
+    </Faq>
+    <Faq slot="faq" q="Is it accessible?">
+      Every interaction works from the keyboard. Also, each level renders with the ARIA grid or
+      treegrid role, rows and cells carry aria-level, aria-expanded, aria-selected, and
+      aria-invalid attributes, and loading and error states are announced through polite live
+      regions. However, Nuagrid has not yet had a formal third-party WCAG audit.
+    </Faq>
+    <Faq slot="faq" q="Can I use it alongside Tailwind or CSS Modules?">
+      Yes. All built-in styles are in a cascade layer named nuagrid (@layer nuagrid). Because
+      layered styles have lower priority than normal, unlayered CSS, your CSS Modules, plain
+      stylesheets, or Tailwind classes override them without needing !important or extra CSS
+      specificity.
+    </Faq>
+    <Faq slot="faq" q="How big is the bundle?">
+      {/*
+        ==================================================================
+        PLACEHOLDER — MEASURE AND FILL IN BEFORE SHIPPING.
+        Report min+gzip for @nuagrid/grid and for @nuagrid/grid with the
+        column preset, and note anything that tree-shakes away. If the
+        numbers are not ready, remove this FAQ rather than ship it vague.
+        ==================================================================
+      */}
+      [TODO: X kB min+gzip for @nuagrid/grid, Y kB with the column preset.] It has no other runtime
+      dependencies besides its two peers, React and Zustand.
+    </Faq>
+    <Faq slot="faq" q="Does it work with SSR frameworks such as Next.js?">
+      {/*
+        NOTE: verify before shipping — confirm the grid mounts cleanly as a
+        client component under the Next.js App Router and that nothing
+        touches the DOM at import time.
+      */}
+      Yes, as a client component. Because the grid renders in the browser, mark the component that
+      mounts it with "use client" or your framework's equivalent. The runtime itself has no DOM
+      imports, so it also runs in Node (which is how Nuagrid's own tests use it).
+    </Faq>
+  </GetStarted>
+</Landing>

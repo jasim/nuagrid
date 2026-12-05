@@ -87,17 +87,21 @@ when the row resolves as the runtime's active row. Activating the same row twice
 emits two events. Listener count does not change interaction policy.
 
 Pointer activation accepts an unmodified primary-button gesture. Alt, Control,
-Meta, Shift, or a non-primary button suppresses the semantic activation. A
-focusable structural row may activate even when it is not row-selectable, so
-consumers must branch on `activeRow.row.kind` before treating columns as a
-persisted record.
+Meta, Shift, or a non-primary button suppresses the semantic activation. Only
+a row-selectable row (a data, rollup or draft row) activates, in either mode.
+A group, subtotal or other structural row never does: a click on it under the
+click preset still moves the active cell, and fires no `rowActivated`.
 
 Interaction validation enforces these invariants:
 
 - activation gestures are unique;
 - `click` and `doubleClick` cannot both activate rows; and
 - in cell-grid mode, editing and configured cell activation take precedence over
-  row activation for the same gesture.
+  row activation for the same gesture. A summary cell
+  (`capabilitiesFor(kind).cellValues === "summary"`; see the
+  [row kinds table](/guides/advanced-rows/summary-rows-and-footers/#row-kinds)) runs no cell activation, so Enter, a click or a double-click goes
+  on to row activation, which fires only on a row-selectable row such as a
+  rollup row.
 
 `RuntimeArgs.on.rowActivated` installs a listener before the root source is
 acquired. `runtime.on("rowActivated", listener)` adds and removes listeners

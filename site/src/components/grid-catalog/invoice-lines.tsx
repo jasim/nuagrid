@@ -95,16 +95,15 @@ export default function InvoiceLines() {
       }),
     });
     // #region excerpt
-    // Amount is quantity × unit price. When either is edited, write the new
-    // amount back to the same row.
-    runtime.on("mutationCommitted", (event) => {
-      if (event.kind !== "cell" || event.coord.colId === "amount") return;
-      const line = runtime.root.displayedRow(event.coord.rowId);
-      if (line?.kind !== "data") return;
-      runtime.root.writeCell(
-        { rowId: line.id, colId: "amount" },
-        lineAmount(line.columns),
-      );
+    // Amount is quantity × unit price. When either is saved, write the new
+    // amount back to the same row. `op.row` is the row as the grid showed
+    // it, with the new value.
+    runtime.on("saved", ({ path, op }) => {
+      if (path !== runtime.root.path || op.kind !== "set") return;
+      if (op.colId === "amount") return;
+      runtime.root.applyChanges([
+        { rowKey: op.rowKey, colId: "amount", value: lineAmount(op.row) },
+      ]);
     });
     // #endregion
     return runtime;
@@ -114,7 +113,7 @@ export default function InvoiceLines() {
 
   return (
     <GridRuntimeProvider runtime={runtime}>
-      <GridCopyContextMenu>
+      <GridCopyContextMenu presentation="tabular">
         <GridLevel
           path={runtime.root.path}
           chrome={presetChrome}

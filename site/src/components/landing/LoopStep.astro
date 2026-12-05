@@ -1,0 +1,15 @@
+---
+// One step in TestLoop: its number, its name, and a short gloss as the slot.
+interface Props {
+  n: string;
+  name: string;
+}
+
+const { n, name } = Astro.props;
+---
+
+<li>
+  <span class="eng-loop__n">{n}</span>
+  <strong>{name}</strong>
+  <span><slot /></span>
+</li>

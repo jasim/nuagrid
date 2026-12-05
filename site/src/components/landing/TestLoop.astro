@@ -1,0 +1,19 @@
+---
+// The diagram of one property-test step: LoopSteps in the default slot, and
+// the repeat line under them.
+interface Props {
+  label: string;
+  repeat: string;
+}
+
+const { label, repeat } = Astro.props;
+---
+
+<figure class="eng-figure eng-loop" aria-label={label}>
+  <ol class="eng-loop__steps">
+    <slot />
+  </ol>
+  <figcaption class="eng-loop__repeat">
+    <span aria-hidden="true">↺</span> {repeat}
+  </figcaption>
+</figure>

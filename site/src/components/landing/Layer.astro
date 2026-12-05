@@ -1,0 +1,21 @@
+---
+// One box in Layers: its number, its name, the API that makes it (slot
+// "api"), and what it does, as `<li>`s in the default slot. `core` marks the
+// runtime, the box in the middle.
+interface Props {
+  n: string;
+  name: string;
+  core?: boolean;
+}
+
+const { n, name, core = false } = Astro.props;
+---
+
+<div class:list={["layers__box", { "layers__box--core": core }]}>
+  <span class="layers__tag">{n}</span>
+  <span class="layers__name">{name}</span>
+  <span class="layers__api"><slot name="api" /></span>
+  <ul>
+    <slot />
+  </ul>
+</div>

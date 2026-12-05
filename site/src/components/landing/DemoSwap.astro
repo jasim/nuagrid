@@ -1,0 +1,83 @@
+---
+// A landing-page demo with its code tucked behind a quiet toggle: a grid icon
+// and a </> icon at the end of the heading row swap the live demo for the
+// code that builds it, in the same place. The demo shows first.
+//
+// Panes are marked with data-pane="demo" and data-pane="code". The default
+// slot is the demo and the "code" slot is the code; a component that draws
+// both itself (the theme playground) can go in the default slot and mark its
+// own panes. While the code shows, it is held at least as tall as the demo
+// was, so the page below does not jump.
+interface Props {
+  /** The heading text; omit for a toggle row with no heading. */
+  title?: string;
+  /** What the demo pane shows, for the toggle's labels. */
+  demoLabel?: string;
+}
+
+const { title, demoLabel = "live grid" } = Astro.props;
+const hasCodeSlot = Astro.slots.has("code");
+---
+
+<div class="swap" data-view="demo">
+  <div class="swap__head">
+    {title && <h3>{title}</h3>}
+    <div class="swap__toggle" role="group" aria-label="View">
+      <button
+        type="button"
+        data-show="demo"
+        aria-pressed="true"
+        aria-label={`Show the ${demoLabel}`}
+        title={`Show the ${demoLabel}`}
+      >
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+          <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"></rect>
+          <path d="M1.75 6.25h12.5M1.75 9.75h12.5M6.25 2.75v10.5" fill="none" stroke="currentColor" stroke-width="1.3"></path>
+        </svg>
+      </button>
+      <button
+        type="button"
+        data-show="code"
+        aria-pressed="false"
+        aria-label="Show the code"
+        title="Show the code"
+      >
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+          <path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"></path>
+        </svg>
+      </button>
+    </div>
+  </div>
+  <div data-pane={hasCodeSlot ? "demo" : undefined}>
+    <slot />
+  </div>
+  {
+    hasCodeSlot && (
+      <div class="code" data-pane="code">
+        <slot name="code" />
+      </div>
+    )
+  }
+</div>
+
+<script>
+  // One delegated listener serves every swap on the page.
+  document.addEventListener("click", (event) => {
+    const button = (event.target as Element | null)?.closest<HTMLButtonElement>(
+      ".swap__toggle button",
+    );
+    if (!button) return;
+    const swap = button.closest<HTMLElement>(".swap");
+    const view = button.dataset.show;
+    if (!swap || !view || swap.dataset.view === view) return;
+
+    if (view === "code") {
+      const demo = swap.querySelector<HTMLElement>('[data-pane="demo"]');
+      if (demo) swap.style.setProperty("--swap-h", `${demo.offsetHeight}px`);
+    }
+    swap.dataset.view = view;
+    for (const b of swap.querySelectorAll<HTMLButtonElement>(".swap__toggle button")) {
+      b.setAttribute("aria-pressed", String(b.dataset.show === view));
+    }
+  });
+</script>

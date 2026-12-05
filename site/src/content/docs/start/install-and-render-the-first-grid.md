@@ -139,7 +139,7 @@ export function TaskGrid() {
 
   return (
     <GridRuntimeProvider runtime={runtime}>
-      <GridCopyContextMenu>
+      <GridCopyContextMenu presentation="tabular">
         <GridLevel
           path={runtime.root.path}
           chrome={presetChrome}
@@ -157,8 +157,8 @@ without it `GridLevel` renders no header row and no column layout.
 standard right-click copy menu. Right-click the active cell
 or a selected range, choose `Copy` to write CSV values, or choose
 `Copy with headers` to include stable column ids. The `status` select column
-contributes both the stored value and label, so copying it with headers produces
-`status,status_label`.
+copies its label, and with headers both the stored value and the label, so
+copying it with headers produces `status,status_label`.
 
 In a cell grid, the keyboard also copies and pastes: Cmd/Ctrl+C copies the
 active cell or selected range as tab-separated text that a spreadsheet pastes as

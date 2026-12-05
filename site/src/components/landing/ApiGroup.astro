@@ -1,0 +1,17 @@
+---
+// One group of runtime calls in the Runtime section: a name, the calls
+// (space-separated), and a one-line note as the slot.
+interface Props {
+  title: string;
+  calls: string;
+}
+
+const { title, calls } = Astro.props;
+const names = calls.trim().split(/\s+/);
+---
+
+<div>
+  <dt>{title}</dt>
+  <dd>{names.map((name, i) => <>{i > 0 && " "}<code>{name}</code></>)}</dd>
+  <dd class="api-groups__note"><slot /></dd>
+</div>

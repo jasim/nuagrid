@@ -18,7 +18,7 @@ Choose the reference that matches the coding task:
 - [GridCore React APIs](/reference/grid-core/react-api/) for runtime
   lifecycle, providers, rendered levels, and hooks.
 - [Cursor and controller commands](/reference/grid-core/cursor-and-controller-commands/)
-  for `cursorManagerFor`, `controllerFor`, and `createPhantomChannel`.
+  for `cursorManagerFor` and `controllerFor`.
 
 Related API families:
 

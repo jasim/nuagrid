@@ -188,6 +188,16 @@ Code can expand a row in either mode with
 `collapse`, `toggle`, `isExpanded`, `expandAll`, and `collapseAll`; it is `null`
 on a level without child levels.
 
+Collapsing a row moves a cursor inside its child levels onto the row. When the
+collapse removes the child level that has keyboard focus, focus moves to the
+level that holds the cursor, or to the collapsed row's level when no level
+holds it, so the arrow keys keep working. The same happens when a filter
+removes the parent row. Likewise, when a level hides a row that has
+keyboard focus on one of its controls (a tree collapse hides the row's
+descendants, a filter takes it out), focus moves to that row's level. Focus
+outside the grid stays where it is, so a collapse or filter run from a
+toolbar button or a search box does not take focus.
+
 To open every row when the grid loads, set `defaultExpanded: true` on the
 parent level. Rows that load later, after a refetch or a page change, open as
 well. Each expanded row registers its child levels, so a lazy child level sends
@@ -341,20 +351,18 @@ ancestors. With `filterMode: "client"`, the in-memory source keeps each match's
 ancestors and each match's descendants. Set `treeMatchContext: "ancestors"` in
 the level's source options to keep only the ancestors.
 
-A custom source lists the ancestors that do not match themselves in
-`LevelSnapshot.treeContextRowKeys`, or in `treeContextRowKeys` on a REST
-`fetchPage` response. `filterTreeSourceNodes()` takes a flat list, a row
+A custom adapter lists the ancestors that do not match themselves in
+`treeContextRowKeys` on its fetch answer, as a REST `fetchPage` response
+does. `filterTreeSourceNodes()` takes a flat list, a row
 predicate, and `{ parentKeyField, matchContext }`, and returns the kept `nodes`,
 their `contextRowKeys`, and the `matchCount`. The grid marks context rows with
 `row.tree.context` and `data-tree-context`, so they can be styled as context.
-When a filtered result holds a different set of rows than the one before it, the
-grid expands every context row, so each match is visible even if its ancestor
-was collapsed.
+When the source's filter changes, the grid expands every context row of the new
+result, so each match is visible even if its ancestor was collapsed. An edit,
+a new sort, or a refetch under the same filter keeps the rows the user
+collapsed, even when an edited row becomes a context row.
 
-## Verify
-
-Typecheck the example and exercise its visible loading, ready, interaction, and
-failure states. Use only public `@nuagrid/grid` export paths.
+## Next steps
 
 Continue with
 [Schema, rows, paths, and identity](/reference/grid-core/schema-rows-and-identity/)

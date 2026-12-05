@@ -1,0 +1,13 @@
+---
+// The bar chart of a failing run before and after shrinking: ShrinkBars in
+// the default slot.
+interface Props {
+  label: string;
+}
+
+const { label } = Astro.props;
+---
+
+<figure class="eng-figure eng-shrink" aria-label={label}>
+  <slot />
+</figure>

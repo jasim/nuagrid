@@ -4,7 +4,7 @@
 export default [
   {
     label: "Overview",
-    link: "/",
+    link: "/overview/",
   },
   {
     label: "Start",
@@ -60,6 +60,9 @@ export default [
       },
       {
         slug: "guides/styling",
+      },
+      {
+        slug: "guides/large-grids",
       },
     ],
   },
@@ -140,6 +143,17 @@ export default [
       },
       {
         slug: "reference/dom-and-styling-contract",
+      },
+    ],
+  },
+  {
+    label: "How Nuagrid is tested",
+    items: [
+      {
+        slug: "testing",
+      },
+      {
+        slug: "testing/run-them-yourself",
       },
     ],
   },

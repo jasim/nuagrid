@@ -10,8 +10,11 @@ configuration is immutable for the lifetime of the runtime.
 
 ## Interaction modes
 
-`cell-grid` uses a cell cursor. Arrow keys move between cells and Shift+Arrow
-can extend a rectangular cell range. Editing is available in this mode.
+`cell-grid` uses a cell cursor. Arrow keys move between cells, and Shift+Arrow
+and Shift+click extend a rectangular cell range when `selectedCells` is
+`"range"`. With `selectedCells: "none"`, Shift+Arrow only moves the cursor and
+Shift+click on a data cell acts as a plain click. Editing is available in this
+mode.
 
 `row-list` uses a row cursor. Arrow keys move between selectable rows and may
 extend row selection. It has no active cell or cell range.
@@ -115,7 +118,8 @@ The exported presets are ordinary `GridInteractionConfig` values:
 `CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION` with
 `activeRow.activation: { startsOn: ["click"] }`. A plain click on a cell still
 moves the active cell first, and then the runtime emits `rowActivated` for that
-row. Enter keeps starting the cell editor, so no keyboard gesture activates the
+row, unless it is a group, subtotal or other structural row, which never
+activates. Enter keeps starting the cell editor, so no keyboard gesture activates the
 row. Use it when a click should also open something about the row, such as a
 detail panel on a touch layout.
 

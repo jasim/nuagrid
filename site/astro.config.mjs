@@ -15,9 +15,9 @@ import docsSidebar from "./sidebar.mjs";
 const siteOrigin = process.env.NUAGRID_SITE_ORIGIN || "https://nuagrid.com";
 
 /*
- * The grid docs sit at the root of the site, under three path prefixes. Each
+ * The grid docs sit at the root of the site, under four path prefixes. Each
  * prefix is one agent-docs section, with its own /<prefix>/llms.txt index and
- * /<prefix>/llms-full.txt bundle; /llms.txt indexes all three.
+ * /<prefix>/llms-full.txt bundle; /llms.txt indexes all four.
  */
 const agentDocsSections = [
   {
@@ -44,6 +44,14 @@ const agentDocsSections = [
     setDescription: "GridCore, ColumnPreset, data sources, interactions, clipboard and the DOM styling contract.",
     bundleName: "reference",
   },
+  {
+    prefix: "testing",
+    title: "How Nuagrid is tested",
+    summary: "Nuagrid's browser property tests: how a run works and how to run them.",
+    setLabel: "Testing",
+    setDescription: "Property tests with Bombadil: how runs work and the run commands.",
+    bundleName: "testing",
+  },
 ];
 
 // https://astro.build/config
@@ -58,6 +66,12 @@ export default defineConfig({
   },
   vite: {
     plugins: [tailwindcss()],
+    // The landing snippets are display text read with ?raw, not modules
+    // (toolbar.tsx is loose JSX fragments), so the dependency scan that Astro
+    // points at src/**/*.tsx must skip them, as tsconfig.json does.
+    optimizeDeps: {
+      entries: ["!src/components/landing/snippets/**"],
+    },
   },
   integrations: [
     react(),

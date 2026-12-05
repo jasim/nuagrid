@@ -137,6 +137,12 @@ pressed to open it, and it calls `commit` or `cancel` when the user finishes.
 
 <!-- grid-demo: custom-editor -->
 
+While the editor is open, the grid handles Tab and Shift+Tab: it commits and
+moves to the next or previous cell, so the editor never sees those keys. An
+editor that needs Tab for itself, such as a rich text editor that indents or an
+editor with several inputs to tab between, sets `handlesTab = true` on its
+component. See [Tab in an open editor](/guides/editing-and-saving/#tab-in-an-open-editor).
+
 ## Lookup columns
 
 A column that refers to a record in another table, such as an order's customer,
@@ -153,8 +159,6 @@ Users can resize a column by dragging the right edge of its header. With a
 
 <!-- grid-demo: column-resizing -->
 
-## Verify
+## Next steps
 
-Typecheck the example and exercise its visible loading, ready, interaction, and
-failure states. Use only public `@nuagrid/grid` export paths. Continue with
-[ColumnPreset](/reference/column-preset/).
+Continue with [ColumnPreset](/reference/column-preset/).

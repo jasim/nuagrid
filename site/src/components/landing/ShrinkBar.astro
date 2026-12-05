@@ -1,0 +1,18 @@
+---
+// One bar in ShrinkBars. `width` is its length as a share of the longest bar;
+// `short` draws it in the darker ink, for the shrunk run.
+interface Props {
+  label: string;
+  value: string;
+  width: string;
+  short?: boolean;
+}
+
+const { label, value, width, short = false } = Astro.props;
+---
+
+<div class="eng-shrink__row">
+  <span class="eng-shrink__label">{label}</span>
+  <span class:list={["eng-shrink__bar", { "eng-shrink__bar--short": short }]} style={`--w: ${width}`}></span>
+  <span class="eng-shrink__value">{value}</span>
+</div>

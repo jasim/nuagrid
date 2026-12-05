@@ -1,0 +1,13 @@
+---
+// The Runtime section's diagram: Layer boxes with LayerLinks between them,
+// in the default slot. `label` names the figure.
+interface Props {
+  label: string;
+}
+
+const { label } = Astro.props;
+---
+
+<figure class="layers" aria-label={label}>
+  <slot />
+</figure>

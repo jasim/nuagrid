@@ -1,0 +1,71 @@
+---
+// The Get started section: its title across the page, then a prompt to copy
+// into a coding agent, the install command, the links in the default slot and
+// a complete first-grid code sample (slot "code") on the left, and the Faqs
+// (slot "faq") beside them on the right.
+interface Props {
+  eyebrow: string;
+  title: string;
+  prompt: string;
+  install: string;
+}
+
+const { eyebrow, title, prompt, install } = Astro.props;
+---
+
+<section class="finish" id="get-started" aria-labelledby="start-title">
+  <div class="wrap wrap--full finish__inner">
+    <header class="sec-head">
+      <span class="sec-head__eyebrow">{eyebrow}</span>
+      <h2 class="sec-head__title" id="start-title">{title}</h2>
+    </header>
+    <div class="finish__start">
+      <div class="prompt-box">
+        <label class="prompt-box__label" for="llm-prompt">Prompt for your coding agent</label>
+        <div class="prompt-box__field">
+          <textarea id="llm-prompt" class="prompt-box__text" readonly rows="2" spellcheck="false">{prompt}</textarea>
+          <button type="button" class="prompt-box__copy" data-copy-target="llm-prompt">
+            Copy
+          </button>
+        </div>
+      </div>
+      <div class="finish__manual">
+        <span class="prompt-box__label">Or install it yourself</span>
+        <p class="install"><code>{install}</code></p>
+        <div class="cta-row">
+          <slot />
+        </div>
+      </div>
+      <div class="finish__code">
+        <slot name="code" />
+      </div>
+    </div>
+    <div class="finish__faq">
+      <span class="sec-head__eyebrow">Questions</span>
+      <div class="faq__list">
+        <slot name="faq" />
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+  document.querySelectorAll<HTMLButtonElement>("[data-copy-target]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const el = document.getElementById(btn.dataset.copyTarget!) as HTMLTextAreaElement | null;
+      if (!el) return;
+      try {
+        await navigator.clipboard.writeText(el.value);
+      } catch {
+        el.select();
+        document.execCommand("copy");
+      }
+      btn.textContent = "Copied";
+      btn.dataset.copied = "";
+      setTimeout(() => {
+        btn.textContent = "Copy";
+        delete btn.dataset.copied;
+      }, 1600);
+    });
+  });
+</script>

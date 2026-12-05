@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  commitEach,
   GridLevel,
   GridRuntimeProvider,
   createGridRuntime,
@@ -72,6 +73,23 @@ async function createEntry(node: TreeNode): Promise<TreeNode> {
   saved.push(entry);
   return entry;
 }
+
+async function updateEntry(rowKey: string, colId: string, value: unknown) {
+  await wait(300);
+  const index = saved.findIndex((entry) => entry.rowKey === rowKey);
+  if (index < 0) throw new Error("This entry no longer exists.");
+  saved[index] = {
+    ...saved[index],
+    columns: { ...saved[index].columns, [colId]: value },
+  };
+  return {};
+}
+
+async function deleteEntry(rowKey: string) {
+  await wait(300);
+  const index = saved.findIndex((entry) => entry.rowKey === rowKey);
+  if (index >= 0) saved.splice(index, 1);
+}
 // ---------------------------------------------------------------------------
 
 // #region excerpt
@@ -82,14 +100,15 @@ const dataSource = () =>
       entries: () => ({
         rowQuery: sourceOwnedRowQuery({ page: 0, pageSize: 100 }),
         fetchPage: async () => ({ nodes: [...saved] }),
-        // Leaving a filled draft row sends it here. A thrown error keeps the
-        // draft and its values on screen, marked failed, for correction.
-        insertNode: async ({ node }) => createEntry(node),
-        patchCells: (requests) =>
-          Promise.allSettled(
-            requests.map(async ({ value }) => ({ kind: "value" as const, value })),
-          ),
-        removeNode: async () => {},
+        // Leaving a filled draft row sends it here. A thrown error refuses
+        // it: the draft keeps its values on screen, marked failed, for
+        // correction.
+        commit: commitEach({
+          insertNode: async ({ node }) => createEntry(node),
+          patchCell: ({ rowKey, colId, value }) =>
+            updateEntry(rowKey, colId, value),
+          removeNode: ({ rowKey }) => deleteEntry(rowKey),
+        }),
         canAppendRow: () => true,
       }),
     },
@@ -121,12 +140,14 @@ export default function TimeLogDrafts() {
   // #region excerpt
   useEffect(() => {
     if (!runtime) return;
-    const offFailed = runtime.on("phantomRowCreateFailed", ({ reason }) =>
-      setMessage(`Not saved: ${reason} Fix the row and leave it again.`),
-    );
-    const offSaved = runtime.on("phantomRowCommitted", ({ node }) =>
-      setMessage(`Saved ${node.columns.hours} h on ${node.columns.project}.`),
-    );
+    const offFailed = runtime.on("failed", ({ op, reason }) => {
+      if (op.kind !== "insert") return;
+      setMessage(`Not saved: ${reason} Fix the row and leave it again.`);
+    });
+    const offSaved = runtime.on("saved", ({ op, node }) => {
+      if (op.kind !== "insert" || !node) return;
+      setMessage(`Saved ${node.columns.hours} h on ${node.columns.project}.`);
+    });
     return () => {
       offFailed();
       offSaved();

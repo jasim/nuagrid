@@ -1,0 +1,16 @@
+---
+// One row of the Engineering section: prose in the default slot, a figure
+// (slot "figure") beside it. `cont` tightens the gap to the row above.
+interface Props {
+  cont?: boolean;
+}
+
+const { cont = false } = Astro.props;
+---
+
+<div class:list={["eng-row", { "eng-row--cont": cont }]}>
+  <div class="eng-prose">
+    <slot />
+  </div>
+  <slot name="figure" />
+</div>

@@ -1,11 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect width="32" height="32" rx="6" fill="#212529"/>
-  <g fill="#ffffff">
-    <rect x="6" y="6" width="9" height="5" rx="1"/>
-    <rect x="17" y="6" width="9" height="5" rx="1"/>
-    <rect x="6" y="13.5" width="9" height="5" rx="1"/>
-    <rect x="17" y="13.5" width="9" height="5" rx="1" fill="#4dabf7"/>
-    <rect x="6" y="21" width="9" height="5" rx="1"/>
-    <rect x="17" y="21" width="9" height="5" rx="1"/>
+  <g transform="translate(16 16) skewX(-12) translate(-16 -16)" fill="none" stroke-width="1.75">
+    <rect x="4.101" y="2.875" width="10.024" height="11.25" stroke="#E11D48"/>
+    <rect x="17.875" y="2.875" width="10.024" height="11.25" stroke="#D97706"/>
+    <rect x="4.101" y="17.875" width="10.024" height="11.25" stroke="#059669"/>
+    <path stroke="#8B5CF6" d="M17 17.875H28.774 M17 21.625H28.774 M17 25.375H28.774 M17 29.125H28.774"/>
   </g>
 </svg>

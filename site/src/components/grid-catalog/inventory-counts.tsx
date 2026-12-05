@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  commitEach,
   GridLevel,
   GridRuntimeProvider,
   createGridRuntime,
@@ -102,18 +103,17 @@ const dataSource = () =>
         rowQuery: sourceOwnedRowQuery({ page: 0, pageSize: 100 }),
         fetchPage: async () => ({ nodes: (await listItems()).map(toNode) }),
         // #region excerpt
-        // The server answers each change with a patch: the accepted count
-        // and the time it was taken. A thrown error rejects that edit.
-        patchCells: (requests) =>
-          Promise.allSettled(
-            requests.map(async ({ rowKey, value }) => {
-              const saved = await saveCount(rowKey, value);
-              return {
-                kind: "patch" as const,
-                patch: { counted: saved.counted, countedAt: saved.countedAt },
-              };
-            }),
-          ),
+        // The server answers each change with the row's values it holds: the
+        // accepted count and the time it was taken. A thrown error refuses
+        // that edit.
+        commit: commitEach({
+          patchCell: async ({ rowKey, value }) => {
+            const saved = await saveCount(rowKey, value);
+            return {
+              values: { counted: saved.counted, countedAt: saved.countedAt },
+            };
+          },
+        }),
         // #endregion
       }),
     },
@@ -131,19 +131,21 @@ export default function InventoryCounts() {
   );
 
   // #region excerpt
-  useEffect(
-    () =>
-      runtime?.on("cellReconciled", ({ event }) => {
-        if (event.kind !== "rejected") {
-          setMessage(`Saved ${event.rowKey}.`);
-          return;
-        }
-        // The cell already shows the last value the server reported, with
-        // a rejected mark. The host explains why.
-        setMessage(`Not saved: ${event.reason}`);
-      }),
-    [runtime],
-  );
+  useEffect(() => {
+    if (!runtime) return;
+    const offSaved = runtime.on("saved", ({ op }) => {
+      if (op.kind === "set") setMessage(`Saved ${op.rowKey}.`);
+    });
+    // The cell already shows the last value the server reported, with a
+    // rejected mark. The host explains why.
+    const offFailed = runtime.on("failed", ({ reason }) =>
+      setMessage(`Not saved: ${reason}`),
+    );
+    return () => {
+      offSaved();
+      offFailed();
+    };
+  }, [runtime]);
   // #endregion
 
   if (!runtime) return null;

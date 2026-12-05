@@ -50,10 +50,10 @@ function percentage<TMeta = unknown>(
   options: NumberColumnOptions<TMeta>,
 ): ColumnSchema;
 function date<TMeta = unknown>(
-  options: ColumnPresetOptions<TMeta>,
+  options: DateColumnOptions<TMeta>,
 ): ColumnSchema;
 function timestamp<TMeta = unknown>(
-  options: ColumnPresetOptions<TMeta>,
+  options: DateColumnOptions<TMeta>,
 ): ColumnSchema;
 function boolean<TMeta = unknown>(
   options: ColumnPresetOptions<TMeta>,
@@ -85,7 +85,7 @@ type ColumnPresetOptions<TMeta = unknown> = {
     | "default"
     | "none"
     | {
-        editor?: "default" | ComponentType<CellEditorProps>;
+        editor?: "default" | CellEditor;
         startsOn?: readonly CellEditGesture[];
       };
   // Refuses the plain Delete and Backspace clear for a column that must not be
@@ -94,13 +94,27 @@ type ColumnPresetOptions<TMeta = unknown> = {
   activation?: CellActivation;
   sortable?: boolean;
   format?: (value: unknown) => string;
-  parse?: (value: string, context: CellTextContext) => unknown;
+  parse?: (value: string, context: CellTextContext) => ParseResult;
   compare?: (a: unknown, b: unknown) => number;
   // PresetCellRenderProps adds defaultContent: the preset's own cell, to
   // wrap (for example in CellTooltip) or replace.
   renderCell?: (props: PresetCellRenderProps) => ReactNode;
   copy?: GridColumnCopyBehavior;
   meta?: TMeta;
+  // Row grouping; see "Grouping" below.
+  groupable?: boolean;
+  group?: {
+    key?: (value: unknown) => unknown;
+    label?: (key: unknown) => string;
+    compare?: (a: unknown, b: unknown) => number;
+  };
+  aggregate?:
+    | "sum"
+    | "avg"
+    | "min"
+    | "max"
+    | "count"
+    | ((values: readonly unknown[]) => unknown);
 };
 ```
 
@@ -117,9 +131,64 @@ currency({ id: "amount", name: "Amount" }); // editable
 currency({ id: "amount", name: "Amount", edit: "none" }); // read-only
 ```
 
+A `CellEditor` is a React component that receives `CellEditorProps`. One that
+handles Tab itself sets `handlesTab`; see
+[Tab in an open editor](/guides/editing-and-saving/#tab-in-an-open-editor).
+
 `align` sets the column's alignment on the grid `ColumnSchema`, so the header
 and any cell a custom `renderCell` wraps keep it. A preset sets it from its
 kind: numbers right, booleans center.
+
+### Grouping
+
+On a level whose source can group (see
+[Row grouping](/guides/sorting-and-search/#row-grouping)), these options say
+how a column groups and how a group row summarizes it. They set the
+`ColumnSchema` fields of the same names.
+
+| Kind | `groupable` default | Group key |
+| --- | --- | --- |
+| `text`, `select`, `boolean`, `lookupValue`, `foreignKey` | `true` | the value |
+| `date`, `timestamp` | `true` | the day, or the unit `groupBy` names |
+| `number`, `currency`, `percentage`, `identifier` | `false` | the value, once `groupable: true` |
+
+- `groupable: false` keeps the column out of grouping: the header menu does
+  not offer "Group by", and `query.group.set` rejects it.
+- `group.key` maps a cell value to its group key; rows whose keys are equal
+  share a group, and `null`, `undefined` and `""` all fall in the `(Blank)`
+  group. A key must be a string, number, boolean or bigint; any other key
+  throws.
+- `group.label` is the text a group row shows for a key after the column's
+  name, as in `Status: Open`. The preset's default is the key as the column's
+  cells write a value: a select or lookup's label, a formatted number, a date.
+- `group.compare` orders the groups by their keys. Without it the column's
+  `compare` orders them, unless the column has a `group.key` of your own:
+  its keys need not be values of the column, so they keep the order their
+  first rows came in.
+- With a `group.key` of your own, the preset adds neither a label nor an
+  order: pass `group.label` and `group.compare` beside it.
+- `aggregate` is never on by default, because a sum is wrong for a column such
+  as a unit price. `"sum"` and `"avg"` read the finite numbers among the
+  values, `"min"` and `"max"` order by the column's `compare`, `"count"`
+  counts the non-empty values, and a function receives the group's values in
+  display order. The values are those of the group's data rows, and blank
+  values are left out of every built-in aggregate. The group row shows the
+  result with the column's own cell.
+
+`date` and `timestamp` take `groupBy`, the calendar unit their rows group by:
+
+```ts
+type TemporalGroupBy = "day" | "month" | "quarter" | "year";
+type DateColumnOptions<TMeta = unknown> = ColumnPresetOptions<TMeta> & {
+  groupBy?: TemporalGroupBy; // default "day"
+};
+
+date({ id: "due", name: "Due", groupBy: "month" }); // keys like "2024-03"
+```
+
+A timestamp's day is read on the display time zone's wall clock. Keys read
+`2024-03-05`, `2024-03`, `2024-Q1` and `2024`, which sort in calendar order.
+A `group.key` of your own replaces `groupBy`.
 
 ### Lookup Columns
 
@@ -147,8 +216,11 @@ column's cells (`surface: "cell"`) and in its editor's options
 (`surface: "option"`, where `selected` marks the current value). Cells and the
 cell editor are compact. `defaultContent` is what the column draws without it,
 the entry's label; return it to keep that drawing, or wrap it. The cell editor's
-placeholder names the current value. `lookupEntryRenderer(preset)` returns the
-`renderEntry` a lookup column was built with, or `undefined`.
+placeholder names the current value. The editor chooses entries as the
+[select editor](#select-columns) does, except that typing does not highlight the
+first match, and a disabled entry is never chosen.
+`lookupEntryRenderer(preset)` returns the `renderEntry` a lookup column was
+built with, or `undefined`.
 
 `lookupForRow` gives the choices the cell editor offers for one row, when they
 differ by row. For example, the parent column of a tree table leaves out the row
@@ -333,7 +405,12 @@ the same string for their value and label. Object options preserve the exact
 `value`; selection uses `Object.is`, so numeric `1` and string `"1"` remain
 different options. Search text filters labels and is never committed as the cell
 value. Changing or clearing the query does not change the current cell; moving
-focus without choosing an option cancels the edit.
+focus without choosing an option cancels the edit. The highlighted option is
+the choice: typing a search highlights the first match, and the arrow keys move
+the highlight. The pointer resting on an option does not highlight it. Enter or
+a click commits an option. Tab commits the highlighted option, or keeps the
+current value when none is highlighted (see
+[Tab in an open editor](/guides/editing-and-saving/#tab-in-an-open-editor)).
 
 ### Number Columns
 
@@ -385,8 +462,9 @@ function parseNumericInput(value: string): NumericInputParseResult;
 ```
 
 Use `parseNumericInput()` when a schema-aware host must assign its own meaning
-to empty or invalid text. The built-in numeric preset parser returns the parsed
-number or `null`, and preserves the original string when parsing fails.
+to empty or invalid text. It is also the built-in parser of the number,
+currency and percentage presets. When it returns `{ ok: false }`, paste skips
+the cell, and the editor stays open on Enter and cancels on blur or Tab.
 
 ### Date and Timestamp Columns
 
@@ -428,6 +506,29 @@ is a different type; pass the id through `parseTimeZone()` to get the grid's
 
 A `date` column edits with a date picker. A `timestamp` column has no date
 picker, because a date input cannot hold the time of day; it edits as text.
+Its editor opens on the text the cell shows, `2026-08-23 16:38` on the display
+time zone, not the stored UTC instant; committed untouched, it writes nothing,
+as every text editor does, so the seconds the text leaves out are kept. Since
+the editor opens on the column's `format`, a `timestamp` column given a custom
+`format` must also be given a `parse` that reads that text; building one
+without it throws, unless the column is not editable (`edit: "none"`) or has
+its own editor.
+Typing a character on a date cell opens the picker on the cell's date, as
+Enter does; the character is not entered, since a date input cannot show it.
+
+A `date` column's parser reads a calendar date, `2026-08-23`. A `timestamp`
+column's reads an ISO date-time with `Z` or an offset, and a date-time with no
+offset, `2026-08-23 16:38`, on the wall clock of the display time zone; either
+is stored as the canonical UTC instant it names, `2026-08-23T11:08:00Z`. It
+refuses a plain date, a bracketed annotation such as `[Asia/Tokyo]`, and a
+wall-clock time the display zone skips. Both refuse a date that does not
+exist, such as `2026-02-30`, and empty text clears the cell. A `boolean` column's parser reads `true`, `1`, `yes`,
+`y` and `on` as true and `false`, `0`, `no`, `n` and `off` as false, ignoring
+case; empty text clears the cell to `null`, and other text is refused. A
+`boolean` cell draws `true` as a check, `false` as a cross and a cleared cell
+(`null`, `undefined` or `""`) blank. Any other value, such as `1` or `"t"`
+from a database, is drawn as its text, muted. Toggling the cell turns only
+`true` off; every other value turns on.
 
 ### Custom Formatting
 
@@ -436,13 +537,22 @@ const duration = number({
   id: "durationMinutes",
   name: "Duration",
   format: (value) => `${Number(value ?? 0)} min`,
-  parse: (value) => Number(value.replace("min", "").trim()),
+  parse: (value) => parseNumericInput(value.replace("min", "")),
 });
 ```
 
+On a `select`, `lookupValue` or `foreignKey` column, `format` writes only a
+value that has no choice: the column's text for a value is its choice's label,
+and `format` is the fallback. A lookup label comes from the entries the
+`valueLookup` has loaded, so a value's text changes from the fallback to the
+label once its entry loads.
+
 `parse` converts text into the value the column stores. It runs when an editor
 commits and when the user pastes text into the cell, so a pasted `45 min`
-becomes `45`. The column's `edit.parseText` is set from it. Its second argument
+becomes `45`. It returns a `ParseResult`: `{ ok: true, value }`, or
+`{ ok: false }` for text that is not a value of the column, which has no value
+to write. The column's
+`edit.parseText` is set from it. Its second argument
 is a `CellTextContext`, which names the cell the text is for:
 
 ```ts
@@ -458,6 +568,15 @@ A paste has no open editor, so `parse` receives this context rather than
 `props.value`, reads only `row`, `column`, and `path`; the cell's current value
 is `context.row.columns[context.column.id]`. Editor props contain these three
 fields, so the same parser also runs on commit.
+
+Without `parse`, a `select`, `lookupValue` or `foreignKey` column matches text
+to a choice: the option or entry whose label is the text, else the one whose
+value, written as text, is the text; empty text gives `null`, and any other
+text, or text that names two lookup entries, gives `{ ok: false }`. A `select`
+column throws when it is built if one of its labels would not parse back as
+its own option. The same parser runs when an editor commits text and through
+`columnPreset.parse(column)`. These columns copy the label without headers. See
+[Pasting into labeled values](/guides/copying-grid-data/#pasting-into-labeled-values).
 
 ### Row Selection Column
 
@@ -493,7 +612,7 @@ function kind(column: ColumnSchema): ColumnPresetKind | undefined;
 function width(column: ColumnSchema): ColumnWidth | undefined;
 function parse(
   column: ColumnSchema,
-): ((value: string, context: CellTextContext) => unknown) | undefined;
+): ((value: string, context: CellTextContext) => ParseResult) | undefined;
 function lookupCapabilities(
   column: ColumnSchema,
 ): LookupCapabilities | undefined;
@@ -627,6 +746,14 @@ const presetChrome = columnPreset.chrome({
 - `renderLevelLabelAction` renders a control after a nested level's label,
   such as a link that opens that level's rows on their own page. Return `null`
   to render nothing.
+- `renderColumnHeaderMenu` renders each column header's menu, opened from a
+  button in the header. Without it, and without a column's own
+  `renderColumnHeaderMenu`, a level whose source can group shows the grouping
+  verbs: "Group by {column}" for a groupable column, which adds it as the
+  innermost group; "Stop grouping by {column}" for a column the level is
+  grouped by; and "Ungroup all" while anything is grouped. A menu of your own
+  builds the same from `props.level.groupBy` and `props.commands.setGroupBy`,
+  which is present only when the level can group.
 
 Give `GridLevel` a stable chrome: build it at module level or in `useMemo`.
 `GridLevel` also requires `presentation`; the header row renders only for
@@ -638,8 +765,9 @@ The preset chrome sets `renderSelectionSummary` on `GridLevelChrome`. While the
 user selects a range of cells in a tabular level, a row beneath the level shows
 `Sum` and the total under each selected `number`, `currency`, or `percentage`
 column. The total is formatted the same way as the column's cells. Cells that
-are empty or not numeric are skipped, and a column with no numeric value in the
-range shows nothing. Other column kinds and card presentation show no summary.
+are empty or not numeric are skipped, and so are summary cells
+(`capabilitiesFor(kind).cellValues === "summary"`; see the
+[row kinds table](/guides/advanced-rows/summary-rows-and-footers/#row-kinds)). A column with no numeric value in the range shows nothing. Other column kinds and card presentation show no summary.
 
 A sum is often wider than the values above it. A five-digit currency total can
 be cut off at the default `numeric` track; raise the floor with
@@ -667,7 +795,7 @@ with `Copy` and `Copy with headers`:
 
 ```tsx
 <GridRuntimeProvider runtime={runtime}>
-  <GridCopyContextMenu>
+  <GridCopyContextMenu presentation="tabular">
     <GridLevel
       path={runtime.root.path}
       chrome={presetChrome}
@@ -680,9 +808,13 @@ with `Copy` and `Copy with headers`:
 ```ts
 type GridCopyContextMenuProps = {
   children: ReactNode;
+  presentation: GridPresentation;
   renderExtraItems?: (target: GridCopyTarget | null) => ReactNode;
 };
 ```
+
+`presentation` is the one the wrapped levels are drawn in, as passed to
+`GridLevel`; a copied range covers the fields drawn between its ends.
 
 `renderExtraItems` adds application items to the menu. The menu is built on
 `@base-ui/react`. An application that wants a menu of its own builds it on

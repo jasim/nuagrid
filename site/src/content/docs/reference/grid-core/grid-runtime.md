@@ -24,11 +24,13 @@ type GridRuntime = {
   schemaAt(path: GridPath): LevelSchema;
 
   readonly rowOperations: GridRowOperations;
+  hasUnsavedWork(): boolean;
   on<E extends keyof GridEvents>(
     event: E,
     listener: (payload: GridEvents[E]) => void,
   ): () => void;
   dispose(): void;
+  isDisposed(): boolean;
 };
 ```
 
@@ -72,6 +74,29 @@ runtime.on("treeExpansionChanged", ({ path, rowId, expanded }) => {
 });
 ```
 
+`groupExpansionChanged` reports each expansion change of a
+[group row](/reference/grid-core/level-runtime/#group-rows) the same way. It
+also reports the groups the grid opens so that the cursor's row stays
+displayed:
+
+```ts
+runtime.on("groupExpansionChanged", ({ path, rowId, expanded }) => {
+  // rowId is null when expandAll() or collapseAll() changed every group.
+  saveGroupExpansion(path, rowId, expanded);
+});
+```
+
+Both events fire once the grid has finished applying the change: the
+displayed rows show it, the cursor has moved off any row it hid, and
+displayed-row subscribers have been told. Changes are reported in the order
+they were made.
+
+Every event and subscription listener hears of a change once the grid has
+finished handling it. A command a listener calls, such as a write from
+`saved`, runs after the change that told it, once the grid is idle again:
+it returns at once (`writeCell` returns `true`, a promise settles once the
+command has run).
+
 ## Construction and lifecycle
 
 ```ts
@@ -79,7 +104,7 @@ type RuntimeArgs = {
   readonly schema: GridSchema;
   readonly dataSource: GridDataSource;
   readonly interaction?: GridInteractionConfig;
-  readonly phantoms?: PhantomChannel;
+  readonly initialDrafts?: ReadonlyMap<GridPath, readonly PhantomRow[]>;
   readonly phantomRows?: PhantomRowsConfig;
   readonly onLoadedRowsBoundary?: (
     event: LoadedRowsBoundaryEvent,
@@ -93,8 +118,20 @@ type RuntimeArgs = {
 function createGridRuntime(args: RuntimeArgs): GridRuntime;
 ```
 
+`runtime.on("saved")` and `runtime.on("failed")` report what became of each
+write; see
+[Data-source writes and reconciliation](/reference/data-sources/writes-and-reconciliation/#events).
+
+Disposing the runtime drops the writes it hasn't sent, and every unsettled
+write promise rejects with `DataSourceClosedError`. `hasUnsavedWork()` says
+whether disposing now would drop a write, a draft, or a mark the user can
+still act on; a screen that can't lose edits asks it before it unmounts the
+grid.
+
 Outside React, call `runtime.dispose()` from the owner's cleanup path. Repeated
-calls are safe. React screens should use
+calls are safe. Every other read throws once the runtime is disposed, except
+`isDisposed()`: a renderer's observer that runs late, such as a cleanup or a
+frame scheduled before the dispose, checks it before it reads anything else. React screens should use
 [`useGridRuntimeEffect()`](/reference/grid-core/react-api/) instead.
 
 ## Cross-path row operations
@@ -123,7 +160,10 @@ if (result.kind === "partial") {
 
 `runtime.rowOperations.targets()` returns current operation targets in
 registered-level order. Deletion runs child-first and preserves a valid cursor
-landing. A partial result contains removed, failed, and unattempted targets.
+landing. The rows leave at once; the promise settles once every remove is
+answered. Rows are removed one level at a time, the deepest first. A partial
+result lists the removed targets and the `refused` ones with their reasons;
+`failed` and `error` name the first refused row and its reason.
 
 ## Related documentation
 

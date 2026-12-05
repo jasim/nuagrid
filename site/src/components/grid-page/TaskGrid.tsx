@@ -72,7 +72,7 @@ export default function TaskGrid() {
 
   return (
     <GridRuntimeProvider runtime={runtime}>
-      <GridCopyContextMenu>
+      <GridCopyContextMenu presentation="tabular">
         <GridLevel path={runtime.root.path} chrome={presetChrome} presentation="tabular" />
       </GridCopyContextMenu>
     </GridRuntimeProvider>

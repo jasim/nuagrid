@@ -1,0 +1,61 @@
+---
+// The Runtime section: the intro paragraphs (slot "intro"), the Layers
+// diagram (slot "layers"), the controls-outside-the-grid demo with its
+// heading and paragraph (slot "demo"), the writes-from-your-code demo
+// (slot "write"), the public surface's heading and paragraph (slot "api")
+// over its ApiGroups (the default slot), and the toolbar code with its
+// text (slot "code").
+import { Code } from "astro:components";
+import RuntimeHarness from "./runtime-harness";
+import { codeThemes } from "../../lib/code-themes.mjs";
+import toolbarCode from "./snippets/toolbar.tsx?raw";
+
+interface Props {
+  eyebrow: string;
+  title: string;
+}
+
+const { eyebrow, title } = Astro.props;
+---
+
+<section class="runtime" id="runtime" aria-labelledby="runtime-title">
+  <div class="wrap wrap--full runtime__inner">
+    <header class="sec-head">
+      <span class="sec-head__eyebrow">{eyebrow}</span>
+      <h2 class="sec-head__title" id="runtime-title">{title}</h2>
+    </header>
+
+    <div class="runtime__intro">
+      <slot name="intro" />
+    </div>
+
+    <slot name="layers" />
+
+    <div class="runtime__demo-head">
+      <slot name="demo" />
+    </div>
+    <figure class="demo runtime__demo"><RuntimeHarness client:only="react" /></figure>
+
+    <div class="runtime__demo-head">
+      <slot name="write" />
+    </div>
+
+    <div class="runtime__api">
+      <div class="runtime__api-head">
+        <slot name="api" />
+      </div>
+      <dl class="api-groups">
+        <slot />
+      </dl>
+    </div>
+
+    <div class="runtime__code">
+      <div class="runtime__code-text">
+        <slot name="code" />
+      </div>
+      <div class="runtime__code-blocks">
+        <div class="code"><Code code={toolbarCode.trimEnd()} lang="tsx" themes={codeThemes} /></div>
+      </div>
+    </div>
+  </div>
+</section>

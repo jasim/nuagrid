@@ -1,0 +1,139 @@
+---
+// The landing page's frame: the document head, the one-row site header (the
+// wordmark, the page's table of contents, the links that leave the page), and
+// the footer. The page's own text goes in the default slot.
+//
+// Styles are in src/styles/landing.css. The frame is monochrome: ink on white,
+// hairlines instead of boxes, no shadows, and the few grays reserved for
+// labels. Color is left to the live grids, which carry the proof.
+import "@nuagrid/grid/index.css";
+import "../styles/landing.css";
+
+interface Props {
+  title: string;
+  description: string;
+  /** The header's table of contents: each section's id and a short label.
+   * An empty list leaves the header's middle empty. */
+  toc: { id: string; label: string }[];
+  repoUrl: string;
+}
+
+const { title, description, toc, repoUrl } = Astro.props;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="wrap wrap--full site-header__inner">
+        <a class="brand" href="/">
+          <img src="/favicon.svg" alt="" width="30" height="30" />
+          <span>Nuagrid</span>
+        </a>
+        {
+          toc.length > 0 ? (
+            <nav class="toc" aria-label="On this page">
+              {toc.map((section) => <a href={`#${section.id}`} data-section={section.id}>{section.label}</a>)}
+            </nav>
+          ) : (
+            <span class="toc-spacer" />
+          )
+        }
+        <nav class="site-nav" aria-label="Main">
+          <a href="/demos/">Demos</a>
+          <a href="/guides/core-model/">Guides</a>
+          <a href="/overview/">Docs</a>
+          <a href="/testing/">Testing</a>
+          <a href={repoUrl}>GitHub</a>
+          <a class="btn" href="/start/install-and-render-the-first-grid/">Get started</a>
+        </nav>
+      </div>
+      <span class="scroll-progress" aria-hidden="true" />
+    </header>
+
+    <main>
+      <slot />
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap wrap--full site-footer__inner">
+        <span class="site-footer__brand"><img src="/favicon.svg" alt="" width="20" height="20" />Nuagrid · MIT License</span>
+        <nav aria-label="Footer">
+          <a href="/start/install-and-render-the-first-grid/">Getting started</a>
+          <a href="/demos/">Demos</a>
+          <a href="/overview/">Docs</a>
+          <a href="/guides/core-model/">Guides</a>
+          <a href="/reference/grid-core/">Reference</a>
+          <a href="/testing/">Testing</a>
+          <a href={repoUrl}>GitHub</a>
+        </nav>
+      </div>
+    </footer>
+  </body>
+</html>
+
+<script>
+  // The header carries two marks: the table of contents marks the section that
+  // holds the line 40% down the screen, and the hairline under the header fills
+  // from left to right as the page is read.
+  const toc = document.querySelector<HTMLElement>(".toc");
+  const header = document.querySelector<HTMLElement>(".site-header");
+  if (toc || header) {
+    const links = new Map(
+      [...(toc?.querySelectorAll<HTMLAnchorElement>("a[data-section]") ?? [])].map((a) => [a.dataset.section!, a]),
+    );
+    const sections = [...document.querySelectorAll<HTMLElement>("main > section[id], .area[id]")];
+    let current: string | null = null;
+    const mark = () => {
+      if (header) {
+        const max = document.documentElement.scrollHeight - window.innerHeight;
+        const progress = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
+        header.style.setProperty("--scroll-progress", progress.toFixed(4));
+      }
+      if (!toc) return;
+      const line = window.innerHeight * 0.4;
+      let next: string | null = null;
+      for (const el of sections) if (el.getBoundingClientRect().top <= line) next = el.id;
+      if (next === current) return;
+      if (current) links.get(current)?.removeAttribute("aria-current");
+      current = next;
+      const link = current ? links.get(current) : undefined;
+      if (link) {
+        link.setAttribute("aria-current", "true");
+        // Keep the marked label in view when the contents overflow, without
+        // scrolling the page itself.
+        const left = link.offsetLeft - toc.offsetLeft;
+        if (left < toc.scrollLeft || left + link.offsetWidth > toc.scrollLeft + toc.clientWidth - 32) {
+          toc.scrollLeft = left - 16;
+        }
+      }
+    };
+    let queued = false;
+    window.addEventListener(
+      "scroll",
+      () => {
+        if (queued) return;
+        queued = true;
+        requestAnimationFrame(() => {
+          queued = false;
+          mark();
+        });
+      },
+      { passive: true },
+    );
+    mark();
+  }
+</script>

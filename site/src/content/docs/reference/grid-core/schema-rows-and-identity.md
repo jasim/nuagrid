@@ -51,6 +51,8 @@ type LevelSchema = {
   readonly childLevels: readonly string[];
   readonly tree?: LevelTreeConfig;
   readonly defaultExpanded?: boolean;
+  readonly grouping?: { readonly defaultExpanded?: boolean };
+  readonly frozenColumns?: number;
   readonly rowAttributes?: (
     row: Extract<LevelRow, { kind: "data" }>,
   ) => Readonly<Record<string, string | undefined>>;
@@ -75,6 +77,23 @@ that load later. A tree level reads it with default `true`. A level with child
 levels reads it with default `false`; with `true`, every parent row opens its
 child levels, and a lazy child level sends one fetch per parent row on each
 page.
+
+`grouping.defaultExpanded` sets whether the group rows of a
+[grouped level](/guides/sorting-and-search/#row-grouping) start expanded,
+including groups that appear later. It defaults to `true`, and is separate
+from `defaultExpanded`, which is about child levels.
+
+`frozenColumns` freezes columns at the start of a tabular level, counted
+after the row-header column: they stay in view while the other columns scroll
+sideways. The row-header column is frozen too, so `0` freezes only the
+row-header column. Frozen cells and header cells are `position: sticky`,
+carry `data-frozen="true"` (the last one also has `data-frozen-edge="true"`),
+and paint over the scrolling cells with an opaque background. Their offsets
+are on the level root as `--nua-grid-frozen-left-<i>`, and the frozen width
+is in `--nua-grid-frozen-width`. A cell scrolled into view by the keyboard
+stops clear of the frozen columns. Range selection, copy, paste, editing and
+column resizing work across the frozen edge. Without `frozenColumns`, no
+column is frozen.
 
 `rowAttributes` returns facts about a data row, which the row element carries
 as `data-app-<key>` attributes for styling; see the
@@ -112,7 +131,12 @@ const tree = [
 
 Runtime row reads return the `LevelRow` discriminated union. Branch on
 `row.kind` before using kind-specific fields. The union includes `data`,
-`rollup`, `opening`, `closing`, `subtotal`, `footer`, and `phantom` rows.
+`rollup`, `opening`, `closing`, `subtotal`, `footer`, `phantom`, and `group`
+rows. A `group` row has no `source`: it carries `group` (the grouped column
+`colId`, the group `key`, its `label` and row `count`), `tree` (its depth and
+whether it is expanded), and the group's aggregates in `columns`. In a grouped
+level, data and new-entry rows carry `tree` too, with the depth they are
+shown at.
 
 ## Tree levels
 
