@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>Nuagrid browser bench</title>
+    <script>
+      // A minimal stand-in for the React DevTools hook, installed before React
+      // loads. React hands it each committed fiber root; the bench walks that
+      // tree to count components, hooks and store subscriptions per cell. It
+      // keeps only the latest root and does nothing else.
+      window.__benchScriptStart = performance.now();
+      window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+        supportsFiber: true,
+        isDisabled: false,
+        renderers: new Map(),
+        inject(renderer) {
+          this.renderers.set(1, renderer);
+          return 1;
+        },
+        onCommitFiberRoot(_id, root) {
+          window.__benchFiberRoot = root;
+        },
+        onCommitFiberUnmount() {},
+        onPostCommitFiberRoot() {},
+        onScheduleFiberRoot() {},
+        checkDCE() {},
+      };
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

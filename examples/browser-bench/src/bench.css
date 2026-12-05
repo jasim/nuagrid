@@ -1,0 +1,55 @@
+/* The page around the grid, and the "take things away" switches. The grid's
+   preset rules are all inside :where(), so these plain selectors win without
+   touching the grid's CSS. */
+
+body {
+  background: var(--nua-surface);
+  color: var(--nua-fg);
+  font-family: system-ui, sans-serif;
+  margin: 0;
+}
+
+main {
+  padding: 0;
+}
+
+/* `container=1`: the grid scrolls inside a fixed-height element. */
+.bench-container body {
+  overflow: hidden;
+}
+.bench-scroller {
+  height: 100vh;
+  overflow: auto;
+}
+
+/* `noRange=1`: no range marks. Selected cells draw no background. The focus
+   and editing rings stay, so the cursor is still drawn. */
+.bench-no-range [data-grid-part="cell"][data-cell-status="in-selection"] {
+  background: none !important;
+}
+
+/* `noBorders=1`: no row, cell or header borders. */
+.bench-no-borders [data-grid-part="row"],
+.bench-no-borders [data-grid-part="header-row"],
+.bench-no-borders [data-grid-part="level-label-row"],
+.bench-no-borders [data-grid-part="cell"],
+.bench-no-borders [data-grid-part="header-cell"],
+.bench-no-borders [data-grid-part="row-header-cell"],
+.bench-no-borders [data-grid-part="row-header-header-cell"],
+.bench-no-borders [data-grid-part="level-label-cell"] {
+  border: 0 !important;
+}
+
+/* `noRowBg=1`: rows and row-header cells draw no background. */
+.bench-no-rowbg [data-grid-part="row"],
+.bench-no-rowbg [data-grid-part="row-header-cell"] {
+  background: none !important;
+}
+
+/* `staticInputs=1`: the row-selection checkbox renders a visually hidden
+   native <input> with inline `position: fixed`. Every fixed element gets its
+   own compositor layer, so each row adds one. This moves it back into normal
+   flow (absolute, inside its cell) to measure what the fixed position costs. */
+.bench-static-inputs [data-grid-part="row"] input[aria-hidden="true"] {
+  position: absolute !important;
+}
