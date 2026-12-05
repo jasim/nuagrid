@@ -1,0 +1,43 @@
+/*
+ * Read-only columns, shown on every grid of the site. The grid marks a cell
+ * `aria-readonly="true"` when its column has no editor or its row cannot take
+ * writes (totals, subtotals, group rows). Only the data and draft rows are
+ * shaded here: the shading tells a user which columns they can type into, and
+ * computed rows and row headers keep their own look.
+ *
+ * - At rest the cell gets a faint gray fill, so the columns a user can type
+ *   into stand out from the ones they cannot. The fill is translucent: a hover
+ *   or selected row still shows through it.
+ * - The cursor on a read-only cell is a dashed ring instead of a solid one, so
+ *   a keyboard user sees the cell is locked as they arrive on it.
+ *
+ * Focused, selected and editing cells keep the grid's own backgrounds.
+ */
+:is([data-row-kind="data"], [data-row-kind="phantom"])
+  [role="gridcell"][aria-readonly="true"][data-cell-status="none"] {
+  --nua-grid-cell-background: color-mix(in srgb, var(--nua-fg) 4%, transparent);
+}
+
+/* A frozen cell paints its background from the variable above. */
+:is([data-row-kind="data"], [data-row-kind="phantom"])
+  [role="gridcell"][aria-readonly="true"][data-cell-status="none"]:not(
+    [data-frozen="true"]
+  ) {
+  background: var(--nua-grid-cell-background);
+}
+
+/* The ring has its own neutral gray and width, not the theme's: some of the
+ * site's grids mark focus with a background alone, and the dashed ring must
+ * show there too. It fades with the grid's other focus marks when the
+ * grid is not active. */
+:is([data-row-kind="data"], [data-row-kind="phantom"])
+  [role="gridcell"][aria-readonly="true"][data-cell-status="focus"] {
+  box-shadow: none;
+  outline: 1.5px dashed
+    color-mix(
+      in srgb,
+      var(--nua-fg-muted) calc(var(--nua-grid-active, 1) * 100%),
+      transparent
+    );
+  outline-offset: -1.5px;
+}

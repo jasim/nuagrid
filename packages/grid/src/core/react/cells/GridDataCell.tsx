@@ -4,6 +4,7 @@ import type { GridPath } from "../../types/identity";
 import type { ColumnSchema, LevelSchema } from "../../types/schema";
 import type { GridPresentation } from "../../types/presentation";
 import { treeFactsOf, type LevelRow } from "../../types/level-row";
+import { capabilitiesFor } from "../../types/capabilities";
 import type { GridLevelRuntime } from "../../runtime/grid-level-runtime";
 import type { ColId } from "../../types/identity";
 import { CellShell } from "./CellShell";
@@ -178,6 +179,9 @@ export function GridDataCell({
       status={status}
       column={column}
       rowHeader={rowHeader}
+      readOnly={
+        column.edit === undefined || capabilitiesFor(row.kind).writeTo === null
+      }
       placement={placement}
       write={write}
       onMouseDown={onMouseDown}

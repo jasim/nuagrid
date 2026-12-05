@@ -88,6 +88,17 @@ parents of the rows they hold:
 | `data-cell-status="editing"`      | A cell with an open editor.   |
 | `data-col-id`                     | Column id.                    |
 
+### Read-only cells
+
+| Attribute              | Meaning                                                                                             |
+| ---------------------- | --------------------------------------------------------------------------------------------------- |
+| `aria-readonly="true"` | The cell can never be edited: its column has no `edit`, or its row is a footer, subtotal, rollup, opening, closing or group row. |
+
+The attribute follows the schema, not the moment. While a level's source
+cannot write, its editable cells still have no `aria-readonly`. Style
+read-only cells with this attribute, for example
+`[role="gridcell"][aria-readonly="true"]`.
+
 ### Cell write state
 
 ```html

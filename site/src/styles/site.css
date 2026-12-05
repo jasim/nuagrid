@@ -8,6 +8,7 @@
 @import "tailwindcss";
 @import "@nuagrid/grid/index.css";
 @import "nuaj-agent-docs/theme.css";
+@import "./read-only-cells.css";
 
 /* The Nuagrid mark before the site title, larger than the theme's default. */
 .site-title::before {

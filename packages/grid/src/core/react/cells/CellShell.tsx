@@ -17,6 +17,9 @@ export function CellShell(props: {
   status: CellSelectionStatus;
   column: ColumnSchema;
   rowHeader?: boolean;
+  // The cell can never take a write: its column has no editor, or its row
+  // holds output the source computes (`capabilitiesFor(kind).writeTo`).
+  readOnly: boolean;
   // The cell's last write, when it is still saving or was refused.
   write?: CellWriteState | null;
   children: ReactNode;
@@ -35,6 +38,10 @@ export function CellShell(props: {
       data-cell-status={props.status}
       data-cell-write={props.write?.kind}
       aria-invalid={props.write?.kind === "rejected" ? true : undefined}
+      // This marks what the schema allows, not the moment: a level whose
+      // source cannot write right now still shows its editable cells as
+      // editable, so a change in writability re-renders no cell.
+      aria-readonly={props.readOnly || undefined}
       title={
         props.write?.kind === "rejected"
           ? `Not saved: ${props.write.reason}`
