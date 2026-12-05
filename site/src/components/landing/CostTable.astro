@@ -1,0 +1,24 @@
+---
+// A table of measured costs beside prose in an EngRow: the column headings
+// (`columns`), the rows as <tr>s in the default slot, and a caption saying
+// how the numbers were taken.
+interface Props {
+  label: string;
+  columns: string[];
+  caption: string;
+}
+
+const { label, columns, caption } = Astro.props;
+---
+
+<figure class="eng-figure eng-cost" aria-label={label}>
+  <table>
+    <thead>
+      <tr>{columns.map((c) => <th scope="col">{c}</th>)}</tr>
+    </thead>
+    <tbody>
+      <slot />
+    </tbody>
+  </table>
+  <figcaption class="eng-cost__caption">{caption}</figcaption>
+</figure>

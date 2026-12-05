@@ -1523,6 +1523,48 @@ main {
   }
 }
 
+/* A table of measured costs: numbers right-aligned on hairlines. */
+.eng-cost {
+  border-top: 1px solid var(--rule-strong);
+}
+
+.eng-cost table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.eng-cost th,
+.eng-cost td {
+  padding: 9px 12px 9px 0;
+  border-bottom: 1px solid var(--rule);
+  text-align: right;
+}
+
+.eng-cost th:first-child,
+.eng-cost td:first-child {
+  text-align: left;
+}
+
+.eng-cost th {
+  color: var(--dim);
+  font-weight: normal;
+}
+
+.eng-cost td {
+  color: var(--ink);
+}
+
+.eng-cost__caption {
+  margin-top: 10px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.6875rem;
+  line-height: 1.5;
+}
+
 .engineering__links {
   display: flex;
   flex-wrap: wrap;

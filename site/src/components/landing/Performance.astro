@@ -1,0 +1,25 @@
+---
+// The Performance section: what each interaction costs. EngRows in the
+// default slot, then the links (slot "links") under them. Laid out as the
+// Engineering section is.
+interface Props {
+  eyebrow: string;
+  title: string;
+}
+
+const { eyebrow, title } = Astro.props;
+---
+
+<section class="engineering" id="performance" aria-labelledby="performance-title">
+  <div class="wrap wrap--full">
+    <header class="sec-head">
+      <span class="sec-head__eyebrow">{eyebrow}</span>
+      <h2 class="sec-head__title" id="performance-title">{title}</h2>
+    </header>
+    <slot />
+
+    <p class="engineering__links">
+      <slot name="links" />
+    </p>
+  </div>
+</section>

@@ -14,6 +14,8 @@ import ApiGroup from "../components/landing/ApiGroup.astro";
 import Layers from "../components/landing/Layers.astro";
 import Layer from "../components/landing/Layer.astro";
 import LayerLink from "../components/landing/LayerLink.astro";
+import Performance from "../components/landing/Performance.astro";
+import CostTable from "../components/landing/CostTable.astro";
 import Engineering from "../components/landing/Engineering.astro";
 import EngRow from "../components/landing/EngRow.astro";
 import TestLoop from "../components/landing/TestLoop.astro";
@@ -58,6 +60,7 @@ const toc = [
   { id: "row-queues", label: "Row queues" },
   { id: "look", label: "Styling" },
   { id: "runtime", label: "Runtime" },
+  { id: "performance", label: "Performance" },
   { id: "engineering", label: "Testing" },
 ];
 ---
@@ -370,6 +373,75 @@ const toc = [
       </p>
     </Fragment>
   </Runtime>
+
+  <Performance eyebrow="Performance" title="What each interaction costs">
+    <EngRow>
+      <h3>Rendering</h3>
+      <p>
+        Only the rows and columns near the viewport are mounted, so the DOM size depends on the
+        viewport, not on the row count. After the first render, nothing re-renders the whole grid.
+        Each row subscribes to its own row object, and each cell subscribes to its own cursor and
+        selection status. A cell's value comes from its row, so rendering a cell does not call the
+        data source.
+      </p>
+      <h3>Moving the cursor</h3>
+      <p>
+        A cursor move changes only the runtime's cursor state. It does not read row data or call
+        the data source, and it re-renders two cells: the one the cursor left and the one it
+        reached. Its cost is the same at 100 rows and at 100,000. With
+        <code>{"virtualization={false}"}</code>, every cell in those two rows re-renders instead.
+        This is a known issue.
+      </p>
+    </EngRow>
+
+    <EngRow cont>
+      <h3>Editing a cell</h3>
+      <p>
+        An edit replaces one row object. If the edited row still passes the filter and keeps its
+        position in the sort, the data source puts the new row in place without sorting or
+        filtering the other rows again. Every other row keeps the same object, so only the edited
+        row re-renders.
+      </p>
+      <p>
+        The data source recomputes the whole level when the edit moves the row in the sort or
+        out of the filter. It also recomputes when the level is grouped, has totals computed from
+        its rows, or is a filtered tree. In a large level, avoid sorting on a column that users
+        edit often.
+      </p>
+      <p>
+        Even the in-place path copies the level's array of row references a few times, so its cost
+        grows slowly with row count, by about 13&nbsp;ns per row. With a server data source, an edit
+        takes the same path, the save runs in the background, and typing is never blocked waiting
+        for a response.
+      </p>
+      <CostTable
+        slot="figure"
+        label="Time for one cell edit by row count"
+        columns={["Rows", "Edit in place", "Edit that re-sorts"]}
+        caption="In-memory data source, level sorted on another column. Median of 21 edits (7 for re-sorts), measured in Node on a laptop. Runtime only, without React rendering."
+      >
+        <tr><td>1,000</td><td>0.1 ms</td><td>2 ms</td></tr>
+        <tr><td>10,000</td><td>0.2 ms</td><td>14 ms</td></tr>
+        <tr><td>100,000</td><td>1.5 ms</td><td>160 ms</td></tr>
+        <tr><td>1,000,000</td><td>17 ms</td><td>3.4 s</td></tr>
+      </CostTable>
+    </EngRow>
+
+    <EngRow cont>
+      <h3>How these are checked</h3>
+      <p>
+        A unit test fails if one edit in a 100,000-row level takes more than 25&nbsp;ms. The
+        browser property tests count work rather than time. After an arrow key, they check that
+        the DOM changed only in rows whose cursor or selection state changed, and that no row
+        still on screen was rebuilt.
+      </p>
+    </EngRow>
+
+    <Fragment slot="links">
+      <a href={`${repoUrl}/tree/main/packages/grid/bench`}>Runtime benchmark</a>
+      <a href={`${repoUrl}/tree/main/examples/browser-bench`}>Browser benchmark</a>
+    </Fragment>
+  </Performance>
 
   <Engineering eyebrow="Testing" title="Fuzz-tested in Chrome">
     <EngRow>
