@@ -595,7 +595,7 @@ Targeted runs of the viewport-under-structure specs (the URLs and time limits ar
 
 ### Hand-case check scripts (`scripts/*-check.mts`)
 
-Each `scripts/*-check.mts` holds hand cases for a piece of the fixture and exits 1 if any case disagrees. This package's `test` script (also run by the root `pnpm test`) runs every file in `scripts/` that matches that name, and one that exits non-zero fails the run. `pnpm typecheck` type-checks them (`scripts/tsconfig.json`); modules a script loads through Vite are cast to their own types (`typeof import(...)`), so a script's use of them is checked too. Running one alone is `node --experimental-strip-types scripts/NAME-check.mts` from this package.
+Each `scripts/*-check.mts` holds hand cases for a piece of the fixture and exits 1 if any case disagrees. This package's `test` script (also run by the root `pnpm test`) runs every file in `scripts/` that matches that name except the three model checks, and one that exits non-zero fails the run. The model checks (`sync-model-check.mts`, `sync-kernel-check.mts`, `sync-driver-check.mts`) test the sync design's reference model, and the kernel and driver against it, with fast-check. They are slow, so they run only through `pnpm test:model` (from the root or this package): run it when the sync model, kernel or driver changes. `pnpm typecheck` type-checks them (`scripts/tsconfig.json`); modules a script loads through Vite are cast to their own types (`typeof import(...)`), so a script's use of them is checked too. Running one alone is `node --experimental-strip-types scripts/NAME-check.mts` from this package.
 
 ### 7. The run script (`scripts/property.mjs`)
 

@@ -9,6 +9,7 @@
     "build": "pnpm --filter @nuagrid/grid build",
     "typecheck": "pnpm --filter @nuagrid/grid --filter @nuagrid/example-plain-vite --filter @nuagrid/property-fixture typecheck",
     "test": "pnpm -r test",
+    "test:model": "pnpm --filter @nuagrid/property-fixture test:model",
     "bench": "pnpm --filter @nuagrid/grid bench",
     "site:dev": "pnpm build && pnpm --filter site dev",
     "site:build": "pnpm build && pnpm --filter site build",
