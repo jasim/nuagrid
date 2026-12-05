@@ -26,6 +26,11 @@ export {
   type GridSelectionSummaryContext,
 } from "./GridLevel";
 export { defaultGridLevelChrome } from "./default-grid-level-chrome";
+export type {
+  GridVirtualization,
+  LevelColumnWidths,
+  LevelColumnWidthContext,
+} from "./column-layout";
 export {
   Grid,
   levelNameFromPath,

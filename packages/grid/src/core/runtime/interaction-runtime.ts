@@ -39,7 +39,22 @@ export function createInteractionRuntime(args: {
     return created.controller;
   }
 
+  // The controller at `path` if one exists, never creating one. A path that
+  // has unregistered has none.
+  function existingController(path: GridPath): GridControllerStore | undefined {
+    return controllers.get(path);
+  }
+
+  /** The registered controllers that have an editor open. */
+  function editingControllers(): [GridPath, GridControllerStore][] {
+    return Array.from(controllers).filter(([, c]) => c.getState().editing);
+  }
+
   function unregister(path: GridPath): void {
+    // A controller that leaves the runtime holds no edit: its level is gone,
+    // or the runtime is disposed. The edit is dropped and nothing is written.
+    const controller = controllers.get(path);
+    cleanup(() => controller?.cancelEdit());
     // Run subscriptions before dropping state references. Cleanup callbacks
     // may still need the controller they were created from.
     cleanup(cleanups.get(path));
@@ -49,6 +64,7 @@ export function createInteractionRuntime(args: {
     selectedRows.delete(path);
     selectedRowIds.delete(path);
     rowSnapshots.delete(path);
+    args.cursorManager.releaseLevel(path);
   }
 
   function dispose(): void {
@@ -70,6 +86,8 @@ export function createInteractionRuntime(args: {
     coordinator: args.coordinator,
     cursorManager: args.cursorManager,
     controller,
+    existingController,
+    editingControllers,
     activeRows,
     selectedRows,
     selectedRowIds,

@@ -12,8 +12,12 @@ import {
   rowKeyOfRowId,
   type GridPath,
 } from "./identity";
-import { capabilitiesFor, rowCanExpand } from "./capabilities";
-import type { LevelRow } from "./level-row";
+import {
+  capabilitiesFor,
+  rowCanExpand,
+  type RowCapabilities,
+} from "./capabilities";
+import type { LevelRow, LevelRowKind } from "./level-row";
 
 describe("identity", () => {
   it("rootPath returns the root level name", () => {
@@ -56,24 +60,21 @@ describe("identity", () => {
     expect(coordsEqual(a, c)).toBe(false);
   });
 
-  // RowId is keyed on rowKey, not array index — so reordering rows in the
-  // input array does not move identity.
-  it("RowId survives a row-array reorder when rowKey is value-derived", () => {
-    const rowKey = (node: { columns: { id: string } }) => node.columns.id;
-    const before = [
-      { columns: { id: "a" } },
-      { columns: { id: "b" } },
-      { columns: { id: "c" } },
+  // RowId is keyed on rowKey and path only, so reordering rows does not move
+  // identity, and two rows never share one.
+  it("RowId is distinct for distinct rowKeys and paths", () => {
+    const rows = rootPath("rows");
+    const other = rootPath("other");
+    const ids = [
+      makeRowId(rows, "a"),
+      makeRowId(rows, "b"),
+      makeRowId(rows, "c"),
+      makeRowId(other, "a"),
     ];
-    const after = [before[2], before[0], before[1]]; // c, a, b
 
-    const path = rootPath("rows");
-    const idsBefore = before.map((n) => makeRowId(path, rowKey(n)));
-    const idsAfter = after.map((n) => makeRowId(path, rowKey(n)));
-
-    // The set of ids is unchanged; only the array index per id moved.
-    expect(new Set(idsBefore)).toEqual(new Set(idsAfter));
-    expect(idsAfter).toEqual([idsBefore[2], idsBefore[0], idsBefore[1]]);
+    expect(new Set(ids).size).toBe(4);
+    expect(makeRowId(rows, "a")).toBe(ids[0]);
+    expect(rowKeyOfRowId(ids[3])).toBe("a");
   });
 });
 
@@ -218,17 +219,20 @@ describe("parseChildPath", () => {
 describe("capabilitiesFor", () => {
   it("data rows are fully interactive", () => {
     expect(capabilitiesFor("data")).toEqual({
-      editable: true,
+      writeTo: "source",
       focusable: true,
       selectable: true,
       rowSelectable: true,
+      rowCursor: true,
+      togglesExpansion: false,
+      cellValues: "own",
     });
   });
 
   it("footer rows are render-only", () => {
     const c = capabilitiesFor("footer");
     expect(c.focusable).toBe(false);
-    expect(c.editable).toBe(false);
+    expect(c.writeTo).toBe(null);
     expect(c.selectable).toBe(false);
     expect(c.rowSelectable).toBe(false);
   });
@@ -237,15 +241,55 @@ describe("capabilitiesFor", () => {
     for (const k of ["opening", "closing"] as const) {
       const c = capabilitiesFor(k);
       expect(c.focusable).toBe(true);
-      expect(c.editable).toBe(false);
+      expect(c.writeTo).toBe(null);
       expect(c.selectable).toBe(false);
       expect(c.rowSelectable).toBe(false);
     }
   });
 
-  it("phantoms are editable", () => {
+  it("rollup rows are focusable and selectable but have nowhere to write", () => {
+    expect(capabilitiesFor("rollup")).toEqual({
+      writeTo: null,
+      focusable: true,
+      selectable: true,
+      rowSelectable: true,
+      rowCursor: true,
+      togglesExpansion: false,
+      cellValues: "summary",
+    });
+  });
+
+  it("only group, subtotal and rollup rows hold summary cells", () => {
+    const expected: Record<LevelRowKind, RowCapabilities["cellValues"]> = {
+      data: "own",
+      rollup: "summary",
+      opening: "own",
+      closing: "own",
+      subtotal: "summary",
+      footer: "own",
+      phantom: "own",
+      group: "summary",
+    };
+    for (const [kind, cellValues] of Object.entries(expected)) {
+      expect(capabilitiesFor(kind as LevelRowKind).cellValues).toBe(cellValues);
+    }
+  });
+
+  it("group rows take cursors and toggle, but are not written or row-selected", () => {
+    expect(capabilitiesFor("group")).toEqual({
+      writeTo: null,
+      focusable: true,
+      selectable: true,
+      rowSelectable: false,
+      rowCursor: true,
+      togglesExpansion: true,
+      cellValues: "summary",
+    });
+  });
+
+  it("phantoms write to the draft", () => {
     const c = capabilitiesFor("phantom");
-    expect(c.editable).toBe(true);
+    expect(c.writeTo).toBe("draft");
     expect(c.rowSelectable).toBe(true);
   });
 });
@@ -260,6 +304,7 @@ describe("rowCanExpand", () => {
       "subtotal",
       "footer",
       "phantom",
+      "group",
     ] as const;
     const expandable = kinds.filter((kind) =>
       rowCanExpand({ kind } as unknown as LevelRow),

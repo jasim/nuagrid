@@ -38,14 +38,23 @@ const reportSchema: GridSchema = {
     cat: {
       name: "cat",
       rowHeaderColumn: "none",
-      columns: [testColumn("name", "Name"), testColumn("qty", "Qty")],
+      columns: [
+        testColumn("name", "Name"),
+        testColumn("qty", "Qty"),
+        testColumn("note", "Note"),
+      ],
       options: {},
       childLevels: ["items"],
     },
     items: {
       name: "items",
       rowHeaderColumn: "none",
-      columns: [testColumn("name", "Name"), testColumn("weight", "Weight")],
+      // Shares only `name` (first) and `note` (not first) with `cat`.
+      columns: [
+        testColumn("name", "Name"),
+        testColumn("weight", "Weight"),
+        testColumn("note", "Note"),
+      ],
       options: {},
       childLevels: [],
     },
@@ -113,7 +122,6 @@ const deps = { capabilitiesFor, presentation: "tabular" as const };
 
 function cellTarget(
   runtime: RuntimeKernel,
-  coordinator: RuntimeKernel["coordinator"],
   from: CellCursor,
   dir: RowDirection,
   colPolicy: ColPolicy,
@@ -121,7 +129,6 @@ function cellTarget(
 ): CellCursor | null {
   return resolveVisibleRowNavigation(
     runtime,
-    coordinator,
     from,
     dir,
     colPolicy,
@@ -130,12 +137,8 @@ function cellTarget(
 }
 
 function fakeRuntimeWithRows(rows: LevelRow[]): RuntimeKernel {
-  const rowById = new Map<RowId, LevelRow>();
   const rowIndexById = new Map<RowId, number>();
-  rows.forEach((row, index) => {
-    rowById.set(row.id, row);
-    rowIndexById.set(row.id, index);
-  });
+  rows.forEach((row, index) => rowIndexById.set(row.id, index));
   const runtime = {
     schema: reportSchema,
     schemaTopology: buildSchemaTopology(reportSchema),
@@ -162,10 +165,9 @@ function fakeRuntimeWithRows(rows: LevelRow[]): RuntimeKernel {
     },
     displayedRowsFor: () => ({
       rows,
-      rowById,
       rowIndexById,
     }),
-    materializedChildren: () => [],
+    shownChildLevels: () => new Map(),
     sourceStateFor: () => ({
       status: "ready",
       snapshot: {
@@ -200,7 +202,7 @@ function footerRow(rowKey: string): LevelRow {
 describe("visibleRows", () => {
   it("yields only the parent rows when nothing is expanded", () => {
     const rt = setup();
-    const seq = Array.from(visibleRows(rt, rt.coordinator, root));
+    const seq = Array.from(visibleRows(rt, root));
     expect(seq.map((s) => s.rowId)).toEqual([
       makeRowId(root, "Fruit"),
       makeRowId(root, "Veg"),
@@ -209,7 +211,7 @@ describe("visibleRows", () => {
 
   it("interleaves children between their owning parent rows", () => {
     const rt = setup({ expand: ["Fruit", "Veg"] });
-    const seq = Array.from(visibleRows(rt, rt.coordinator, root));
+    const seq = Array.from(visibleRows(rt, root));
     expect(seq).toEqual([
       { path: root, rowId: makeRowId(root, "Fruit") },
       { path: fruitItems, rowId: makeRowId(fruitItems, "Apple") },
@@ -223,7 +225,7 @@ describe("visibleRows", () => {
     // Expand Veg first, then Fruit — visible sequence still places
     // Fruit's children before Veg's because display order leads.
     const rt = setup({ expand: ["Veg", "Fruit"] });
-    const seq = Array.from(visibleRows(rt, rt.coordinator, root));
+    const seq = Array.from(visibleRows(rt, root));
     expect(seq.map((s) => s.rowId)).toEqual([
       makeRowId(root, "Fruit"),
       makeRowId(fruitItems, "Apple"),
@@ -233,10 +235,29 @@ describe("visibleRows", () => {
     ]);
   });
 
+  it("includes loaded child levels while they refresh and skips ones that have not loaded", () => {
+    const rt = setup({ expand: ["Fruit", "Veg"] });
+    const loaded = rt.sourceStateFor(fruitItems);
+    const kernel: RuntimeKernel = Object.create(rt);
+    kernel.sourceStateFor = (path: GridPath) =>
+      path === fruitItems
+        ? { status: "refreshing", snapshot: loaded.snapshot }
+        : path === vegItems
+          ? { status: "initialLoading", snapshot: { nodes: [], epoch: 1 } }
+          : rt.sourceStateFor(path);
+    const seq = Array.from(visibleRows(kernel, root));
+    expect(seq.map((s) => s.rowId)).toEqual([
+      makeRowId(root, "Fruit"),
+      makeRowId(fruitItems, "Apple"),
+      makeRowId(fruitItems, "Banana"),
+      makeRowId(root, "Veg"),
+    ]);
+  });
+
   it("collapses descendants immediately when a row is collapsed", () => {
     const rt = setup({ expand: ["Fruit"] });
     rt.coordinator.toggleExpand(root, makeRowId(root, "Fruit")); // collapse
-    const seq = Array.from(visibleRows(rt, rt.coordinator, root));
+    const seq = Array.from(visibleRows(rt, root));
     expect(seq.map((s) => s.rowId)).toEqual([
       makeRowId(root, "Fruit"),
       makeRowId(root, "Veg"),
@@ -252,7 +273,7 @@ describe("resolveVisibleRowNavigation", () => {
       rowId: makeRowId(root, "Fruit"),
       colId: "name",
     };
-    const next = cellTarget(rt, rt.coordinator, from, "down", "preserve", deps);
+    const next = cellTarget(rt, from, "down", "preserve", deps);
     expect(next).toEqual({
       path: fruitItems,
       rowId: makeRowId(fruitItems, "Apple"),
@@ -267,7 +288,7 @@ describe("resolveVisibleRowNavigation", () => {
       rowId: makeRowId(fruitItems, "Banana"),
       colId: "name",
     };
-    const next = cellTarget(rt, rt.coordinator, from, "down", "preserve", deps);
+    const next = cellTarget(rt, from, "down", "preserve", deps);
     expect(next).toEqual({
       path: root,
       rowId: makeRowId(root, "Veg"),
@@ -282,7 +303,7 @@ describe("resolveVisibleRowNavigation", () => {
       rowId: makeRowId(root, "Veg"),
       colId: "name",
     };
-    const next = cellTarget(rt, rt.coordinator, from, "up", "preserve", deps);
+    const next = cellTarget(rt, from, "up", "preserve", deps);
     expect(next).toEqual({
       path: fruitItems,
       rowId: makeRowId(fruitItems, "Banana"),
@@ -299,7 +320,6 @@ describe("resolveVisibleRowNavigation", () => {
     };
     const next = cellTarget(
       rt,
-      rt.coordinator,
       from,
       "first",
       "preserve",
@@ -319,7 +339,7 @@ describe("resolveVisibleRowNavigation", () => {
       rowId: makeRowId(root, "Fruit"),
       colId: "name",
     };
-    const next = cellTarget(rt, rt.coordinator, from, "last", "preserve", deps);
+    const next = cellTarget(rt, from, "last", "preserve", deps);
     expect(next).toEqual({
       path: vegItems,
       rowId: makeRowId(vegItems, "Carrot"),
@@ -334,7 +354,7 @@ describe("resolveVisibleRowNavigation", () => {
       rowId: makeRowId(root, "Fruit"),
       colId: "name", // both root and items declare 'name'
     };
-    const next = cellTarget(rt, rt.coordinator, from, "down", "preserve", deps);
+    const next = cellTarget(rt, from, "down", "preserve", deps);
     expect(next?.colId).toBe("name");
   });
 
@@ -345,7 +365,7 @@ describe("resolveVisibleRowNavigation", () => {
       rowId: makeRowId(root, "Fruit"),
       colId: "qty", // items has no 'qty' column
     };
-    const next = cellTarget(rt, rt.coordinator, from, "down", "preserve", deps);
+    const next = cellTarget(rt, from, "down", "preserve", deps);
     expect(next?.colId).toBe("name");
   });
 
@@ -356,17 +376,20 @@ describe("resolveVisibleRowNavigation", () => {
       rowId: makeRowId(root, "Fruit"),
       colId: "qty", // schema differs but 'first' policy applies regardless
     };
-    const next = cellTarget(rt, rt.coordinator, from, "down", "first", deps);
+    const next = cellTarget(rt, from, "down", "first", deps);
     expect(next?.colId).toBe("name");
 
-    // Even when the source colId IS valid on the target, "first" overrides.
+    // Even when the source colId IS valid on the target, "first" overrides:
+    // `note` exists on items, but is not its first column.
     const from2: CellCursor = {
       path: root,
       rowId: makeRowId(root, "Fruit"),
-      colId: "name",
+      colId: "note",
     };
-    const next2 = cellTarget(rt, rt.coordinator, from2, "down", "first", deps);
-    expect(next2?.colId).toBe("name"); // happens to match because items.first === 'name'
+    const next2 = cellTarget(rt, from2, "down", "first", deps);
+    expect(next2?.colId).toBe("name");
+    const kept = cellTarget(rt, from2, "down", "preserve", deps);
+    expect(kept?.colId).toBe("note");
   });
 
   it("returns null when the move would land on the same step", () => {
@@ -377,7 +400,7 @@ describe("resolveVisibleRowNavigation", () => {
       colId: "name",
     };
     expect(
-      cellTarget(rt, rt.coordinator, from, "down", "preserve", deps),
+      cellTarget(rt, from, "down", "preserve", deps),
     ).toBeNull();
   });
 
@@ -391,7 +414,6 @@ describe("resolveVisibleRowNavigation", () => {
     // Sequence: Fruit, Apple, Banana, Veg, Carrot — delta +3 from Fruit lands on Veg.
     const next = cellTarget(
       rt,
-      rt.coordinator,
       from,
       { delta: 3 },
       "preserve",
@@ -409,7 +431,6 @@ describe("resolveVisibleRowNavigation", () => {
 
     const result = resolveVisibleRowNavigation(
       rt,
-      rt.coordinator,
       { path: root, rowId: makeRowId(root, "Fruit"), colId: "name" },
       "down",
       "preserve",
@@ -427,7 +448,6 @@ describe("resolveVisibleRowNavigation", () => {
 
     const result = resolveVisibleRowNavigation(
       rt,
-      rt.coordinator,
       { path: root, rowId: makeRowId(root, "Fruit"), colId: "name" },
       "up",
       "preserve",
@@ -448,7 +468,6 @@ describe("resolveVisibleRowNavigation", () => {
     expect(
       resolveVisibleRowNavigation(
         rt,
-        rt.coordinator,
         { path: root, rowId: makeRowId(root, "Fruit"), colId: "name" },
         { delta: 10 },
         "preserve",
@@ -466,7 +485,6 @@ describe("resolveVisibleRowNavigation", () => {
     expect(
       resolveVisibleRowNavigation(
         rt,
-        rt.coordinator,
         { path: root, rowId: makeRowId(root, "Banana"), colId: "name" },
         { delta: 10 },
         "preserve",
@@ -486,7 +504,6 @@ describe("resolveVisibleRowNavigation", () => {
     expect(
       resolveVisibleRowNavigation(
         rt,
-        rt.coordinator,
         { path: root, rowId: makeRowId(root, "Banana"), colId: "name" },
         { delta: -10 },
         "preserve",
@@ -504,7 +521,6 @@ describe("resolveVisibleRowNavigation", () => {
     expect(
       resolveVisibleRowNavigation(
         rt,
-        rt.coordinator,
         { path: root, rowId: makeRowId(root, "Fruit"), colId: "name" },
         { delta: -10 },
         "preserve",
@@ -518,7 +534,6 @@ describe("resolveVisibleRowNavigation", () => {
 
     const result = resolveVisibleRowNavigation(
       rt,
-      rt.coordinator,
       { path: root, rowId: makeRowId(root, "Fruit"), colId: "name" },
       { delta: 1 },
       "preserve",
@@ -536,7 +551,6 @@ describe("resolveVisibleRowNavigation", () => {
 
     const result = resolveVisibleRowNavigation(
       rt,
-      rt.coordinator,
       { path: root, rowId: makeRowId(root, "Fruit"), colId: "name" },
       { delta: -1 },
       "preserve",
@@ -553,7 +567,6 @@ describe("resolveRowSelectableNavigation", () => {
 
     const result = resolveRowSelectableNavigation(
       rt,
-      rt.coordinator,
       { path: root, rowId: makeRowId(root, "Fruit") },
       "down",
     );
@@ -569,7 +582,6 @@ describe("resolveRowSelectableNavigation", () => {
 
     const result = resolveRowSelectableNavigation(
       rt,
-      rt.coordinator,
       { path: root, rowId: makeRowId(root, "Fruit") },
       "up",
     );
@@ -599,7 +611,6 @@ describe("resolveRowSelectableNavigation", () => {
     expect(
       resolveRowSelectableNavigation(
         afterClamp,
-        afterClamp.coordinator,
         { path: root, rowId: makeRowId(root, "Fruit") },
         { delta: 10 },
       ),
@@ -610,7 +621,6 @@ describe("resolveRowSelectableNavigation", () => {
     expect(
       resolveRowSelectableNavigation(
         beforeClamp,
-        beforeClamp.coordinator,
         { path: root, rowId: makeRowId(root, "Banana") },
         { delta: -10 },
       ),
@@ -621,7 +631,6 @@ describe("resolveRowSelectableNavigation", () => {
     expect(
       resolveRowSelectableNavigation(
         after,
-        after.coordinator,
         { path: root, rowId: makeRowId(root, "Fruit") },
         { delta: 1 },
       ),
@@ -629,7 +638,6 @@ describe("resolveRowSelectableNavigation", () => {
     expect(
       resolveRowSelectableNavigation(
         before,
-        before.coordinator,
         { path: root, rowId: makeRowId(root, "Fruit") },
         { delta: -1 },
       ),
@@ -645,7 +653,7 @@ describe("nextColumn", () => {
   });
 
   it("right at the last column returns null (overflow)", () => {
-    expect(nextColumn(schema, "qty", "right")).toBeNull();
+    expect(nextColumn(schema, "note", "right")).toBeNull();
   });
 
   it("left at the first column returns null", () => {
@@ -653,7 +661,7 @@ describe("nextColumn", () => {
   });
 
   it("start and end jump to the schema's edges", () => {
-    expect(nextColumn(schema, "qty", "start")).toBe("name");
-    expect(nextColumn(schema, "name", "end")).toBe("qty");
+    expect(nextColumn(schema, "note", "start")).toBe("name");
+    expect(nextColumn(schema, "name", "end")).toBe("note");
   });
 });

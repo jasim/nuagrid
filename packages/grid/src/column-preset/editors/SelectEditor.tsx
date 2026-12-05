@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { Check } from "lucide-react";
-import { Combobox, editorComboboxClassNames } from "../primitives/combobox";
+import {
+  Combobox,
+  editorComboboxClassNames,
+  editorComboboxRootProps,
+} from "../primitives/combobox";
 import parts from "../parts.module.css";
+import { cancelOnBlur } from "./cancel-on-blur";
 import type { CellEditorProps } from "../../core/types/schema";
 import { presetRuntime } from "../preset";
 
@@ -25,13 +30,7 @@ export function SelectEditor(props: CellEditorProps) {
     <div
       ref={rootRef}
       className={parts.comboboxEditor}
-      onBlurCapture={() => {
-        window.setTimeout(() => {
-          if (!rootRef.current?.contains(document.activeElement)) {
-            props.cancel();
-          }
-        }, 0);
-      }}
+      onBlurCapture={() => cancelOnBlur(rootRef, props.cancel)}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           e.preventDefault();
@@ -40,6 +39,7 @@ export function SelectEditor(props: CellEditorProps) {
       }}
     >
       <Combobox.Root
+        {...editorComboboxRootProps}
         items={options}
         value={selectedOption}
         onValueChange={(option) => {
@@ -47,6 +47,11 @@ export function SelectEditor(props: CellEditorProps) {
         }}
         inputValue={inputValue}
         onInputValueChange={setInputValue}
+        // The highlighted option is the pending choice; Tab commits it.
+        onItemHighlighted={(option) => {
+          if (option) props.setValue(option.value);
+          else props.clearValue();
+        }}
         itemToStringLabel={(option) => option.label}
         isItemEqualToValue={(option, selected) =>
           Object.is(option.value, selected.value)

@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
+import { eventTargetIsWithin } from "../core/react/internal/dom-targets";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -10,10 +11,16 @@ import {
   serializeGridCopyTargetToCsv,
   useGridRuntime,
   type GridCopyTarget,
+  type GridPresentation,
 } from "../core";
 
 export type GridCopyContextMenuProps = {
   children: ReactNode;
+  /**
+   * The presentation the grid inside is drawn in, as passed to `GridLevel`.
+   * A copied range covers the fields drawn between its ends.
+   */
+  presentation: GridPresentation;
   /**
    * Domain-supplied menu entries appended after the copy items. Receives the
    * grid target the menu was opened on (null outside cells). Consumers use
@@ -25,6 +32,7 @@ export type GridCopyContextMenuProps = {
 
 export function GridCopyContextMenu({
   children,
+  presentation,
   renderExtraItems,
 }: GridCopyContextMenuProps) {
   const runtime = useGridRuntime();
@@ -33,7 +41,7 @@ export function GridCopyContextMenu({
   const hasCopyTarget = menuTarget !== null;
 
   function prepareTarget(eventTarget: EventTarget | null): void {
-    const target = prepareGridCopyTarget(runtime, eventTarget);
+    const target = prepareGridCopyTarget(runtime, eventTarget, presentation);
     targetRef.current = target;
     setMenuTarget(target);
   }
@@ -107,19 +115,5 @@ export function GridCopyContextMenu({
         {renderExtraItems?.(menuTarget)}
       </ContextMenuContent>
     </ContextMenu>
-  );
-}
-
-// A dialog opened from a cell is rendered elsewhere in the document, yet React
-// still sends its events through the grid. Only targets inside the trigger's
-// own DOM subtree belong to the grid.
-function eventTargetIsWithin(
-  target: EventTarget | null,
-  currentTarget: Node,
-): boolean {
-  return (
-    typeof Node !== "undefined" &&
-    target instanceof Node &&
-    currentTarget.contains(target)
   );
 }

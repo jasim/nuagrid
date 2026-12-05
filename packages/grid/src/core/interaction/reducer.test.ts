@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { reduceController } from "./reducer";
-import { capabilitiesFor } from "../types/capabilities";
 import { rootPath, makeRowId } from "../types/identity";
 import type { GridAction } from "../types/action";
 import type { ColumnSchema } from "../types/schema";
@@ -43,12 +42,12 @@ const state: ControllerState = {
 };
 
 function start(action: GridAction) {
-  return reduceController(state, action, {
+  return reduceController(state, action, () => ({
     displayed,
     schema: columns,
-    isCellEditable: (row, column) =>
-      capabilitiesFor(row.kind).editable && column.edit !== undefined,
-  })?.state.editing;
+    // A stand-in for the runtime's predicate: the reducer only asks it.
+    isCellEditable: (_row, column) => column.edit !== undefined,
+  }))?.state.editing;
 }
 
 describe("reduceController START_EDIT", () => {
@@ -56,11 +55,13 @@ describe("reduceController START_EDIT", () => {
     expect(
       start({
         type: "START_EDIT",
+        id: 7,
         coord: { rowId, colId: "a" },
         trigger: "type",
         initial: "x",
       }),
     ).toEqual({
+      id: 7,
       coord: { rowId, colId: "a" },
       editStart: {
         trigger: "type",
@@ -73,10 +74,12 @@ describe("reduceController START_EDIT", () => {
     expect(
       start({
         type: "START_EDIT",
+        id: 7,
         coord: { rowId, colId: "a" },
         trigger: "doubleClick",
       }),
     ).toEqual({
+      id: 7,
       coord: { rowId, colId: "a" },
       editStart: { trigger: "doubleClick" },
     });
@@ -86,10 +89,12 @@ describe("reduceController START_EDIT", () => {
     expect(
       start({
         type: "START_EDIT",
+        id: 7,
         coord: { rowId, colId: "a" },
         trigger: "enter",
       }),
     ).toEqual({
+      id: 7,
       coord: { rowId, colId: "a" },
       editStart: { trigger: "enter" },
     });

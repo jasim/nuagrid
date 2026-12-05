@@ -13,7 +13,6 @@ export {
   type GridCoordinatorStore,
   type CoordinatorState,
   type CreateCoordinatorArgs,
-  activePathOf,
 } from "./coordinator";
 
 export {

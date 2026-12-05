@@ -1,23 +1,35 @@
-import { describe, expect, it, vi } from "vitest";
+// The REST level source: the read surface, then the sync rules a REST level
+// meets (sync/README.md): one commit in flight, a fetch that lands replaces
+// the rows under the writes it doesn't include, and a fetch once the writes
+// go quiet.
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { rootPath } from "../../types/identity";
 import type { TreeNode } from "../../types/level-row";
+import { syncGridDataSource } from "../../sync/level";
+import { DataSourceClosedError } from "../../sync/driver";
 import type {
+  CommitOp,
+  CommitResult,
   FetchPageRequest,
   FetchPageResponse,
-  PatchCellRequest,
-  PatchCellResponse,
-  ReconcileEvent,
-  SourceLoadResult,
-  WriteCapability,
+  LevelDataSource,
+  LevelWrites,
+  WriteEvent,
 } from "../types";
 import {
+  commitEach,
   hostBackedRowQuery,
+  refused as refusedBy,
+  restLevelAdapter,
   restLevelSource,
   sourceOwnedRowQuery,
+  unknown as unknownBy,
   type RestLevelSourceOpts,
 } from "./rest-level-source";
 
 // A controllable promise — lets a test resolve / reject the host side
-// of a `fetchPage` or `patchCell` call deterministically.
+// of a `fetchPage` or `commit` call deterministically.
 function deferred<T>(): {
   promise: Promise<T>;
   resolve: (value: T) => void;
@@ -32,10 +44,8 @@ function deferred<T>(): {
   return { promise, resolve, reject };
 }
 
-// Drain any pending microtasks. The source's promise chain has up to
-// three awaits between `Promise.resolve()` and the visible state flip
-// (outer .then → host's async fn → handler), so a tight loop guarantees
-// we observe the settled state regardless of the chain's depth.
+// Drain pending microtasks: the host's promise, the source's handler, and
+// the caller's continuation.
 async function flush(): Promise<void> {
   for (let i = 0; i < 5; i++) await Promise.resolve();
 }
@@ -48,33 +58,15 @@ const fixtureNodes = (): TreeNode[] => [
 
 type TestFilter = Record<string, (value: unknown) => boolean>;
 
-type TestOpts = Partial<RestLevelSourceOpts<TestFilter>> & {
-  // A per-cell endpoint; the test sends one request per change through it.
-  patchCell?: (req: PatchCellRequest) => Promise<PatchCellResponse>;
-};
-
-const baseOpts = ({
-  patchCell,
-  ...extra
-}: TestOpts = {}): RestLevelSourceOpts<TestFilter> => ({
+const baseOpts = (
+  extra: Partial<RestLevelSourceOpts<TestFilter>> = {},
+): RestLevelSourceOpts<TestFilter> => ({
   fetchPage: vi.fn(async () => ({ nodes: fixtureNodes() })),
   rowQuery: sourceOwnedRowQuery({ page: 0, pageSize: 10 }),
-  ...(patchCell
-    ? {
-        patchCells: (requests: readonly PatchCellRequest[]) =>
-          Promise.allSettled(requests.map(patchCell)),
-      }
-    : {}),
   ...extra,
 });
 
-type WritableTestSource = ReturnType<typeof restLevelSource> & {
-  write: WriteCapability;
-};
-
-function requireWrite(
-  src: ReturnType<typeof restLevelSource>,
-): WriteCapability {
+function requireWrite(src: LevelDataSource): LevelWrites {
   if (!src.write) throw new Error("expected writable source");
   return src.write;
 }
@@ -143,7 +135,7 @@ describe("restLevelSource — read surface", () => {
     expect(state.status).toBe("initialError");
     if (state.status !== "initialError")
       throw new Error("expected initialError");
-    expect(state.error.message).toBe(
+    expect(state.error?.message).toBe(
       "500 Internal Server Error — connection refused",
     );
   });
@@ -164,7 +156,7 @@ describe("restLevelSource — read surface", () => {
       throw new Error("expected initialError");
     }
     expect(state.snapshot.nodes).toEqual([]);
-    expect(state.error.message).toContain("TreeNode.rowKey is required");
+    expect(state.error?.message).toContain("TreeNode.rowKey is required");
   });
 
   it("preserves the last valid rows when a refresh has duplicate row keys", async () => {
@@ -193,7 +185,7 @@ describe("restLevelSource — read surface", () => {
     if (state.status !== "refreshError") {
       throw new Error("expected refreshError");
     }
-    expect(state.error.message).toContain('duplicate TreeNode.rowKey "same"');
+    expect(state.error?.message).toContain('duplicate TreeNode.rowKey "same"');
   });
 
   it("reports throwing subscribers, continues in order, and keeps duplicate registrations independent", async () => {
@@ -328,7 +320,7 @@ describe("restLevelSource — read surface", () => {
     rowQuery.setPageState(1, 10);
     const result = await src.query!.refetch!();
     expect(result.kind).toBe("ready");
-    expect(fetchPage).toHaveBeenLastCalledWith({ page: 1, pageSize: 10 });
+    expect(fetchPage.mock.lastCall?.[0]).toEqual({ page: 1, pageSize: 10 });
   });
 
   it("source-owned rowQuery rejects non-integer pagination windows", () => {
@@ -482,7 +474,9 @@ describe("restLevelSource — host-backed row query", () => {
       { colId: "v", direction: "asc" },
     ]);
     expect(src.query!.filter!.current()).toBe(filter);
-    expect("sort" in src.state().snapshot).toBe(false);
+    // The snapshot carries the sort of the request that brought its rows,
+    // and no other query state.
+    expect(src.state().snapshot.sort).toEqual([{ colId: "v", direction: "asc" }]);
     expect("filter" in src.state().snapshot).toBe(false);
   });
 
@@ -532,14 +526,8 @@ describe("restLevelSource — host-backed row query", () => {
     });
   });
 
-  it("edit lifecycle is identical: an agreed write reconciles like source-owned mode", async () => {
-    const patches: Array<ReturnType<typeof deferred<PatchCellResponse>>> = [];
-    const patchCell = vi.fn(async (_req: PatchCellRequest) => {
-      const d = deferred<PatchCellResponse>();
-      patches.push(d);
-      return d.promise;
-    });
-    const src = restLevelSource({
+  it("edit lifecycle is identical: a saved write is told like source-owned mode", async () => {
+    const s = writableLevel({
       fetchPage: async () => ({ nodes: fixtureNodes(), totalCount: 3 }),
       rowQuery: hostBackedRowQuery({
         current: () => ({ page: 0, pageSize: 10 }),
@@ -547,1093 +535,890 @@ describe("restLevelSource — host-backed row query", () => {
         setFilterState: () => "unchanged",
         setPageState: () => "unchanged",
       }),
-      patchCells: (requests) => Promise.allSettled(requests.map(patchCell)),
-      insertNode: async (req) => req.node,
-      removeNode: async () => {},
+      commit: commitEach({ patchCell: async () => ({}) }),
     });
-    const write = requireWrite(src);
-    await flush();
     await flush();
 
-    const events: ReconcileEvent[] = [];
-    write.onReconcile((e) => events.push(e));
-
-    write.applyChanges([{ rowKey: "a", colId: "v", value: 42 }]);
-    expect(src.state().snapshot.nodes[0].columns.v).toBe(42);
-
-    patches[0].resolve({ kind: "value", value: 42 });
-    await patches[0].promise;
+    s.write.edit([{ rowKey: "a", colId: "v", value: 42 }]);
+    expect(s.src.state().snapshot.nodes[0].columns.v).toBe(42);
     await flush();
 
-    expect(events).toEqual([
-      { kind: "agreed", rowKey: "a", colId: "v", value: 42 },
-    ]);
+    expect(s.events.map(brief)).toEqual([["saved", "set", "a", 42]]);
+    s.dispose();
   });
 });
 
-describe("restLevelSource — read-only / writable discrimination", () => {
-  it("with no edit endpoints supplied, omits the write capability", () => {
+// A writable REST level and the host's write events. `restLevelSource` is
+// the kernel over one `restLevelAdapter` level; the events are the data
+// source's (`GridDataSource.onWrite`), so the harness builds the same thing
+// with the data source in reach.
+function writableLevel(
+  opts: RestLevelSourceOpts<TestFilter>,
+  extra: {
+    refreshDelay?: number;
+    onObserverError?: (error: unknown) => void;
+  } = {},
+) {
+  const data = syncGridDataSource(
+    {
+      rootPath: rootPath("rows"),
+      level: () => restLevelAdapter<TestFilter>(opts),
+      canHaveChildRows: () => false,
+      refreshDelay: extra.refreshDelay ?? 0,
+    },
+    extra.onObserverError ? { onObserverError: extra.onObserverError } : {},
+  );
+  const src = data.rootSource();
+  const write = requireWrite(src);
+  const events: WriteEvent[] = [];
+  data.onWrite!((event) => events.push(event));
+  return {
+    src,
+    data,
+    write,
+    events,
+    dispose() {
+      src.dispose();
+      data.dispose();
+    },
+  };
+}
+
+// A write event in short: kind, op kind, row key, then the saved value, or
+// the mark and the reason.
+function brief(e: WriteEvent): unknown[] {
+  const key = e.op.kind === "insert" ? e.op.node.rowKey : e.op.rowKey;
+  return e.kind === "saved"
+    ? [e.kind, e.op.kind, key, ...(e.op.kind === "set" ? [e.value] : [])]
+    : [e.kind, e.op.kind, key, e.mark, e.reason];
+}
+
+// A server the test answers by hand: every fetch and every commit waits.
+// The level fetches again right after its writes go quiet (`refreshDelay`
+// 0) unless the test says otherwise.
+function manualServer(
+  extra: Partial<RestLevelSourceOpts<TestFilter>> & {
+    refreshDelay?: number;
+  } = {},
+) {
+  const fetches: Array<{
+    req: FetchPageRequest<TestFilter>;
+    signal: AbortSignal;
+    answer: ReturnType<typeof deferred<FetchPageResponse>>;
+  }> = [];
+  const commits: Array<{
+    ops: readonly CommitOp[];
+    answer: ReturnType<typeof deferred<readonly CommitResult[]>>;
+  }> = [];
+  const { refreshDelay, onObserverError, ...rest } = extra;
+  const level = writableLevel(
+    {
+      rowQuery: sourceOwnedRowQuery({ page: 0, pageSize: 10 }),
+      fetchPage: (req, signal) => {
+        const answer = deferred<FetchPageResponse>();
+        fetches.push({ req, signal, answer });
+        return answer.promise;
+      },
+      commit: (ops) => {
+        const answer = deferred<readonly CommitResult[]>();
+        commits.push({ ops, answer });
+        return answer.promise;
+      },
+      ...rest,
+    },
+    {
+      ...(refreshDelay !== undefined ? { refreshDelay } : {}),
+      ...(onObserverError ? { onObserverError } : {}),
+    },
+  );
+  const { src } = level;
+  return {
+    ...level,
+    fetches,
+    commits,
+    // Answers the last fetch sent.
+    async land(nodes: TreeNode[] = fixtureNodes()) {
+      fetches[fetches.length - 1].answer.resolve({ nodes });
+      await flush();
+    },
+    async answer(index: number, results: readonly CommitResult[]) {
+      commits[index].answer.resolve(results);
+      await flush();
+    },
+    shown: (rowKey: string, colId = "v") =>
+      src.state().snapshot.nodes.find((n) => n.rowKey === rowKey)?.columns[
+        colId
+      ],
+    writeState: (rowKey: string, colId = "v") =>
+      src.state().snapshot.cellWrites?.get(rowKey)?.get(colId),
+    rowKeys: () => src.state().snapshot.nodes.map((n) => n.rowKey),
+    // Makes a draft and saves it, as the grid's new-row entry does.
+    create(n: TreeNode, atIndex?: number) {
+      level.write.addDraft(n, atIndex === undefined ? undefined : { atIndex });
+      return level.write.saveDraft(n.rowKey);
+    },
+  };
+}
+
+async function readyServer(
+  extra: Partial<RestLevelSourceOpts<TestFilter>> & {
+    refreshDelay?: number;
+  } = {},
+) {
+  const server = manualServer(extra);
+  await server.land();
+  return server;
+}
+
+const ok = (value: unknown = {}): CommitResult =>
+  ({ status: "fulfilled", value }) as CommitResult;
+const refused = (reason: string): CommitResult => ({
+  status: "rejected",
+  reason: new Error(reason),
+});
+const lost = (reason: string): CommitResult => ({
+  status: "unknown",
+  reason: new Error(reason),
+});
+const node = (rowKey: string, v = 0): TreeNode => ({
+  rowKey,
+  levelName: "rows",
+  columns: { id: rowKey, v },
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("restLevelSource — writable discrimination", () => {
+  it("without commit, omits the write capability", () => {
     const src = restLevelSource(baseOpts());
     expect(src.write).toBeUndefined();
-    expect("applyChanges" in src).toBe(false);
   });
 
-  it("patchCells alone exposes a write capability that refuses row changes", async () => {
+  it("with commit, exposes a write capability that does not append rows by default", () => {
+    const src = restLevelSource(baseOpts({ commit: async () => [] }));
+    expect(requireWrite(src).canAppendRow()).toBe(false);
+  });
+
+  it("commitEach without row endpoints refuses row changes", async () => {
     const src = restLevelSource(
-      baseOpts({
-        patchCell: async () => ({ kind: "value", value: 0 }),
-      }),
+      baseOpts({ commit: commitEach({ patchCell: async () => ({}) }) }),
     );
+    await flush();
     const write = requireWrite(src);
-    expect(write.canAppendRow?.()).toBe(false);
-    await expect(
-      write.createNode({ rowKey: "n", levelName: "rows", columns: {} }),
-    ).rejects.toThrow(/no insertNode endpoint/);
-    await expect(write.removeNode("a")).rejects.toThrow(
-      /no removeNode endpoint/,
+    write.addDraft(node("n"));
+    await expect(write.saveDraft("n")).rejects.toThrow(
+      /no insertNode endpoint/,
     );
-  });
-
-  it("row endpoints without patchCells throw at construction", () => {
-    expect(() =>
-      restLevelSource(baseOpts({ removeNode: async () => {} })),
-    ).toThrow(/insertNode and removeNode require patchCells/);
-  });
-
-  it("canAppendRow without insertNode throws at construction", () => {
-    expect(() =>
-      restLevelSource(
-        baseOpts({
-          patchCell: async () => ({ kind: "value", value: 0 }),
-          canAppendRow: () => true,
-        }),
-      ),
-    ).toThrow(/canAppendRow requires insertNode/);
-  });
-
-  it("patchCells with insertNode and removeNode exposes a write capability", () => {
-    const src = restLevelSource(
-      baseOpts({
-        patchCells: async () => [],
-        insertNode: async (req) => req.node,
-        removeNode: async () => {},
-      }),
-    );
-    expect(src.write).toBeDefined();
-  });
-
-  it("with all three edit endpoints, exposes a write capability", () => {
-    const src = restLevelSource(
-      baseOpts({
-        patchCell: async () => ({ kind: "value", value: 0 }),
-        insertNode: async (req) => req.node,
-        removeNode: async () => {},
-      }),
-    );
-    expect(src.write).toBeDefined();
-  });
-});
-
-describe("restLevelSource — write reconciliation", () => {
-  function writableOpts(extra: TestOpts = {}): RestLevelSourceOpts<TestFilter> {
-    return baseOpts({
-      patchCell: async () => ({ kind: "value", value: 0 }),
-      insertNode: async (req) => req.node,
-      removeNode: async () => {},
-      ...extra,
-    });
-  }
-
-  async function readyWritable(
-    extra: TestOpts = {},
-  ): Promise<WritableTestSource> {
-    const src = restLevelSource(writableOpts(extra));
-    requireWrite(src);
-    // Drain the initial fetchPage microtasks.
-    await flush();
-    await flush();
-    return src as WritableTestSource;
-  }
-
-  it("agreed: server returns the optimistic value; nodes unchanged after confirm", async () => {
-    const patches: Array<ReturnType<typeof deferred<PatchCellResponse>>> = [];
-    const patchCell = vi.fn(async (_req: PatchCellRequest) => {
-      const d = deferred<PatchCellResponse>();
-      patches.push(d);
-      return d.promise;
-    });
-    const src = await readyWritable({ patchCell });
-    const write = src.write;
-
-    const events: ReconcileEvent[] = [];
-    write.onReconcile((e) => events.push(e));
-
-    write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
-    expect(src.state().snapshot.nodes[0].columns.v).toBe(99);
-
-    patches[0].resolve({ kind: "value", value: 99 });
-    await patches[0].promise;
-    await flush();
-
-    expect(events).toEqual([
-      { kind: "agreed", rowKey: "a", colId: "v", value: 99 },
+    await expect(write.remove(["a"])).resolves.toEqual([
+      {
+        rowKey: "a",
+        outcome: "refused",
+        reason: expect.stringMatching(/no removeNode endpoint/),
+      },
     ]);
-    expect(src.state().snapshot.nodes[0].columns.v).toBe(99);
+    expect(src.state().snapshot.nodes.map((n) => n.rowKey)).toEqual([
+      "a",
+      "b",
+      "c",
+    ]);
+    expect(src.state().snapshot.drafts?.map((d) => d.state.kind)).toEqual([
+      "failed",
+    ]);
+    src.dispose();
   });
 
-  it("diverged: nodes update to authoritative value before the event fires", async () => {
-    const patches: Array<ReturnType<typeof deferred<PatchCellResponse>>> = [];
-    const patchCell = vi.fn(async () => {
-      const d = deferred<PatchCellResponse>();
-      patches.push(d);
-      return d.promise;
+  it("commitEach saves each op with its own call and settles each on its own", async () => {
+    const patchCell = vi.fn(async () => ({}));
+    const insertNode = vi.fn(async (op: { node: TreeNode }) => op.node);
+    const removeNode = vi.fn(async () => {
+      throw new Error("in use");
     });
-    const src = await readyWritable({ patchCell });
-    const write = src.write;
-
-    const events: ReconcileEvent[] = [];
-    let nodesAtEvent: readonly TreeNode[] | null = null;
-    write.onReconcile((e) => {
-      events.push(e);
-      nodesAtEvent = src.state().snapshot.nodes;
-    });
-
-    write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
-    patches[0].resolve({ kind: "value", value: 100 }); // server normalized
-    await patches[0].promise;
-    await flush();
-
-    expect(events).toHaveLength(1);
-    expect(events[0]).toEqual({
-      kind: "diverged",
+    const commit = commitEach({ patchCell, insertNode, removeNode });
+    const set: CommitOp = {
+      kind: "set",
       rowKey: "a",
       colId: "v",
-      optimisticValue: 99,
-      authoritativeValue: 100,
-      priorValue: 1,
-    });
-    expect(nodesAtEvent![0].columns.v).toBe(100);
-  });
-
-  it("rejected: the cell shows the server's value again; status stays ready; reason verbatim", async () => {
-    const patches: Array<ReturnType<typeof deferred<PatchCellResponse>>> = [];
-    const patchCell = vi.fn(async () => {
-      const d = deferred<PatchCellResponse>();
-      patches.push(d);
-      return d.promise;
-    });
-    const src = await readyWritable({ patchCell });
-    const write = src.write;
-
-    const events: ReconcileEvent[] = [];
-    write.onReconcile((e) => events.push(e));
-
-    write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
-    patches[0].reject(new Error("403 Forbidden — column read-only"));
-    await patches[0].promise.catch(() => {});
-    await flush();
-
-    expect(events).toEqual([
-      {
-        kind: "rejected",
-        rowKey: "a",
-        colId: "v",
-        optimisticValue: 99,
-        reason: "403 Forbidden — column read-only",
-        priorValue: 1,
-      },
+      value: 5,
+      row: { id: "a", v: 5 },
+    };
+    const results = await commit([
+      set,
+      { kind: "insert", node: node("n") },
+      { kind: "remove", rowKey: "b" },
     ]);
-    expect(src.state().snapshot.nodes[0].columns.v).toBe(1);
-    expect(src.state().status).toBe("ready");
+    expect(patchCell).toHaveBeenCalledWith(set);
+    expect(results.map((r) => r.status)).toEqual([
+      "fulfilled",
+      "fulfilled",
+      "rejected",
+    ]);
   });
 
-  it("publishes each cell's write state: pending, then rejected until the next edit", async () => {
-    const patches: Array<ReturnType<typeof deferred<PatchCellResponse>>> = [];
-    const src = await readyWritable({
-      patchCell: async () => {
-        const d = deferred<PatchCellResponse>();
-        patches.push(d);
-        return d.promise;
-      },
+  it("commitEach takes refused(reason) as a refusal and unknown(reason) as an unknown result", async () => {
+    const commit = commitEach({
+      patchCell: async (op) =>
+        op.rowKey === "a" ? refusedBy("must be odd") : unknownBy("timeout"),
     });
-    const writeState = () =>
-      src.state().snapshot.cellWrites?.get("a")?.get("v") ?? null;
+    const set = (rowKey: string): CommitOp => ({
+      kind: "set",
+      rowKey,
+      colId: "v",
+      value: 5,
+      row: { id: rowKey, v: 5 },
+    });
+    const results = await commit([set("a"), set("b")]);
+    expect(results).toEqual([
+      { status: "rejected", reason: "must be odd" },
+      { status: "unknown", reason: "timeout" },
+    ]);
+  });
+});
 
-    expect(src.state().snapshot.cellWrites).toBeUndefined();
+describe("restLevelSource — one commit in flight", () => {
+  it("sends a batch as one commit of set ops, each with the row as shown when it was made", async () => {
+    const s = await readyServer();
+    s.write.edit([
+      { rowKey: "a", colId: "v", value: 10 },
+      { rowKey: "a", colId: "id", value: "A" },
+    ]);
+    expect(s.commits).toHaveLength(1);
+    expect(s.commits[0].ops).toEqual([
+      { kind: "set", rowKey: "a", colId: "v", value: 10, row: { id: "a", v: 10 } },
+      { kind: "set", rowKey: "a", colId: "id", value: "A", row: { id: "A", v: 10 } },
+    ]);
+  });
 
-    src.write.applyChanges([{ rowKey: "a", colId: "v", value: -3 }]);
-    expect(writeState()).toEqual({ kind: "pending" });
+  it("holds changes made while a commit is out and sends them together as the next commit", async () => {
+    const s = await readyServer();
+    s.write.edit([{ rowKey: "a", colId: "v", value: 10 }]);
+    s.write.edit([{ rowKey: "b", colId: "v", value: 20 }]);
+    s.write.edit([{ rowKey: "c", colId: "v", value: 30 }]);
+    expect(s.commits).toHaveLength(1);
 
-    patches[0].reject(new Error("Stock cannot be negative"));
-    await patches[0].promise.catch(() => {});
-    await flush();
-    expect(writeState()).toEqual({
+    await s.answer(0, [ok()]);
+    expect(s.commits).toHaveLength(2);
+    expect(s.commits[1].ops.map((op) => op.kind === "set" && op.rowKey)).toEqual([
+      "b",
+      "c",
+    ]);
+  });
+
+  it("a change made while answers are delivered queues behind the commit: never two commits out, no fetch with a write out", async () => {
+    const s = await readyServer();
+    let wrote = false;
+    s.data.onWrite!(() => {
+      if (wrote) return;
+      wrote = true;
+      s.write.edit([{ rowKey: "b", colId: "v", value: 20 }]);
+    });
+    s.write.edit([{ rowKey: "a", colId: "v", value: 10 }]);
+
+    await s.answer(0, [ok()]);
+    // The listener's change went out as the next commit, after the answer.
+    // The host is told once the levels have published, after the refresh
+    // the quiet level sent (refreshDelay 0): that fetch was sent before the
+    // listener's change was made.
+    expect(s.commits).toHaveLength(2);
+    expect(s.fetches).toHaveLength(2);
+
+    s.write.edit([{ rowKey: "c", colId: "v", value: 30 }]);
+    expect(s.commits).toHaveLength(2);
+
+    // No refresh goes out while a write at the level is queued or in flight.
+    await s.answer(1, [ok()]);
+    expect(s.commits).toHaveLength(3);
+    expect(s.fetches).toHaveLength(2);
+
+    // A change made now still waits for the commit in flight.
+    s.write.edit([{ rowKey: "a", colId: "v", value: 11 }]);
+    expect(s.commits).toHaveLength(3);
+    await s.answer(2, [ok()]);
+    expect(s.commits).toHaveLength(4);
+    expect(s.fetches).toHaveLength(2);
+    // Quiet again: the refresh goes out.
+    await s.answer(3, [ok()]);
+    expect(s.fetches).toHaveLength(3);
+  });
+
+  it("replaces a queued value of a cell with a newer one; the server takes the writes in the order made", async () => {
+    const s = await readyServer();
+    s.write.edit([{ rowKey: "a", colId: "v", value: 10 }]);
+    s.write.edit([{ rowKey: "a", colId: "v", value: 20 }]);
+    s.write.edit([{ rowKey: "a", colId: "v", value: 30 }]);
+    expect(s.shown("a")).toBe(30);
+
+    await s.answer(0, [ok({ values: { v: 10 } })]);
+    // The older write's answer doesn't move the cell: it still shows, and
+    // waits for, its latest value.
+    expect(s.shown("a")).toBe(30);
+    expect(s.writeState("a")?.kind).toBe("pending");
+    expect(s.commits[1].ops).toEqual([
+      { kind: "set", rowKey: "a", colId: "v", value: 30, row: { id: "a", v: 30 } },
+    ]);
+
+    await s.answer(1, [ok()]);
+    expect(s.events.map(brief)).toEqual([
+      ["saved", "set", "a", 10],
+      ["saved", "set", "a", 30],
+    ]);
+    expect(s.shown("a")).toBe(30);
+    expect(s.writeState("a")).toBeUndefined();
+  });
+
+  it("holds a set on a row whose insert is out for the commit after the insert", async () => {
+    const s = await readyServer();
+    s.write.edit([{ rowKey: "a", colId: "v", value: 10 }]);
+    void s.create(node("n")).catch(() => {});
+    // A saving draft takes edits: a set queued behind its insert.
+    s.write.edit([{ rowKey: "n", colId: "v", value: 5 }]);
+    await s.answer(0, [ok()]);
+    expect(s.commits[1].ops.map((op) => op.kind)).toEqual(["insert"]);
+
+    await s.answer(1, [ok(node("n"))]);
+    expect(s.commits[2].ops).toEqual([
+      expect.objectContaining({ kind: "set", rowKey: "n", colId: "v", value: 5 }),
+    ]);
+  });
+
+  it("a remove goes out after the writes made before it, in the order made", async () => {
+    const s = await readyServer();
+    s.write.edit([{ rowKey: "c", colId: "v", value: 9 }]);
+    void s.write.remove(["a"]);
+    s.write.edit([{ rowKey: "b", colId: "v", value: 10 }]);
+
+    await s.answer(0, [ok()]);
+    expect(
+      s.commits[1].ops.map((op) => [op.kind, op.kind === "insert" ? op.node.rowKey : op.rowKey]),
+    ).toEqual([
+      ["remove", "a"],
+      ["set", "b"],
+    ]);
+  });
+
+  it("saved: the answer holds the submitted value, or no value", async () => {
+    const s = await readyServer();
+    s.write.edit([
+      { rowKey: "a", colId: "v", value: 10 },
+      { rowKey: "b", colId: "v", value: 20 },
+    ]);
+    expect(s.writeState("a")?.kind).toBe("pending");
+    await s.answer(0, [ok({ values: { v: 10 } }), ok({})]);
+    expect(s.events.map(brief)).toEqual([
+      ["saved", "set", "a", 10],
+      ["saved", "set", "b", 20],
+    ]);
+    expect([s.shown("a"), s.shown("b")]).toEqual([10, 20]);
+    expect(s.src.state().snapshot.cellWrites).toBeUndefined();
+  });
+
+  it("saved with another value: the rows hold the server's values, sibling cells too, before the event", async () => {
+    const s = await readyServer();
+    const seen: unknown[] = [];
+    s.data.onWrite!(() => seen.push([s.shown("a"), s.shown("a", "id")]));
+    s.write.edit([{ rowKey: "a", colId: "v", value: 10 }]);
+    await s.answer(0, [ok({ values: { v: 11, id: "A" } })]);
+    expect(s.events).toEqual([
+      expect.objectContaining({
+        kind: "saved",
+        op: expect.objectContaining({ kind: "set", rowKey: "a", colId: "v", value: 10 }),
+        value: 11,
+      }),
+    ]);
+    expect(seen).toEqual([[11, "A"]]);
+  });
+
+  it("an answer that leaves out the edited cell settles at the typed value", async () => {
+    const s = await readyServer();
+    s.write.edit([{ rowKey: "a", colId: "v", value: 10 }]);
+    await s.answer(0, [ok({ values: { id: "A" } })]);
+    expect(s.events.map(brief)).toEqual([["saved", "set", "a", 10]]);
+    expect([s.shown("a"), s.shown("a", "id")]).toEqual([10, "A"]);
+  });
+
+  it("rejected: the cell shows the server's value again, marked with the reason until edited again", async () => {
+    const s = await readyServer();
+    s.write.edit([
+      { rowKey: "a", colId: "v", value: 10 },
+      { rowKey: "b", colId: "v", value: 20 },
+    ]);
+    await s.answer(0, [refused("must be odd"), ok()]);
+    expect(s.events.map(brief)).toEqual(
+      expect.arrayContaining([
+        ["saved", "set", "b", 20],
+        ["failed", "set", "a", "rejected", "must be odd"],
+      ]),
+    );
+    expect(s.shown("a")).toBe(1);
+    expect(s.writeState("a")).toEqual({
       kind: "rejected",
-      reason: "Stock cannot be negative",
+      reason: "must be odd",
+      value: 10,
     });
+    expect(s.src.state().status).toBe("ready");
 
-    src.write.applyChanges([{ rowKey: "a", colId: "v", value: 3 }]);
-    expect(writeState()).toEqual({ kind: "pending" });
-
-    patches[1].resolve({ kind: "value", value: 3 });
-    await patches[1].promise;
-    await flush();
-    expect(src.state().snapshot.cellWrites).toBeUndefined();
+    s.write.edit([{ rowKey: "a", colId: "v", value: 11 }]);
+    expect(s.writeState("a")).toEqual({ kind: "pending" });
   });
 
-  it("rejected after a superseded success: the cell shows the earlier edit's saved value", async () => {
-    const patches: Array<ReturnType<typeof deferred<PatchCellResponse>>> = [];
-    const src = await readyWritable({
-      patchCell: async () => {
-        const d = deferred<PatchCellResponse>();
-        patches.push(d);
-        return d.promise;
-      },
-    });
-    const events: ReconcileEvent[] = [];
-    src.write.onReconcile((e) => events.push(e));
-
-    src.write.applyChanges([{ rowKey: "a", colId: "v", value: 10 }]);
-    src.write.applyChanges([{ rowKey: "a", colId: "v", value: 20 }]);
-    patches[0].resolve({ kind: "value", value: 10 });
+  it("a commit that rejects makes every op unknown: the level fetches at once, and marks what the fetch doesn't show", async () => {
+    const s = await readyServer();
+    s.write.edit([
+      { rowKey: "a", colId: "v", value: 10 },
+      { rowKey: "b", colId: "v", value: 20 },
+    ]);
+    s.commits[0].answer.reject(new Error("transaction failed"));
     await flush();
-    expect(events).toEqual([]);
-    expect(src.state().snapshot.nodes[0].columns.v).toBe(20);
+    // Nothing is told until the grid has read again.
+    expect(s.events).toEqual([]);
+    expect(s.fetches).toHaveLength(2);
 
-    patches[1].reject(new Error("conflict"));
-    await flush();
-    expect(events.map((e) => e.kind)).toEqual(["rejected"]);
-    expect(src.state().snapshot.nodes[0].columns.v).toBe(10);
-  });
-
-  it("a refetch that lands during a write keeps the typed value on top", async () => {
-    const fetches: Array<ReturnType<typeof deferred<FetchPageResponse>>> = [];
-    const patches: Array<ReturnType<typeof deferred<PatchCellResponse>>> = [];
-    const src = restLevelSource(
-      writableOpts({
-        fetchPage: async () => {
-          const d = deferred<FetchPageResponse>();
-          fetches.push(d);
-          return d.promise;
-        },
-        patchCell: async () => {
-          const d = deferred<PatchCellResponse>();
-          patches.push(d);
-          return d.promise;
-        },
-      }),
+    // The server applied the write to a, not the one to b.
+    await s.land([node("a", 10), node("b", 2), node("c", 3)]);
+    expect(s.events.map((e) => [e.kind, e.op.kind === "set" && e.op.rowKey])).toEqual(
+      expect.arrayContaining([
+        ["saved", "a"],
+        ["failed", "b"],
+      ]),
     );
-    fetches[0].resolve({ nodes: fixtureNodes() });
-    await flush();
-    const write = requireWrite(src);
-    const events: ReconcileEvent[] = [];
-    write.onReconcile((e) => events.push(e));
-
-    write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
-    void src.query!.refetch!();
-    fetches[1].resolve({ nodes: fixtureNodes() });
-    await flush();
-    expect(src.state().snapshot.nodes[0].columns.v).toBe(99);
-
-    patches[0].resolve({ kind: "value", value: 99 });
-    await flush();
-    expect(events.map((e) => e.kind)).toEqual(["agreed"]);
-    expect(src.state().snapshot.nodes[0].columns.v).toBe(99);
+    expect(s.writeState("a")).toBeUndefined();
+    expect(s.writeState("b")).toMatchObject({ kind: "unconfirmed", value: 20 });
   });
 
-  it("a fetch that started before a server write is sent again and its caller gets that result", async () => {
-    const fetches: Array<ReturnType<typeof deferred<FetchPageResponse>>> = [];
-    const patches: Array<ReturnType<typeof deferred<PatchCellResponse>>> = [];
-    const src = restLevelSource(
-      writableOpts({
-        fetchPage: async () => {
-          const d = deferred<FetchPageResponse>();
-          fetches.push(d);
-          return d.promise;
-        },
-        patchCell: async () => {
-          const d = deferred<PatchCellResponse>();
-          patches.push(d);
-          return d.promise;
-        },
-      }),
-    );
-    fetches[0].resolve({ nodes: fixtureNodes() });
-    await flush();
-    const write = requireWrite(src);
-
-    write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
-    write.applyChanges([{ rowKey: "b", colId: "v", value: 98 }]);
-    let settled: SourceLoadResult | null = null;
-    void src.query!.refetch!().then((r) => (settled = r));
-    patches[0].resolve({ kind: "value", value: 99 });
-    patches[1].resolve({ kind: "value", value: 98 });
-    await flush();
-    // Two writes during one fetch mark it stale once; nothing is sent yet.
-    expect(fetches).toHaveLength(2);
-    expect(settled).toBeNull();
-
-    // The stale fetch read the rows before the writes, so it is discarded
-    // and the same request is sent again.
-    fetches[1].resolve({ nodes: fixtureNodes() });
-    await flush();
-    expect(fetches).toHaveLength(3);
-    expect(settled).toBeNull();
-    expect(src.state().snapshot.nodes[0].columns.v).toBe(99);
-
-    const [first, second, ...rest] = fixtureNodes();
-    fetches[2].resolve({
-      nodes: [
-        { ...first, columns: { ...first.columns, v: 99 } },
-        { ...second, columns: { ...second.columns, v: 98 } },
-        ...rest,
-      ],
-    });
-    await flush();
-    expect(settled).toMatchObject({ kind: "ready" });
-    expect(src.state().snapshot.nodes[0].columns.v).toBe(99);
-  });
-
-  it("a row patch that omits the edited column agrees with the typed value", async () => {
-    const src = await readyWritable({
-      patchCell: async () => ({ kind: "patch", patch: { w: 7 } }),
-    });
-    const events: ReconcileEvent[] = [];
-    src.write.onReconcile((e) => events.push(e));
-
-    src.write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
-    await flush();
-    expect(events).toEqual([
-      { kind: "agreed", rowKey: "a", colId: "v", value: 99 },
+  it("a commit result of the wrong length makes every op unknown", async () => {
+    const s = await readyServer();
+    s.write.edit([
+      { rowKey: "a", colId: "v", value: 10 },
+      { rowKey: "b", colId: "v", value: 20 },
     ]);
-    expect(src.state().snapshot.nodes[0].columns).toMatchObject({
-      v: 99,
-      w: 7,
-    });
-  });
-
-  it("a missing response object rejects the edit and refetches", async () => {
-    const fetchPage = vi.fn(async () => ({ nodes: fixtureNodes() }));
-    const src = await readyWritable({
-      fetchPage,
-      patchCell: async () => undefined as unknown as PatchCellResponse,
-    });
-    const events: ReconcileEvent[] = [];
-    src.write.onReconcile((e) => events.push(e));
-
-    src.write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
-    await flush();
-    expect(events).toEqual([
-      expect.objectContaining({
-        kind: "rejected",
-        reason: "patchCell response missing result object",
-      }),
+    await s.answer(0, [ok()]);
+    expect(s.events).toEqual([]);
+    expect(s.fetches).toHaveLength(2);
+    await s.land();
+    expect(s.events.map(brief)).toEqual([
+      ["failed", "set", "a", "unconfirmed", expect.any(String)],
+      ["failed", "set", "b", "unconfirmed", expect.any(String)],
     ]);
-    expect(fetchPage).toHaveBeenCalledTimes(2);
+    expect(s.writeState("a")).toMatchObject({ kind: "unconfirmed", value: 10 });
+    expect(s.writeState("b")).toMatchObject({ kind: "unconfirmed", value: 20 });
   });
 
-  it("two writes of the same cell: first PATCH cancelled, last-write-wins", async () => {
-    const patches: Array<{
-      req: PatchCellRequest;
-      deferred: ReturnType<typeof deferred<PatchCellResponse>>;
-    }> = [];
-    const patchCell = vi.fn(async (req: PatchCellRequest) => {
-      const d = deferred<PatchCellResponse>();
-      patches.push({ req, deferred: d });
-      return d.promise;
-    });
-    const src = await readyWritable({ patchCell });
-    const write = src.write;
-
-    const events: ReconcileEvent[] = [];
-    write.onReconcile((e) => events.push(e));
-
-    write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
-    write.applyChanges([{ rowKey: "a", colId: "v", value: 100 }]);
-    expect(patches).toHaveLength(2);
-
-    // Resolve the FIRST (superseded) one — it should NOT emit reconcile.
-    patches[0].deferred.resolve({ kind: "value", value: 99 });
-    await patches[0].deferred.promise;
-    await flush();
-    expect(events).toEqual([]);
-
-    patches[1].deferred.resolve({ kind: "value", value: 100 });
-    await patches[1].deferred.promise;
-    await flush();
-    expect(events).toEqual([
-      { kind: "agreed", rowKey: "a", colId: "v", value: 100 },
-    ]);
-    expect(src.state().snapshot.nodes[0].columns.v).toBe(100);
-  });
-
-  it("two writes of different cells of the same row: both PATCHes issue independently", async () => {
-    const patchCell = vi.fn(
-      async (_req: PatchCellRequest): Promise<PatchCellResponse> => ({
-        kind: "value",
-        value: _req.value,
-      }),
-    );
-    const src = await readyWritable({ patchCell });
-    const write = src.write;
-
-    write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
-    write.applyChanges([{ rowKey: "a", colId: "id", value: "z" }]);
-    expect(patchCell).toHaveBeenCalledTimes(2);
-    const colIds = patchCell.mock.calls.map((c) => c[0].colId).sort();
-    expect(colIds).toEqual(["id", "v"]);
-  });
-
-  it("rejects a full-row response that changes identity without publishing it, and refetches", async () => {
-    const patches: Array<ReturnType<typeof deferred<PatchCellResponse>>> = [];
-    const fetchPage = vi.fn(async () => ({ nodes: fixtureNodes() }));
-    const src = await readyWritable({
-      fetchPage,
-      patchCell: async () => {
-        const patch = deferred<PatchCellResponse>();
-        patches.push(patch);
-        return patch.promise;
-      },
-    });
-    const events: ReconcileEvent[] = [];
-    src.write.onReconcile((event) => events.push(event));
-
-    src.write.applyChanges([{ rowKey: "a", colId: "v", value: 9 }]);
-    patches[0].resolve({
-      kind: "row",
-      node: {
-        rowKey: "changed-a",
-        levelName: "rows",
-        columns: { id: "a", v: 10 },
-      },
-    });
-    await patches[0].promise;
-    await flush();
-
-    expect(src.state().snapshot.nodes[0].rowKey).toBe("a");
-    expect(src.state().snapshot.nodes[0].columns.v).toBe(1);
-    expect(fetchPage).toHaveBeenCalledTimes(2);
-    expect(events).toEqual([
-      expect.objectContaining({
-        kind: "rejected",
-        rowKey: "a",
-        reason: expect.stringContaining("TreeNode.rowKey changed"),
-      }),
+  it("a write answer that is not an object makes the write unknown", async () => {
+    const s = await readyServer();
+    s.write.edit([{ rowKey: "a", colId: "v", value: 10 }]);
+    await s.answer(0, [ok(42)]);
+    expect(s.events).toEqual([]);
+    expect(s.fetches).toHaveLength(2);
+    await s.land();
+    expect(s.events.map(brief)).toEqual([
+      ["failed", "set", "a", "unconfirmed", expect.any(String)],
     ]);
   });
 
-  it("isolates reconcile observers and keeps duplicate callbacks independently registered", async () => {
-    const observerError = new Error("reconcile observer failed");
+  it("an unconfirmed cell offers retry, which sends the user's value again, and keep server value, which drops it", async () => {
+    const s = await readyServer();
+    s.write.edit([
+      { rowKey: "a", colId: "v", value: 10 },
+      { rowKey: "b", colId: "v", value: 20 },
+    ]);
+    await s.answer(0, [lost("timeout"), lost("timeout")]);
+    await s.land();
+    expect(s.writeState("a")?.kind).toBe("unconfirmed");
+    expect(s.writeState("b")?.kind).toBe("unconfirmed");
+
+    s.write.retry("a", "v");
+    expect(s.commits[1].ops).toEqual([
+      expect.objectContaining({ kind: "set", rowKey: "a", colId: "v", value: 10 }),
+    ]);
+    s.write.keepServerValue("b", "v");
+    expect(s.writeState("b")).toBeUndefined();
+    expect(s.shown("b")).toBe(2);
+  });
+
+  it("sends a change to a row the level doesn't show with the row the caller gives", async () => {
+    const s = await readyServer();
+    s.write.edit([
+      { rowKey: "zz", colId: "v", value: 10, row: { id: "zz", v: 0 } },
+    ]);
+    expect(s.commits[0].ops).toEqual([
+      { kind: "set", rowKey: "zz", colId: "v", value: 10, row: { id: "zz", v: 10 } },
+    ]);
+    expect(s.rowKeys()).toEqual(["a", "b", "c"]);
+  });
+
+  it("isolates write observers", async () => {
     const report = vi.fn();
-    const calls: string[] = [];
-    const duplicate = vi.fn(() => calls.push("duplicate"));
-    const src = await readyWritable({
-      patchCell: async (request) => ({ kind: "value", value: request.value }),
-      onObserverError: report,
+    const s = await readyServer({ onObserverError: report });
+    const failure = new Error("observer failed");
+    s.data.onWrite!(() => {
+      throw failure;
     });
-    const unsubscribeFirst = src.write.onReconcile(duplicate);
-    src.write.onReconcile(() => {
-      calls.push("throw");
-      throw observerError;
-    });
-    src.write.onReconcile(duplicate);
-
-    src.write.applyChanges([{ rowKey: "a", colId: "v", value: 11 }]);
-    await flush();
-    expect(calls).toEqual(["duplicate", "throw", "duplicate"]);
-    expect(report).toHaveBeenCalledWith(observerError);
-
-    unsubscribeFirst();
-    src.write.applyChanges([{ rowKey: "a", colId: "v", value: 12 }]);
-    await flush();
-    expect(duplicate).toHaveBeenCalledTimes(3);
+    const after = vi.fn();
+    s.data.onWrite!(after);
+    s.write.edit([{ rowKey: "a", colId: "v", value: 10 }]);
+    await s.answer(0, [ok()]);
+    expect(report).toHaveBeenCalledWith(failure);
+    expect(after).toHaveBeenCalledTimes(1);
   });
 });
 
-describe("restLevelSource — reload responses", () => {
-  function rig() {
-    const fetches: Array<ReturnType<typeof deferred<FetchPageResponse>>> = [];
-    const src = restLevelSource(
-      baseOpts({
-        fetchPage: async () => {
-          const d = deferred<FetchPageResponse>();
-          fetches.push(d);
-          return d.promise;
-        },
-        patchCell: async () => ({ kind: "reload" }),
-        insertNode: async (req) => req.node,
-        removeNode: async () => {},
+describe("restLevelSource — rows", () => {
+  it("an insert sends the draft with its index, and the saved row replaces the draft once answered", async () => {
+    const s = await readyServer();
+    const created = s.create(node("n"), 1);
+    expect(s.commits[0].ops).toEqual([
+      { kind: "insert", node: node("n"), atIndex: 1 },
+    ]);
+    expect(s.src.state().snapshot.drafts).toEqual([
+      expect.objectContaining({ rowKey: "n", state: { kind: "saving" } }),
+    ]);
+
+    await s.answer(0, [ok(node("n", 7))]);
+    await expect(created).resolves.toEqual(node("n", 7));
+    expect(s.src.state().snapshot.drafts).toBeUndefined();
+    expect(s.rowKeys()).toContain("n");
+    expect(s.shown("n")).toBe(7);
+    expect(s.events.map(brief)).toEqual([["saved", "insert", "n"]]);
+  });
+
+  it("an insert answered under another key renames the draft to the saved key", async () => {
+    const s = await readyServer();
+    const created = s.create(node("n"));
+    await s.answer(0, [ok(node("n-saved", 7))]);
+    await expect(created).resolves.toEqual(node("n-saved", 7));
+    expect(s.rowKeys()).toContain("n-saved");
+    expect(s.rowKeys()).not.toContain("n");
+    expect(s.events).toEqual([
+      expect.objectContaining({
+        kind: "saved",
+        draftKey: "n",
+        node: node("n-saved", 7),
       }),
-    );
+    ]);
+  });
+
+  it("an insert whose row a fetch already brought adds nothing", async () => {
+    const s = await readyServer();
+    const created = s.create(node("n"));
+    void s.src.query!.refetch!();
+    await s.land([...fixtureNodes(), node("n", 5)]);
+
+    await s.answer(0, [ok(node("n", 5))]);
+    await expect(created).resolves.toEqual(node("n", 5));
+    expect(s.rowKeys()).toEqual(["a", "b", "c", "n"]);
+  });
+
+  it("a refused insert rejects with the server's reason, adds nothing, and keeps the draft as failed", async () => {
+    const s = await readyServer();
+    const created = s.create(node("n"));
+    await s.answer(0, [refused("quota")]);
+    await expect(created).rejects.toThrow("quota");
+    expect(s.rowKeys()).toEqual(["a", "b", "c"]);
+    expect(s.src.state().snapshot.drafts).toEqual([
+      expect.objectContaining({
+        rowKey: "n",
+        state: { kind: "failed", reason: "quota" },
+      }),
+    ]);
+    expect(s.events.map(brief)).toEqual([
+      ["failed", "insert", "n", "rejected", "quota"],
+    ]);
+  });
+
+  it("validates the new row before sending it", async () => {
+    const s = await readyServer();
+    const keyless = { levelName: "rows", columns: {} } as unknown as TreeNode;
+    try {
+      s.write.addDraft(keyless);
+    } catch {
+      // A refusal to take the draft at all is one way to meet this.
+    }
+    expect(s.commits).toHaveLength(0);
+    // The snapshot never carries a row without a key.
+    for (const d of s.src.state().snapshot.drafts ?? [])
+      expect(typeof d.rowKey === "string" && d.rowKey !== "").toBe(true);
+  });
+
+  it("a remove takes the row out of view at once, and settles as removed once answered", async () => {
+    const s = await readyServer();
+    const removed = s.write.remove(["b"]);
+    expect(s.commits[0].ops).toEqual([{ kind: "remove", rowKey: "b" }]);
+    expect(s.rowKeys()).toEqual(["a", "c"]);
+
+    await s.answer(0, [ok(undefined)]);
+    await expect(removed).resolves.toEqual([
+      { rowKey: "b", outcome: "removed" },
+    ]);
+    expect(s.rowKeys()).toEqual(["a", "c"]);
+  });
+
+  it("a refused remove brings the row back, marked with the reason", async () => {
+    const s = await readyServer();
+    const removed = s.write.remove(["b"]);
+    await s.answer(0, [refused("in use")]);
+    await expect(removed).resolves.toEqual([
+      { rowKey: "b", outcome: "refused", reason: "in use" },
+    ]);
+    expect(s.rowKeys()).toEqual(["a", "b", "c"]);
+    expect(s.src.state().snapshot.rowWrites?.get("b")).toEqual({
+      kind: "rejected",
+      reason: "in use",
+    });
+  });
+
+  it("a remove whose row a fetch already dropped settles", async () => {
+    const s = await readyServer();
+    const removed = s.write.remove(["b"]);
+    void s.src.query!.refetch!();
+    await s.land([node("a"), node("c")]);
+    await s.answer(0, [ok(undefined)]);
+    await expect(removed).resolves.toEqual([
+      { rowKey: "b", outcome: "removed" },
+    ]);
+    expect(s.rowKeys()).toEqual(["a", "c"]);
+  });
+
+  it("removing a draft that was never sent discards it, sending nothing", async () => {
+    const s = await readyServer();
+    s.write.addDraft(node("n"));
+    await expect(s.write.remove(["n"])).resolves.toEqual([
+      { rowKey: "n", outcome: "removed" },
+    ]);
+    expect(s.commits).toHaveLength(0);
+    expect(s.src.state().snapshot.drafts).toBeUndefined();
+  });
+});
+
+describe("restLevelSource — a fetch that lands replaces the rows", () => {
+  it("keeps pending edits on top of the fetched rows", async () => {
+    const s = await readyServer();
+    s.write.edit([{ rowKey: "a", colId: "v", value: 10 }]);
+    void s.src.query!.refetch!();
+    await s.land([node("a", 5), node("b", 6)]);
+    expect(s.shown("a")).toBe(10);
+    expect(s.shown("b")).toBe(6);
+    expect(s.writeState("a")?.kind).toBe("pending");
+  });
+
+  it("an answered write stays on top until a fetch sent after its answer lands", async () => {
+    const s = await readyServer();
+    s.write.edit([{ rowKey: "a", colId: "v", value: 10 }]);
+    void s.src.query!.refetch!();
+    await s.answer(0, [ok()]);
+    expect(s.shown("a")).toBe(10);
+    // The refetch was sent before the answer, so the refresh after the
+    // writes went quiet replaced it: it never lands.
+    expect(s.fetches).toHaveLength(3);
+    expect(s.fetches[1].signal.aborted).toBe(true);
+    expect(s.src.state().snapshot.updating).toEqual({ level: true, rows: [] });
+    await s.land([node("a", 10), node("b", 2), node("c", 3)]);
+    expect(s.shown("a")).toBe(10);
+    expect(s.src.state().snapshot.updating).toBeUndefined();
+  });
+
+  it("starting a fetch aborts the one in flight, and only the last one lands", async () => {
+    const s = manualServer();
+    void s.src.query!.refetch!();
+    expect(s.fetches[0].signal.aborted).toBe(true);
+    expect(s.fetches[1].signal.aborted).toBe(false);
+    s.fetches[0].answer.resolve({ nodes: [node("stale")] });
+    await flush();
+    expect(s.src.state().status).toBe("initialLoading");
+    await s.land();
+    expect(s.rowKeys()).toEqual(["a", "b", "c"]);
+  });
+
+  it("a load a caller awaits settles as superseded by a newer fetch, and a newer load settles when its fetch lands", async () => {
+    const s = await readyServer();
+    const first = s.src.query!.refetch!();
+    s.write.edit([{ rowKey: "a", colId: "v", value: 10 }]);
+    await s.answer(0, [ok()]);
+    // The fetch after the writes went quiet replaced the awaited one.
+    expect(s.fetches).toHaveLength(3);
+    await expect(first).resolves.toEqual({ kind: "superseded" });
+    await s.land();
+
+    const second = s.src.query!.refetch!();
+    const third = s.src.query!.refetch!();
+    await expect(second).resolves.toEqual({ kind: "superseded" });
+    await s.land();
+    await expect(third).resolves.toMatchObject({ kind: "ready" });
+  });
+
+  it("dispose aborts the fetch in flight and ignores its answer", async () => {
+    const s = manualServer();
+    const sub = vi.fn();
+    s.src.subscribe(sub);
+    s.dispose();
+    expect(s.fetches[0].signal.aborted).toBe(true);
+    await s.land();
+    expect(sub).not.toHaveBeenCalled();
+  });
+});
+
+describe("restLevelSource — a fetch once the writes go quiet", () => {
+  it("fetches once after the last answer, not while a commit is out", async () => {
+    const s = await readyServer();
+    s.write.edit([{ rowKey: "a", colId: "v", value: 10 }]);
+    s.write.edit([{ rowKey: "b", colId: "v", value: 20 }]);
+    await s.answer(0, [ok()]);
+    expect(s.fetches).toHaveLength(1);
+    await s.answer(1, [ok()]);
+    expect(s.fetches).toHaveLength(2);
+  });
+
+  it("waits refreshDelay after the writes go quiet, showing updating meanwhile", async () => {
+    vi.useFakeTimers();
+    const s = await readyServer({ refreshDelay: 5000 });
+    s.write.edit([{ rowKey: "a", colId: "v", value: 10 }]);
+    await s.answer(0, [ok()]);
+    expect(s.fetches).toHaveLength(1);
+    expect(s.src.state().snapshot.updating?.level).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(4000);
+    // Another write restarts the wait.
+    s.write.edit([{ rowKey: "b", colId: "v", value: 20 }]);
+    await s.answer(1, [ok()]);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(s.fetches).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(s.fetches).toHaveLength(2);
+    await s.land([node("a", 10), node("b", 20), node("c", 3)]);
+    expect(s.src.state().snapshot.updating).toBeUndefined();
+    s.dispose();
+  });
+
+  it("an unknown result makes the level fetch at once, whatever refreshDelay is", async () => {
+    vi.useFakeTimers();
+    const s = await readyServer({ refreshDelay: 5000 });
+    s.write.edit([{ rowKey: "a", colId: "v", value: 10 }]);
+    await s.answer(0, [lost("timeout")]);
+    expect(s.fetches).toHaveLength(2);
+    s.dispose();
+  });
+
+  it("publishes no refreshing state for it, and lands as ready", async () => {
+    const s = await readyServer();
+    const statuses: string[] = [];
+    s.src.subscribe(() => statuses.push(s.src.state().status));
+    s.write.edit([{ rowKey: "a", colId: "v", value: 10 }]);
+    await s.answer(0, [ok()]);
+    await s.land([node("a", 10), node("b", 2), node("c", 3)]);
+    expect(statuses).not.toContain("refreshing");
+    expect(s.src.state().status).toBe("ready");
+  });
+
+  it("uses the current query", async () => {
+    const rowQuery = sourceOwnedRowQuery<TestFilter>({ page: 0, pageSize: 10 });
+    const s = await readyServer({ rowQuery });
+    s.write.edit([{ rowKey: "a", colId: "v", value: 10 }]);
+    rowQuery.setPageState(2, 10);
+    await s.answer(0, [ok()]);
+    expect(s.fetches[1].req).toEqual({ page: 2, pageSize: 10 });
+  });
+
+  it("fetches after a row change too, but not after a refusal, which changed nothing on the server", async () => {
+    const s = await readyServer();
+    s.write.edit([{ rowKey: "a", colId: "v", value: 10 }]);
+    await s.answer(0, [refused("no")]);
+    // A refused op isn't settled: it doesn't make the level dirty.
+    expect(s.fetches).toHaveLength(1);
+    expect(s.src.state().snapshot.updating).toBeUndefined();
+    const removed = s.write.remove(["b"]);
+    await s.answer(1, [ok(undefined)]);
+    await removed;
+    expect(s.fetches).toHaveLength(2);
+  });
+
+  it("a failed fetch has no effect on writes", async () => {
+    const s = await readyServer();
+    s.write.edit([{ rowKey: "a", colId: "v", value: 10 }]);
+    void s.src.query!.refetch!();
+    s.fetches[1].answer.reject(new Error("offline"));
+    await flush();
+    expect(s.src.state().status).toBe("refreshError");
+    expect(s.writeState("a")?.kind).toBe("pending");
+    await s.answer(0, [ok()]);
+    expect(s.writeState("a")).toBeUndefined();
+    expect(s.events.map(brief)).toEqual([["saved", "set", "a", 10]]);
+  });
+});
+
+// The two gate 2 failures the sync policy was built for
+// (the REST sync model, since folded into core/sync/DESIGN.md), on a server that stores a
+// write when it answers it.
+describe("restLevelSource — the server's truth once quiet", () => {
+  function storingServer() {
+    const stored: Record<string, number> = { a: 1 };
+    const fetches: Array<() => void> = [];
+    const writes: Array<() => void> = [];
+    const src = restLevelSource({
+      rowQuery: sourceOwnedRowQuery({ page: 0, pageSize: 50 }),
+      refreshDelay: 0,
+      fetchPage: (_req, signal) =>
+        new Promise<FetchPageResponse>((resolve) => {
+          const answer = () =>
+            resolve({
+              nodes: Object.entries(stored).map(([k, v]) => node(k, v)),
+            });
+          fetches.push(answer);
+          signal.addEventListener("abort", () =>
+            fetches.splice(fetches.indexOf(answer), 1),
+          );
+        }),
+      commit: commitEach({
+        patchCell: (op) =>
+          new Promise((resolve) => {
+            writes.push(() => {
+              stored[op.rowKey] = op.value as number;
+              resolve({ values: { v: op.value } });
+            });
+          }),
+      }),
+    });
     const write = requireWrite(src);
-    const events: ReconcileEvent[] = [];
-    write.onReconcile((e) => events.push(e));
-    return { src, write, fetches, events };
+    return { stored, fetches, writes, src, write };
   }
 
-  const withA = (v: unknown): TreeNode[] => {
-    const [first, ...rest] = fixtureNodes();
-    return [{ ...first, columns: { ...first.columns, v } }, ...rest];
-  };
-
-  it("settles as agreed after the refetch shows the submitted value", async () => {
-    const { src, write, fetches, events } = rig();
-    fetches[0].resolve({ nodes: fixtureNodes() });
+  it("an older write the server answers last cannot leave the grid on another value", async () => {
+    const s = storingServer();
+    s.fetches.shift()!();
     await flush();
-
-    write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
+    void s.src.query!.refetch!();
+    s.write.edit([{ rowKey: "a", colId: "v", value: 10 }]);
+    s.write.edit([{ rowKey: "a", colId: "v", value: 20 }]);
+    // One write is out at a time, so the newest the server has is the one
+    // sent first.
+    expect(s.writes).toHaveLength(1);
+    while (s.writes.length > 0) {
+      s.writes.pop()!();
+      await flush();
+    }
+    expect(s.fetches).toHaveLength(1);
+    s.fetches.shift()!();
     await flush();
-    expect(fetches).toHaveLength(2);
-    expect(events).toEqual([]);
-    expect(src.state().snapshot.nodes[0].columns.v).toBe(99);
-
-    fetches[1].resolve({ nodes: withA(99) });
-    await flush();
-    expect(events).toEqual([
-      { kind: "agreed", rowKey: "a", colId: "v", value: 99 },
-    ]);
+    expect(s.src.state().snapshot.nodes[0].columns.v).toBe(s.stored.a);
+    expect(s.stored.a).toBe(20);
   });
 
-  it("settles as diverged when the refetch shows another value", async () => {
-    const { src, write, fetches, events } = rig();
-    fetches[0].resolve({ nodes: fixtureNodes() });
+  it("a cell's pending mark clears with its own answer while refetches keep replacing each other", async () => {
+    const s = storingServer();
+    s.fetches.shift()!();
     await flush();
-
-    write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
-    await flush();
-    fetches[1].resolve({ nodes: withA(100) });
-    await flush();
-    expect(events).toEqual([
-      {
-        kind: "diverged",
-        rowKey: "a",
-        colId: "v",
-        optimisticValue: 99,
-        authoritativeValue: 100,
-        priorValue: 1,
-      },
-    ]);
-    expect(src.state().snapshot.nodes[0].columns.v).toBe(100);
-  });
-
-  it("stays pending through a failed refetch and settles on the next fetch", async () => {
-    const { src, write, fetches, events } = rig();
-    fetches[0].resolve({ nodes: fixtureNodes() });
-    await flush();
-
-    write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
-    await flush();
-    fetches[1].reject(new Error("offline"));
-    await flush();
-    expect(src.state().status).toBe("refreshError");
-    expect(events).toEqual([]);
-    expect(src.state().snapshot.nodes[0].columns.v).toBe(99);
-
-    void src.query!.refetch!();
-    fetches[2].resolve({ nodes: withA(99) });
-    await flush();
-    expect(events.map((e) => e.kind)).toEqual(["agreed"]);
-  });
-
-  it("settles as agreed when the row left the page", async () => {
-    const { write, fetches, events } = rig();
-    fetches[0].resolve({ nodes: fixtureNodes() });
-    await flush();
-
-    write.applyChanges([{ rowKey: "a", colId: "v", value: 99 }]);
-    await flush();
-    fetches[1].resolve({ nodes: fixtureNodes().slice(1) });
-    await flush();
-    expect(events).toEqual([
-      { kind: "agreed", rowKey: "a", colId: "v", value: 99 },
-    ]);
-  });
-});
-
-describe("restLevelSource — applyChanges", () => {
-  function writableOpts(extra: TestOpts = {}): RestLevelSourceOpts<TestFilter> {
-    return baseOpts({
-      patchCell: async (req) => ({ kind: "value", value: req.value }),
-      insertNode: async (req) => req.node,
-      removeNode: async () => {},
-      ...extra,
-    });
-  }
-
-  async function readyWritable(
-    extra: TestOpts = {},
-  ): Promise<WritableTestSource> {
-    const src = restLevelSource(writableOpts(extra));
-    requireWrite(src);
-    await flush();
-    await flush();
-    return src as WritableTestSource;
-  }
-
-  it("all PATCHes succeed: every change applies, agreed events fire per cell", async () => {
-    const src = await readyWritable();
-    const write = src.write;
-
-    const events: ReconcileEvent[] = [];
-    write.onReconcile((e) => events.push(e));
-
-    write.applyChanges([
-      { rowKey: "a", colId: "v", value: 10 },
-      { rowKey: "b", colId: "v", value: 20 },
-    ]);
-    expect(src.state().snapshot.nodes[0].columns.v).toBe(10);
-    expect(src.state().snapshot.nodes[1].columns.v).toBe(20);
-
-    await flush();
-    await flush();
-    expect(events.map((e) => e.kind)).toEqual(["agreed", "agreed"]);
-  });
-
-  it("one PATCH rejects: only that change is rejected; each cell shows the server's value", async () => {
-    const patchCell = vi.fn(
-      async (req: PatchCellRequest): Promise<PatchCellResponse> => {
-        if (req.rowKey === "b") throw new Error("conflict");
-        return { kind: "value", value: req.value };
-      },
-    );
-    const src = await readyWritable({ patchCell });
-    const write = src.write;
-
-    const events: ReconcileEvent[] = [];
-    write.onReconcile((e) => events.push(e));
-
-    write.applyChanges([
-      { rowKey: "a", colId: "v", value: 10 },
-      { rowKey: "b", colId: "v", value: 20 },
-    ]);
-    // Optimistic state visible immediately.
-    expect(src.state().snapshot.nodes[0].columns.v).toBe(10);
-    expect(src.state().snapshot.nodes[1].columns.v).toBe(20);
-
-    await flush();
-    await flush();
-    await flush();
-    // Every cell shows what the server holds: "a" was saved, "b" was not.
-    expect(src.state().snapshot.nodes[0].columns.v).toBe(10);
-    expect(src.state().snapshot.nodes[1].columns.v).toBe(2);
-    expect(events.map((e) => e.kind)).toEqual(["agreed", "rejected"]);
-    expect(events[1]).toEqual(
-      expect.objectContaining({
-        rowKey: "b",
-        reason: "conflict",
-        priorValue: 2,
-      }),
-    );
-  });
-
-  it("patchCells receives the batch in one call", async () => {
-    const patchCells = vi.fn(async (requests: readonly PatchCellRequest[]) =>
-      requests.map((req): PromiseSettledResult<PatchCellResponse> => ({
-        status: "fulfilled",
-        value: { kind: "value", value: req.value },
-      })),
-    );
-    const src = await readyWritable({ patchCell: undefined, patchCells });
-    const events: ReconcileEvent[] = [];
-    src.write.onReconcile((e) => events.push(e));
-
-    src.write.applyChanges([
-      { rowKey: "a", colId: "v", value: 10 },
-      { rowKey: "b", colId: "v", value: 20 },
-    ]);
-    await flush();
-    expect(patchCells).toHaveBeenCalledTimes(1);
-    expect(patchCells.mock.calls[0][0].map((r) => r.rowKey)).toEqual([
-      "a",
-      "b",
-    ]);
-    expect(events.map((e) => e.kind)).toEqual(["agreed", "agreed"]);
-  });
-
-  it("a failed patchCells transaction rejects every change", async () => {
-    const src = await readyWritable({
-      patchCell: undefined,
-      patchCells: async () => {
-        throw new Error("transaction rolled back");
-      },
-    });
-    const events: ReconcileEvent[] = [];
-    src.write.onReconcile((e) => events.push(e));
-
-    src.write.applyChanges([
-      { rowKey: "a", colId: "v", value: 10 },
-      { rowKey: "b", colId: "v", value: 20 },
-    ]);
-    await flush();
-    expect(events.map((e) => e.kind)).toEqual(["rejected", "rejected"]);
-    expect(src.state().snapshot.nodes[0].columns.v).toBe(1);
-    expect(src.state().snapshot.nodes[1].columns.v).toBe(2);
-  });
-
-  it("a patchCells result of the wrong length rejects every change and refetches", async () => {
-    const fetchPage = vi.fn(async () => ({ nodes: fixtureNodes() }));
-    const src = await readyWritable({
-      fetchPage,
-      patchCell: undefined,
-      patchCells: async () => [],
-    });
-    const events: ReconcileEvent[] = [];
-    src.write.onReconcile((e) => events.push(e));
-
-    src.write.applyChanges([
-      { rowKey: "a", colId: "v", value: 10 },
-      { rowKey: "b", colId: "v", value: 20 },
-    ]);
-    await flush();
-    expect(events).toEqual([
-      expect.objectContaining({
-        kind: "rejected",
-        reason: "patchCells returned 0 results for 2 requests",
-      }),
-      expect.objectContaining({ kind: "rejected", rowKey: "b" }),
-    ]);
-    expect(fetchPage).toHaveBeenCalledTimes(2);
-  });
-});
-
-describe("restLevelSource — createNode", () => {
-  async function readyWritable(
-    extra: TestOpts = {},
-  ): Promise<WritableTestSource> {
-    const src = restLevelSource(
-      baseOpts({
-        patchCell: async () => ({ kind: "value", value: 0 }),
-        insertNode: async (req) => req.node,
-        removeNode: async () => {},
-        ...extra,
-      }),
-    );
-    requireWrite(src);
-    await flush();
-    await flush();
-    return src as WritableTestSource;
-  }
-
-  it("waits for the endpoint result before inserting the authoritative node", async () => {
-    const creates: Array<ReturnType<typeof deferred<TreeNode>>> = [];
-    const src = await readyWritable({
-      insertNode: async () => {
-        const d = deferred<TreeNode>();
-        creates.push(d);
-        return d.promise;
-      },
-    });
-    const write = src.write;
-
-    const draft: TreeNode = {
-      rowKey: "draft-d",
-      levelName: "rows",
-      columns: { v: 4 },
-    };
-    const promise = write.createNode(draft);
-    expect(src.state().snapshot.nodes).toHaveLength(3);
-
-    const serverNode = {
-      rowKey: "d",
-      levelName: "rows",
-      columns: { id: "d", v: 40 },
-    };
-    creates[0].resolve(serverNode);
-    await expect(promise).resolves.toEqual({ node: serverNode, atIndex: 3 });
-    await flush();
-
-    expect(src.state().snapshot.nodes).toHaveLength(4);
-    expect(src.state().snapshot.nodes[3]).toStrictEqual(serverNode);
-    expect(src.state().snapshot.nodes[3] === serverNode).toBe(false);
-    serverNode.rowKey = "mutated";
-    serverNode.columns.v = 99;
-    expect(src.state().snapshot.nodes[3].rowKey).toBe("d");
-    expect(src.state().snapshot.nodes[3].columns.v).toBe(40);
-  });
-
-  it("appends default creates at the index visible after each server response", async () => {
-    const creates: Array<ReturnType<typeof deferred<TreeNode>>> = [];
-    const src = await readyWritable({
-      insertNode: async () => {
-        const d = deferred<TreeNode>();
-        creates.push(d);
-        return d.promise;
-      },
-    });
-    const write = src.write;
-
-    const first = write.createNode({
-      rowKey: "d",
-      levelName: "rows",
-      columns: { id: "d", v: 4 },
-    });
-    const second = write.createNode({
-      rowKey: "e",
-      levelName: "rows",
-      columns: { id: "e", v: 5 },
-    });
-
-    const secondServerNode: TreeNode = {
-      rowKey: "e",
-      levelName: "rows",
-      columns: { id: "e", v: 50 },
-    };
-    creates[1].resolve(secondServerNode);
-    await expect(second).resolves.toEqual({
-      node: secondServerNode,
-      atIndex: 3,
-    });
-
-    const firstServerNode: TreeNode = {
-      rowKey: "d",
-      levelName: "rows",
-      columns: { id: "d", v: 40 },
-    };
-    creates[0].resolve(firstServerNode);
-    await expect(first).resolves.toEqual({
-      node: firstServerNode,
-      atIndex: 4,
-    });
-
-    expect(src.state().snapshot.nodes.map((node) => node.columns.id)).toEqual([
-      "a",
-      "b",
-      "c",
-      "e",
-      "d",
-    ]);
-  });
-
-  it("leaves source nodes unchanged when create rejects", async () => {
-    const src = await readyWritable({
-      insertNode: async () => {
-        throw new Error("nope");
-      },
-    });
-    const write = src.write;
-    const before = src.state().snapshot.nodes;
-
-    await expect(
-      write.createNode({
-        rowKey: "draft",
-        levelName: "rows",
-        columns: { v: 4 },
-      }),
-    ).rejects.toThrow("nope");
-
-    expect(src.state().snapshot.nodes).toBe(before);
-  });
-
-  it("validates the create input before calling the endpoint", async () => {
-    const insertNode = vi.fn(
-      async (request: { node: TreeNode }) => request.node,
-    );
-    const src = await readyWritable({ insertNode });
-    const before = src.state().snapshot;
-
-    await expect(
-      src.write.createNode({ rowKey: "", levelName: "rows", columns: {} }),
-    ).rejects.toThrow("TreeNode.rowKey must be non-empty");
-
-    expect(insertNode).not.toHaveBeenCalled();
-    expect(src.state().snapshot).toBe(before);
-  });
-
-  it("rejects a duplicate authoritative create before publication", async () => {
-    const src = await readyWritable({
-      insertNode: async () => ({
-        rowKey: "a",
-        levelName: "rows",
-        columns: { id: "server-a", v: 40 },
-      }),
-    });
-    const before = src.state().snapshot;
-    const subscriber = vi.fn();
-    src.subscribe(subscriber);
-
-    await expect(
-      src.write.createNode({
-        rowKey: "provisional",
-        levelName: "rows",
-        columns: { v: 4 },
-      }),
-    ).rejects.toThrow('duplicate TreeNode.rowKey "a"');
-
-    expect(src.state().snapshot).toBe(before);
-    expect(subscriber).not.toHaveBeenCalled();
-  });
-});
-
-describe("restLevelSource — addSavedNode", () => {
-  async function readyWritable(
-    extra: TestOpts = {},
-  ): Promise<WritableTestSource> {
-    const src = restLevelSource(
-      baseOpts({
-        patchCell: async () => ({ kind: "value", value: 0 }),
-        insertNode: async (req) => req.node,
-        removeNode: async () => {},
-        ...extra,
-      }),
-    );
-    requireWrite(src);
-    await flush();
-    await flush();
-    return src as WritableTestSource;
-  }
-
-  it("adds a saved row to the loaded rows without saving it", async () => {
-    const insertNode = vi.fn(
-      async (request: { node: TreeNode }) => request.node,
-    );
-    const fetchPage = vi.fn(async () => ({ nodes: fixtureNodes() }));
-    const src = await readyWritable({ insertNode, fetchPage });
-    const saved: TreeNode = {
-      rowKey: "z",
-      levelName: "rows",
-      columns: { id: "z", v: 26 },
-    };
-
-    expect(src.write.addSavedNode!(saved, 0)).toEqual({
-      node: saved,
-      atIndex: 0,
-    });
-
-    expect(src.state().snapshot.nodes.map((node) => node.rowKey)).toEqual([
-      "z",
-      "a",
-      "b",
-      "c",
-    ]);
-    expect(insertNode).not.toHaveBeenCalled();
-    expect(fetchPage).toHaveBeenCalledTimes(1);
-
-    // The next read replaces the loaded rows.
-    await src.query!.refetch!();
-    expect(src.state().snapshot.nodes.map((node) => node.rowKey)).toEqual([
-      "a",
-      "b",
-      "c",
-    ]);
-  });
-
-  it("rejects a row that is already loaded", async () => {
-    const src = await readyWritable();
-    const before = src.state().snapshot;
-    expect(() =>
-      src.write.addSavedNode!({
-        rowKey: "a",
-        levelName: "rows",
-        columns: { id: "a", v: 1 },
-      }),
-    ).toThrow('duplicate TreeNode.rowKey "a"');
-    expect(src.state().snapshot).toBe(before);
-  });
-});
-
-describe("restLevelSource — removeNode", () => {
-  async function readyWritable(
-    extra: TestOpts = {},
-  ): Promise<WritableTestSource> {
-    const src = restLevelSource(
-      baseOpts({
-        patchCell: async () => ({ kind: "value", value: 0 }),
-        insertNode: async (req) => req.node,
-        removeNode: async () => {},
-        ...extra,
-      }),
-    );
-    requireWrite(src);
-    await flush();
-    await flush();
-    return src as WritableTestSource;
-  }
-
-  it("keeps rows unchanged while delete is pending and when it rejects", async () => {
-    const deletion = deferred<void>();
-    const src = await readyWritable({
-      removeNode: async () => deletion.promise,
-    });
-    const write = src.write;
-    const before = src.state().snapshot;
-    const subscriber = vi.fn();
-    src.subscribe(subscriber);
-
-    const removal = write.removeNode("b");
-    expect(src.state().snapshot).toBe(before);
-    expect(subscriber).not.toHaveBeenCalled();
-
-    deletion.reject(new Error("delete denied"));
-    await expect(removal).rejects.toThrow("delete denied");
-    expect(src.state().snapshot).toBe(before);
-    expect(src.state().snapshot.nodes.map((node) => node.rowKey)).toEqual([
-      "a",
-      "b",
-      "c",
-    ]);
-    expect(subscriber).not.toHaveBeenCalled();
-  });
-
-  it("removes from the latest nodes after the endpoint succeeds", async () => {
-    const deletion = deferred<void>();
-    let fetchCount = 0;
-    const src = await readyWritable({
-      fetchPage: async () => {
-        fetchCount += 1;
-        return fetchCount === 1
-          ? { nodes: fixtureNodes() }
-          : {
-              nodes: [
-                ...fixtureNodes(),
-                { rowKey: "d", levelName: "rows", columns: { id: "d", v: 4 } },
-              ],
-            };
-      },
-      removeNode: async () => deletion.promise,
-    });
-
-    const removal = src.write.removeNode("b");
-    expect(src.state().snapshot.nodes.map((node) => node.rowKey)).toEqual([
-      "a",
-      "b",
-      "c",
-    ]);
-
-    await src.query!.refetch!();
-    deletion.resolve(undefined);
-    await removal;
-
-    expect(src.state().snapshot.nodes.map((node) => node.rowKey)).toEqual([
-      "a",
-      "c",
-      "d",
-    ]);
-  });
-
-  it("treats a successful delete as a no-op when a refresh already removed the row", async () => {
-    const deletion = deferred<void>();
-    let fetchCount = 0;
-    const src = await readyWritable({
-      fetchPage: async () => {
-        fetchCount += 1;
-        return fetchCount === 1
-          ? { nodes: fixtureNodes() }
-          : { nodes: fixtureNodes().filter((node) => node.rowKey !== "b") };
-      },
-      removeNode: async () => deletion.promise,
-    });
-
-    const removal = src.write.removeNode("b");
-    await src.query!.refetch!();
-    const refreshed = src.state().snapshot;
-    const subscriber = vi.fn();
-    src.subscribe(subscriber);
-
-    deletion.resolve(undefined);
-    await removal;
-
-    expect(src.state().snapshot).toBe(refreshed);
-    expect(subscriber).not.toHaveBeenCalled();
+    s.write.edit([{ rowKey: "a", colId: "v", value: 10 }]);
+    s.write.edit([{ rowKey: "a", colId: "v", value: 20 }]);
+    while (s.writes.length > 0) {
+      s.writes.shift()!();
+      await flush();
+    }
+    for (let i = 0; i < 10; i++) {
+      void s.src.query!.refetch!();
+      await flush();
+    }
+    expect(s.src.state().snapshot.cellWrites).toBeUndefined();
+    expect(s.src.state().snapshot.nodes[0].columns.v).toBe(20);
   });
 });
 
@@ -1652,5 +1437,18 @@ describe("restLevelSource — dispose", () => {
     await flush();
 
     expect(sub).not.toHaveBeenCalled();
+  });
+
+  it("dispose drops the changes not sent and rejects their promises at once", async () => {
+    const s = await readyServer();
+    s.write.edit([{ rowKey: "a", colId: "v", value: 10 }]);
+    const created = s.create(node("n"));
+    expect(s.data.hasUnsavedWork!()).toBe(true);
+    s.dispose();
+    await expect(created).rejects.toBeInstanceOf(DataSourceClosedError);
+    // Only the request already out reached the server.
+    await s.answer(0, [ok()]);
+    expect(s.commits).toHaveLength(1);
+    expect(s.events).toEqual([]);
   });
 });

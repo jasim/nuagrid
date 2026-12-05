@@ -12,22 +12,30 @@ export function formatText(value: unknown): string {
   return String(value);
 }
 
+// One formatter per style, made on first use. Constructing an
+// `Intl.NumberFormat` costs far more than formatting with one, and these run
+// for every cell drawn and, under virtualization, for every value of a
+// content-sized column (r3-finish, T4).
+let numberFormat: Intl.NumberFormat | null = null;
+let currencyFormat: Intl.NumberFormat | null = null;
+let percentFormat: Intl.NumberFormat | null = null;
+
 export function formatNumber(value: unknown): string {
   if (value === null || value === undefined || value === "") return "";
   const number = finiteNumericValue(value);
   return number === null
     ? String(value)
-    : new Intl.NumberFormat().format(number);
+    : (numberFormat ??= new Intl.NumberFormat()).format(number);
 }
 
 export function formatCurrency(value: unknown): string {
   if (value === null || value === undefined || value === "") return "";
   const number = finiteNumericValue(value);
   return number !== null
-    ? new Intl.NumberFormat(undefined, {
+    ? (currencyFormat ??= new Intl.NumberFormat(undefined, {
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
-      }).format(number)
+      })).format(number)
     : String(value);
 }
 
@@ -35,10 +43,10 @@ export function formatPercentage(value: unknown): string {
   if (value === null || value === undefined || value === "") return "";
   const number = finiteNumericValue(value);
   return number !== null
-    ? new Intl.NumberFormat(undefined, {
+    ? (percentFormat ??= new Intl.NumberFormat(undefined, {
         style: "percent",
         maximumFractionDigits: 2,
-      }).format(number)
+      })).format(number)
     : String(value);
 }
 

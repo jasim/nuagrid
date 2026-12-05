@@ -26,7 +26,14 @@ Available datasets:
 - `large`
 - `wideFlat`
 - `deepTree`
+- `manyExpanded` (1,000 root rows, the first 200 expanded: 201 registered
+  levels; interaction benches act on the root level)
 - `all`
+
+The attached subscribers include a viewport of per-cell controller
+subscriptions and one effects subscriber per level, as a mounted grid has.
+Baselines recorded before these were added (with `manyExpanded`) are not
+comparable.
 
 Available benchmarks:
 

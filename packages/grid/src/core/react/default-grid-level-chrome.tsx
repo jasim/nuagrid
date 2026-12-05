@@ -3,6 +3,8 @@ import { EmptyLevel } from "./EmptyLevel";
 import { LevelStatusBand } from "./LevelStatusBand";
 
 export const defaultGridLevelChrome: GridLevelChrome = {
-  renderStatus: ({ path }) => <LevelStatusBand path={path} />,
+  renderStatus: ({ path, retry }) => (
+    <LevelStatusBand path={path} retry={retry} />
+  ),
   renderEmpty: ({ path }) => <EmptyLevel path={path} />,
 };

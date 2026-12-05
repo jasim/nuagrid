@@ -9,6 +9,7 @@ export type {
   GridLevelChildLevels,
   GridLevelRuntime,
   GridLevelTree,
+  GridLevelGroups,
 } from "./grid-level-runtime";
 export type { RowOperationTarget, RowRemovalResult } from "./row-operations";
 export type { GridActiveRow } from "./grid-active-row";

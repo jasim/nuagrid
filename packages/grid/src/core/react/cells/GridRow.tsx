@@ -1,4 +1,11 @@
-import { createContext, memo, useContext, type ReactNode } from "react";
+import {
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useRef,
+  type ReactNode,
+} from "react";
 import type { ColId, GridPath, RowId } from "../../types/identity";
 import type { RowInteractionStatus } from "../../types/row-selection";
 import type {
@@ -8,17 +15,18 @@ import type {
 } from "../../types/schema";
 import { cardRoleOf } from "../../types/presentation";
 import { capabilitiesFor } from "../../types/capabilities";
-import { rowSelectionGestureFromModifiers } from "../../interaction/key-handling";
 import { treeFactsOf } from "../../types/level-row";
 import { useDisplayedRow, useGridRuntime } from "../GridRuntimeProvider";
 import type { GridPresentation } from "../Grid";
 import {
-  eventTargetIsWithin,
+  eventIsShellGesture,
   gridRowIdentityAttrs,
 } from "../internal/dom-targets";
 import { GridDataCell } from "./GridDataCell";
 import { EmptyRowHeaderCell } from "./RowHeaderCell";
-import { runtimeInternalsFor } from "../../runtime/runtime";
+import { controllerFor } from "../../runtime/runtime-controls";
+import { useColumnLayout } from "../column-layout";
+import { keepFocusInLevelOnRowUnmount } from "../internal/level-roots";
 
 // A host's row attributes live under `data-app-`, so a host key can never
 // replace one of the grid's own attributes. A key is lowercase letters,
@@ -82,9 +90,15 @@ export const GridRow = memo(function GridRow({
   rowHeaderColumn: RowHeaderColumn;
 }) {
   const runtime = useGridRuntime();
-  const internals = runtimeInternalsFor(runtime);
-  const controller = internals.controllerFor(path);
+  const controller = controllerFor(runtime, path);
   const row = useDisplayedRow(path, rowId);
+  // Frozen columns and the column window (null on levels with neither).
+  const columnLayout = useColumnLayout();
+  // A windowed level re-renders every mounted row when the column window
+  // moves. Its cells are memoized so the cells that stay mounted skip that
+  // render; only the columns entering the window render. A level without a
+  // window keeps the plain cell, so its render counts are as before.
+  const Cell = columnLayout?.windowed ? WindowedGridDataCell : GridDataCell;
   const { active, selected } =
     rowChromeStateFromInteractionStatus(rowInteractionStatus);
   const tree = treeFactsOf(row);
@@ -92,9 +106,25 @@ export const GridRow = memo(function GridRow({
     rowAttributes && row.kind === "data"
       ? appRowAttrs(rowAttributes(row))
       : undefined;
+  // A row that leaves the page with DOM focus inside it hands focus to its
+  // level (internal/level-roots.ts). The ref detaches while the row's DOM is
+  // still attached and focused. It detaches on unmount only, so a re-render
+  // under a new runtime never moves focus; the cleanup reads the runtime and
+  // path of the row's last render. StrictMode's detach and re-attach of a
+  // newly mounted row is left alone (dev only).
+  const latest = useRef({ runtime, path });
+  latest.current = { runtime, path };
+  const rowRef = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    return () => {
+      const { runtime, path } = latest.current;
+      keepFocusInLevelOnRowUnmount(runtime, path, node);
+    };
+  }, []);
 
   return (
     <div
+      ref={rowRef}
       {...appAttrs}
       {...gridRowIdentityAttrs(row.id)}
       data-row-kind={row.kind}
@@ -116,33 +146,28 @@ export const GridRow = memo(function GridRow({
       aria-selected={selected ? true : undefined}
       role="row"
       onMouseDown={(event) => {
-        // Without this check, pressing a button in a dialog opened by this row
-        // moves the row cursor and returns focus to the grid.
-        if (!eventTargetIsWithin(event.target, event.currentTarget)) return;
-        if (event.button !== 0) return;
-        if (runtime.interaction.mode !== "row-list") return;
-        if (!row.rowSelectable) return;
-        event.preventDefault();
-        // In row-list mode, row click owns the row cursor. In cell-grid mode,
-        // cell click owns the cell cursor instead, so this row shell stays out
-        // of the cell interaction path.
-        const target = { path, rowId: row.id };
-        const gesture = rowSelectionGestureFromModifiers(event);
-        if (gesture === "extend") {
-          internals.cursorManager.extendRowSelectionToCursor(target);
-        } else {
-          // The cursor moves before a toggle, so a following Shift-click
-          // extends from the toggled row. The toggle command decides whether
-          // the configuration has a stored selection to change.
-          internals.cursorManager.moveRowCursorTo(target);
-          if (gesture === "toggle")
-            runtime.level(path).toggleRowSelection(row.id);
+        // Without this check, pressing a button in a dialog opened by this row,
+        // or a control in the row that handles its own input, moves the row
+        // cursor and returns focus to the grid.
+        if (!eventIsShellGesture(event.target, event.currentTarget)) return;
+        if (
+          controller.handleRowPointer(row.id, {
+            gesture: "press",
+            button: event.button,
+            altKey: event.altKey,
+            ctrlKey: event.ctrlKey,
+            metaKey: event.metaKey,
+            shiftKey: event.shiftKey,
+          })
+        ) {
+          event.preventDefault();
         }
       }}
       onClick={(event) => {
-        // Without this check, clicking inside a dialog opened by this row also
-        // activates the row.
-        if (!eventTargetIsWithin(event.target, event.currentTarget)) return;
+        // Without this check, clicking inside a dialog opened by this row, or
+        // a control in the row such as its selection checkbox, also activates
+        // the row.
+        if (!eventIsShellGesture(event.target, event.currentTarget)) return;
         controller.handleRowPointer(row.id, {
           gesture: "click",
           button: event.button,
@@ -154,8 +179,9 @@ export const GridRow = memo(function GridRow({
       }}
       onDoubleClick={(event) => {
         // Without this check, double-clicking inside a dialog opened by this
-        // row also runs the row's double-click action.
-        if (!eventTargetIsWithin(event.target, event.currentTarget)) return;
+        // row, or a control in the row, also runs the row's double-click
+        // action.
+        if (!eventIsShellGesture(event.target, event.currentTarget)) return;
         controller.handleRowPointer(row.id, {
           gesture: "doubleClick",
           button: event.button,
@@ -172,17 +198,17 @@ export const GridRow = memo(function GridRow({
             row={row}
             path={path}
             selected={selected}
-            presentation={presentation}
+            placement={columnLayout?.gutter}
           />
         ) : null}
-        {schema.map((col) => (
+        {(columnLayout?.mounted ?? schema).map((col) => (
           <RowCellSlot
             key={col.id}
             column={col}
             value={row.columns[col.id]}
             presentation={presentation}
           >
-            <GridDataCell
+            <Cell
               row={row}
               column={col}
               path={path}
@@ -192,6 +218,7 @@ export const GridRow = memo(function GridRow({
                 typeof rowHeaderColumn === "object" &&
                 rowHeaderColumn.column === col.id
               }
+              placement={columnLayout?.placement.get(col.id)}
             />
           </RowCellSlot>
         ))}
@@ -199,6 +226,8 @@ export const GridRow = memo(function GridRow({
     </div>
   );
 });
+
+const WindowedGridDataCell = memo(GridDataCell);
 
 function RowCellSlot({
   column,

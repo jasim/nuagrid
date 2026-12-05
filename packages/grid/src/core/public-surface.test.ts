@@ -24,12 +24,6 @@ type ActiveRowFor<Kind extends GridActiveRow["row"]["kind"]> = Extract<
   { row: { kind: Kind } }
 >;
 
-const publicCellActivationGesture: CellActivationGesture = "doubleClick";
-const publicCellActivationTrigger: CellActivationTrigger = {
-  kind: "pointer",
-  gesture: publicCellActivationGesture,
-};
-
 const runtimeSchema: GridSchema = {
   rootLevel: "rows",
   levels: {
@@ -105,10 +99,13 @@ describe("grid public surface", () => {
     >().toEqualTypeOf<"phantom">();
   });
   it("retains the public cell activation type names", () => {
-    expect(publicCellActivationTrigger).toEqual({
-      kind: "pointer",
-      gesture: "doubleClick",
-    });
+    expectTypeOf<CellActivationGesture>().toEqualTypeOf<
+      "enter" | "space" | "click" | "doubleClick"
+    >();
+    expectTypeOf<CellActivationTrigger>().toEqualTypeOf<
+      | { readonly kind: "keyboard"; readonly gesture: "enter" | "space" }
+      | { readonly kind: "pointer"; readonly gesture: "click" | "doubleClick" }
+    >();
   });
   it("does not export removed internal grid APIs", async () => {
     const mod = (await import("./index")) as Record<string, unknown>;
@@ -141,6 +138,7 @@ describe("grid public surface", () => {
     expect(mod).not.toHaveProperty("useCommittedDisposableResource");
     expect(mod).not.toHaveProperty("useGridRuntimeResource");
     expect(typeof mod.restLevelSource).toBe("function");
+    expect(typeof mod.commitEach).toBe("function");
     expect(typeof mod.inMemoryLevelSource).toBe("function");
     expect(typeof mod.inMemoryReadonlyLevelSource).toBe("function");
     expect(typeof mod.useLevelSourceState).toBe("function");
@@ -153,7 +151,9 @@ describe("grid public surface", () => {
     expect(Object.keys(runtime).sort()).toEqual([
       "activeRow",
       "dispose",
+      "hasUnsavedWork",
       "interaction",
+      "isDisposed",
       "level",
       "on",
       "registeredLevels",
@@ -176,10 +176,10 @@ describe("grid public surface", () => {
 
     expect(typeof mod.controllerFor).toBe("function");
     expect(typeof mod.cursorManagerFor).toBe("function");
-    expect(typeof mod.createPhantomChannel).toBe("function");
     expect(mod).not.toHaveProperty("runtimeInternalsFor");
     expect(mod).not.toHaveProperty("createGridCoordinator");
     expect(mod).not.toHaveProperty("createPhantomRowLifecycle");
+    expect(mod).not.toHaveProperty("createPhantomChannel");
     expect(mod).not.toHaveProperty("cellActivationFor");
     expect(mod).not.toHaveProperty("materializedChildren");
     expect(mod).not.toHaveProperty("planCursorContinuationForRowRemoval");

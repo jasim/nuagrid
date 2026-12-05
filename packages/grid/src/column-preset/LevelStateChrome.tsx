@@ -1,15 +1,22 @@
 import type { GridPath } from "../core/types/identity";
 import { decomposePath } from "../core/types/identity";
 import { shouldRenderEmpty } from "../core/react/EmptyLevel";
+import type { GridStatusContext } from "../core/react/GridLevel";
 import { levelStatusBandModel } from "../core/react/LevelStatusBand";
 import {
+  useDisplayedRowSequence,
   useGridRuntime,
   useLevelSourceState,
-  usePhantoms,
 } from "../core/react/GridRuntimeProvider";
 import styles from "./column-preset.module.css";
 
-export function PresetLevelStatusBand({ path }: { path: GridPath }) {
+export function PresetLevelStatusBand({
+  path,
+  retry,
+}: {
+  path: GridPath;
+  retry: GridStatusContext["retry"];
+}) {
   const runtime = useGridRuntime();
   const level = runtime.level(path);
   const state = useLevelSourceState(path);
@@ -59,7 +66,7 @@ export function PresetLevelStatusBand({ path }: { path: GridPath }) {
         type="button"
         data-grid-part="level-status-retry"
         onClick={() => {
-          void level.data.query?.refetch?.();
+          void retry?.();
         }}
       >
         Retry
@@ -72,8 +79,8 @@ export function PresetEmptyLevel({ path }: { path: GridPath }) {
   const runtime = useGridRuntime();
   const level = runtime.level(path);
   const state = useLevelSourceState(path);
-  const phantoms = usePhantoms(path);
-  if (!shouldRenderEmpty(state, phantoms.length)) return null;
+  const displayed = useDisplayedRowSequence(path);
+  if (!shouldRenderEmpty(state, displayed.rows.length)) return null;
   const levelName = level.schema.name;
 
   return (

@@ -5,6 +5,7 @@ import type {
   TreeNode,
   TreeRowFacts,
 } from "../types/level-row";
+import type { GroupRowFacts } from "../types/group";
 
 // ProtoRow is the intermediate shape carried through pipeline stages.
 // It mirrors LevelRow but carries `rowKey` instead of the final `id: RowId`;
@@ -53,6 +54,13 @@ export type ProtoRow =
       readonly columns: Readonly<Record<ColId, unknown>>;
       readonly source: PhantomRow;
       readonly tree?: TreeRowFacts;
+    }
+  | {
+      readonly kind: "group";
+      readonly rowKey: RowKey;
+      readonly columns: Readonly<Record<ColId, unknown>>;
+      readonly group: GroupRowFacts;
+      readonly tree: TreeRowFacts;
     };
 
 // Sort is the only per-column concern the grid takes a position on: a

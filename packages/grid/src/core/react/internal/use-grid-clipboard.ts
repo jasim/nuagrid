@@ -1,6 +1,7 @@
 import { useEffect, type RefObject } from "react";
 import type { GridRuntime } from "../../runtime/runtime";
 import type { GridPath } from "../../types/identity";
+import type { GridPresentation } from "../../types/presentation";
 import { parseClipboardTable, serializeGridCopyTargetToTsv } from "../../copy";
 import { resolveGridCopyTargetFromActiveCell } from "../../copy/target";
 
@@ -21,6 +22,7 @@ export function useGridClipboard(
   containerRef: RefObject<HTMLDivElement | null>,
   runtime: GridRuntime,
   path: GridPath,
+  presentation: GridPresentation,
 ): void {
   useEffect(() => {
     const root = containerRef.current;
@@ -29,7 +31,7 @@ export function useGridClipboard(
 
     function onCopy(event: ClipboardEvent) {
       if (event.target !== root) return;
-      const target = resolveGridCopyTargetFromActiveCell(runtime);
+      const target = resolveGridCopyTargetFromActiveCell(runtime, presentation);
       if (!target || target.path !== path) return;
       event.preventDefault();
       const text = serializeGridCopyTargetToTsv(runtime, target, {
@@ -43,7 +45,7 @@ export function useGridClipboard(
       const text = event.clipboardData?.getData("text/plain");
       if (!text) return;
       event.preventDefault();
-      runtime.level(path).pasteCells(parseClipboardTable(text));
+      runtime.level(path).pasteCells(parseClipboardTable(text), presentation);
     }
 
     root.addEventListener("copy", onCopy);
@@ -52,7 +54,7 @@ export function useGridClipboard(
       root.removeEventListener("copy", onCopy);
       root.removeEventListener("paste", onPaste);
     };
-  }, [containerRef, runtime, path]);
+  }, [containerRef, runtime, path, presentation]);
 }
 
 // A column's copy behaviour may load labels before the text is ready, so the

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { makeRowId, rootPath } from "../types/identity";
+import { initialExpansion } from "../types/expansion";
+import { makeLevelRowId, makeRowId, rootPath } from "../types/identity";
+import { groupRowKey } from "../types/group";
 import type { LevelSchema } from "../types/schema";
 import type { LevelSnapshot } from "../data-sources/types";
 import type {
@@ -9,7 +11,6 @@ import type {
   PhantomRow,
 } from "../types/level-row";
 import { buildDataRows } from "../pipeline/stages/build-data";
-import { withRollup } from "../pipeline/stages/with-rollup";
 import { withFooters } from "../pipeline/stages/with-footers";
 import { withPhantoms } from "../pipeline/stages/with-phantoms";
 import { withSort } from "../pipeline/stages/with-sort";
@@ -17,6 +18,7 @@ import { withRowIds } from "../pipeline/stages/with-row-ids";
 import { buildDisplayed } from "../pipeline/stages/build-displayed";
 import { deriveDisplayedRowsState } from ".";
 import type { DisplayedRowsInput } from ".";
+import { displayedRowById } from "../types/level-row";
 
 function phantom(rowKey: string): PhantomRow {
   return { rowKey, columns: {}, state: { kind: "editing" } };
@@ -82,6 +84,7 @@ function makeSnapshot(
 ): LevelSnapshot {
   return {
     nodes: args.nodes ?? nodes,
+    epoch: 1,
     ...(args.footerRows ? { footerRows: args.footerRows } : {}),
   };
 }
@@ -98,7 +101,7 @@ function makeInput(
     schema: args.schema ?? makeSchema(),
     sourceSnapshot: args.snapshot ?? makeSnapshot(),
     phantomRows: args.phantomRows ?? [],
-    viewState: {},
+    viewState: { expansion: initialExpansion(true) },
   };
 }
 
@@ -130,8 +133,8 @@ describe("buildDataRows", () => {
   });
 });
 
-describe("withRollup", () => {
-  it("inserts a rollup row after each data row carrying sourceSnapshot.rollup", () => {
+describe("buildDataRows rollups", () => {
+  it("puts a rollup row after each data row carrying rollup values", () => {
     const withRollupNodes: TreeNode[] = [
       {
         rowKey: "a",
@@ -141,15 +144,9 @@ describe("withRollup", () => {
       },
       { rowKey: "b", levelName: "x", columns: { id: "b", qty: 2 } },
     ];
-    const protos = buildDataRows(withRollupNodes, opts);
-    const rolled = withRollup(protos);
+    const rolled = buildDataRows(withRollupNodes, opts);
     expect(rolled.map((r) => r.kind)).toEqual(["data", "rollup", "data"]);
     expect(rolled[1].rowKey).toBe("a");
-  });
-
-  it("returns the same array reference when nothing rolls up", () => {
-    const protos = buildDataRows(nodes, opts);
-    expect(withRollup(protos)).toBe(protos);
   });
 });
 
@@ -275,8 +272,7 @@ describe("withSort", () => {
       },
       { rowKey: "b", levelName: "x", columns: { id: "b", qty: 1 } },
     ];
-    const a = buildDataRows(withRollupNodes, opts);
-    const b = withRollup(a);
+    const b = buildDataRows(withRollupNodes, opts);
     const out = withSort(b, [{ colId: "qty", direction: "asc" }], cols);
     expect(out.map((r) => r.kind)).toEqual(["data", "data", "rollup"]);
     expect(out[1].rowKey).toBe("a");
@@ -292,7 +288,7 @@ describe("withRowIds + buildDisplayed", () => {
     expect(rows[0].id).toBe(makeRowId(path, "a"));
     const displayed = buildDisplayed(rows);
     expect(displayed.rowIndexById.get(makeRowId(path, "b"))).toBe(1);
-    expect(displayed.rowById.get(makeRowId(path, "c"))?.kind).toBe("data");
+    expect(displayedRowById(displayed, makeRowId(path, "c"))?.kind).toBe("data");
   });
 });
 
@@ -422,9 +418,9 @@ describe("deriveDisplayedRowsState row sequence", () => {
 
     expect(second.displayedRowSequence).toBe(first.displayedRowSequence);
     expect(
-      second.displayedRows.rowById.get(makeRowId(rootPath("root"), "a")),
+      displayedRowById(second.displayedRows, makeRowId(rootPath("root"), "a")),
     ).not.toBe(
-      first.displayedRows.rowById.get(makeRowId(rootPath("root"), "a")),
+      displayedRowById(first.displayedRows, makeRowId(rootPath("root"), "a")),
     );
   });
 
@@ -471,5 +467,64 @@ describe("deriveDisplayedRowsState row sequence", () => {
 
     expect(second).toBe(first);
     expect(second.displayedRowSequence).toBe(first.displayedRowSequence);
+  });
+});
+
+describe("deriveDisplayedRowsState expansion", () => {
+  const ids = (state: ReturnType<typeof deriveDisplayedRowsState>) =>
+    state.displayedRows.rows.map((row) => row.id);
+  const id = (key: string) => makeRowId(rootPath("root"), key);
+
+  it("collapses a tree level by its view state, not the schema's default", () => {
+    const treeNodes: TreeNode[] = [
+      { rowKey: "a", levelName: "root", columns: { id: "a", parent: null } },
+      { rowKey: "b", levelName: "root", columns: { id: "b", parent: "a" } },
+    ];
+    // The schema leaves `defaultExpanded` to its tree default, expanded.
+    const input: DisplayedRowsInput = {
+      ...makeInput({ snapshot: makeSnapshot({ nodes: treeNodes }) }),
+      schema: { ...makeSchema(), tree: { parentKeyField: "parent" } },
+    };
+    expect(ids(deriveDisplayedRowsState(input))).toEqual([id("a"), id("b")]);
+    expect(
+      ids(
+        deriveDisplayedRowsState({
+          ...input,
+          viewState: { expansion: initialExpansion(false) },
+        }),
+      ),
+    ).toEqual([id("a")]);
+  });
+
+  it("collapses a grouped level by its view state, not the schema's default", () => {
+    const group = makeLevelRowId(rootPath("root"), "group", groupRowKey(["x"]));
+    const input: DisplayedRowsInput = {
+      ...makeInput({
+        snapshot: {
+          nodes,
+          epoch: 1,
+          grouping: {
+            by: ["name"],
+            groups: [
+              {
+                key: "x",
+                label: "x",
+                count: 3,
+                aggregates: {},
+                rowKeys: ["a", "b", "c"],
+              },
+            ],
+          },
+        },
+      }),
+      // The schema asks for collapsed groups; the view state expands them.
+      schema: { ...makeSchema(), grouping: { defaultExpanded: false } },
+    };
+    expect(ids(deriveDisplayedRowsState(input))).toEqual([
+      group,
+      id("a"),
+      id("b"),
+      id("c"),
+    ]);
   });
 });

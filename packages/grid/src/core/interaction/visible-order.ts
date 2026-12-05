@@ -1,11 +1,11 @@
 // Visible-order — the lazy view over runtime + coordinator state that
 // names "what comes next under the cursor."
 //
-// Render and navigation must agree on order. Render reads
-// `displayed.rows` + `coordinator.expansion` + `runtime.materializedChildren`
-// to interleave the DOM (see GridLevel.tsx). Navigation reads exactly
-// the same inputs through this module. There is no cached projection,
-// no `VisibleTree`, no store — every call walks the live state.
+// Render and navigation must agree on order. Render reads `displayed.rows`
+// and the child levels shown under each row (`runtime.shownChildLevels`, the
+// public `childLevels.shown()`) to interleave the DOM (see GridLevel.tsx).
+// Navigation reads exactly the same inputs through this module. There is no
+// `VisibleTree` and no store of its own — every call walks the live state.
 //
 // The module exposes two orthogonal motion primitives. Row motion
 // crosses levels; column motion stays within a path. Compound keystrokes
@@ -23,14 +23,17 @@ import {
   type GridPresentation,
 } from "../types/presentation";
 import type { CellCursor, ColId, GridPath, RowId } from "../types/identity";
+import { hasLoaded } from "../data-sources/types";
 import { makeRowId, rootPath, rowKeyOfRowId } from "../types/identity";
-import type { LevelRow, LevelRowKind } from "../types/level-row";
+import type { LevelRowKind } from "../types/level-row";
+import {
+  canHoldCellCursor,
+  canHoldRowCursor,
+} from "../types/level-row-traversal";
 import type { RowCursor } from "../types/row-selection";
-import type { RowCapabilities } from "../types/capabilities";
+import { capabilitiesFor, type RowCapabilities } from "../types/capabilities";
 import type { ColPolicy, RowDirection } from "../types/action";
 import type { RuntimeKernel } from "../runtime/runtime";
-import type { GridCoordinatorPublic } from "./coordinator";
-import { isRowExpanded } from "../types/expansion";
 
 export type { ColPolicy, RowDirection } from "../types/action";
 
@@ -49,27 +52,26 @@ export type RowNavigationResult = {
 
 type CapabilitiesFn = (kind: LevelRowKind) => RowCapabilities;
 
-// One step of the visible sequence: a focusable row at a path. Loading
-// or errored child levels render but do not contribute steps; non-focusable
+// One step of the visible sequence: a focusable row at a path. Child levels
+// that have not loaded yet render only a status band and contribute no steps; non-focusable
 // rows (footer, etc.) likewise render but step through.
 type RowStep = { path: GridPath; rowId: RowId };
 
 // Lazy walk over the live tree. Yields every row in display order, then
-// recurses into each expanded row's materialized children whose source
-// is `ready`. Non-focusable rows are yielded too — the caller filters
+// recurses into the child levels shown under it whose source has loaded (the
+// same rule that mounts a nested grid, so a refreshing level's rows stay
+// reachable). Non-focusable rows are yielded too — the caller filters
 // per its own rule (cursor motion skips them; index lookup needs them).
 export function* visibleRows(
   runtime: RuntimeKernel,
-  coordinator: GridCoordinatorPublic,
   path: GridPath,
 ): Generator<RowStep> {
-  const expansion = coordinator.expansionAt(path);
+  const shown = runtime.shownChildLevels(path);
   for (const row of runtime.displayedRowsFor(path).rows) {
     yield { path, rowId: row.id };
-    if (!isRowExpanded(expansion, row.id)) continue;
-    for (const cp of runtime.materializedChildren(path, row.id)) {
-      if (runtime.sourceStateFor(cp).status !== "ready") continue;
-      yield* visibleRows(runtime, coordinator, cp);
+    for (const child of shown.get(row.id) ?? []) {
+      if (!hasLoaded(runtime.sourceStateFor(child.path))) continue;
+      yield* visibleRows(runtime, child.path);
     }
   }
 }
@@ -78,34 +80,13 @@ function rootPathOf(runtime: RuntimeKernel): GridPath {
   return rootPath(runtime.schemaTopology.rootLevelName);
 }
 
-function getRow(runtime: RuntimeKernel, step: RowStep): LevelRow | undefined {
-  return runtime.displayedRowsFor(step.path).rowById.get(step.rowId);
-}
-
-function isFocusable(
-  runtime: RuntimeKernel,
-  step: RowStep,
-  capabilities: CapabilitiesFn,
-): boolean {
-  const row = getRow(runtime, step);
-  if (!row) return false;
-  return capabilities(row.kind).focusable;
-}
-
-function isRowSelectable(runtime: RuntimeKernel, step: RowStep): boolean {
-  return getRow(runtime, step)?.rowSelectable === true;
-}
-
 // Materialize the visible sequence. The traversal is O(visible rows
 // walked). For today's data sizes and keystroke cadence this is cheap;
 // if a profile shows hot, the call site can swap in an iterator-based
 // walk that short-circuits at the target. Persisting state would re-
 // introduce the divergence this module exists to prevent.
-function collect(
-  runtime: RuntimeKernel,
-  coordinator: GridCoordinatorPublic,
-): RowStep[] {
-  return Array.from(visibleRows(runtime, coordinator, rootPathOf(runtime)));
+function collect(runtime: RuntimeKernel): RowStep[] {
+  return Array.from(visibleRows(runtime, rootPathOf(runtime)));
 }
 
 function indexOfStep(steps: RowStep[], path: GridPath, rowId: RowId): number {
@@ -126,7 +107,10 @@ function nextFocusableStep(
   capabilities: CapabilitiesFn,
 ): RowStep | null {
   for (let i = fromIndex + step; i >= 0 && i < steps.length; i += step) {
-    if (isFocusable(runtime, steps[i], capabilities)) return steps[i];
+    const s = steps[i];
+    if (canHoldCellCursor(runtime.displayedRowsFor(s.path), s.rowId, capabilities)) {
+      return s;
+    }
   }
   return null;
 }
@@ -258,20 +242,19 @@ export type NextVisibleRowDeps = {
   presentation: GridPresentation;
 };
 
-// Cross-level row motion. The runtime and coordinator are read directly
-// (no synthetic context object) — every input the walk needs already lives
-// on those two surfaces. `colPolicy` chooses the column on landing; the
-// dispatch layer never second-guesses the result.
+// Cross-level row motion. The runtime is read directly (no synthetic context
+// object) — every input the walk needs already lives on it. `colPolicy`
+// chooses the column on landing; the dispatch layer never second-guesses the
+// result.
 export function resolveVisibleRowNavigation(
   runtime: RuntimeKernel,
-  coordinator: GridCoordinatorPublic,
   from: CellCursor,
   dir: RowDirection,
   colPolicy: ColPolicy,
   deps: NextVisibleRowDeps,
 ): CellRowNavigationResult {
   const { capabilitiesFor, presentation } = deps;
-  const steps = collect(runtime, coordinator);
+  const steps = collect(runtime);
   const idx = indexOfStep(steps, from.path, from.rowId);
 
   let target: RowStep | null;
@@ -291,7 +274,11 @@ export function resolveVisibleRowNavigation(
   } else {
     if (idx < 0) return { target: null, overflow: null };
     overflow = deltaOverflow(steps, idx, dir.delta, (step) =>
-      isFocusable(runtime, step, capabilitiesFor),
+      canHoldCellCursor(
+        runtime.displayedRowsFor(step.path),
+        step.rowId,
+        capabilitiesFor,
+      ),
     );
     if (overflow) return { target: null, overflow };
     target = deltaHop(steps, idx, dir.delta, runtime, capabilitiesFor);
@@ -309,11 +296,10 @@ export function resolveVisibleRowNavigation(
 
 export function resolveRowSelectableNavigation(
   runtime: RuntimeKernel,
-  coordinator: GridCoordinatorPublic,
   from: RowCursor,
   direction: "up" | "down" | "first" | "last" | { delta: number },
 ): RowNavigationResult {
-  const steps = collect(runtime, coordinator);
+  const steps = collect(runtime);
   const idx = indexOfStep(steps, from.path, from.rowId);
   let target: RowStep | null;
   let overflow: NavigationOverflow | null = null;
@@ -332,7 +318,11 @@ export function resolveRowSelectableNavigation(
   } else {
     if (idx < 0) return { target: null, overflow: null };
     overflow = deltaOverflow(steps, idx, direction.delta, (step) =>
-      isRowSelectable(runtime, step),
+      canHoldRowCursor(
+        runtime.displayedRowsFor(step.path),
+        step.rowId,
+        capabilitiesFor,
+      ),
     );
     if (overflow) return { target: null, overflow };
     target = rowDeltaHop(steps, idx, direction.delta, runtime);
@@ -351,7 +341,12 @@ function nextRowSelectableStep(
   runtime: RuntimeKernel,
 ): RowStep | null {
   for (let i = fromIndex + step; i >= 0 && i < steps.length; i += step) {
-    if (isRowSelectable(runtime, steps[i])) return steps[i];
+    const s = steps[i];
+    if (
+      canHoldRowCursor(runtime.displayedRowsFor(s.path), s.rowId, capabilitiesFor)
+    ) {
+      return s;
+    }
   }
   return null;
 }

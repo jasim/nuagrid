@@ -11,6 +11,8 @@
 
 import type { LevelRow, DisplayedRows, LevelRowKind } from "./level-row";
 import type { RowCapabilities } from "./capabilities";
+import type { RowId } from "./identity";
+import { displayedRowById } from "./level-row";
 
 type CapabilitiesFn = (kind: LevelRowKind) => RowCapabilities;
 
@@ -34,3 +36,27 @@ export const firstFocusableRow = (d: DisplayedRows, c: CapabilitiesFn) =>
 
 export const lastFocusableRow = (d: DisplayedRows, c: CapabilitiesFn) =>
   nextFocusableRow(d, d.rows.length, -1, c);
+
+// Whether `rowId` is a displayed row that can hold the cell cursor. Searches
+// use it to choose a landing row; the cursor manager throws for a target that
+// fails it.
+export function canHoldCellCursor(
+  displayed: DisplayedRows,
+  rowId: RowId,
+  capabilities: CapabilitiesFn,
+): boolean {
+  const row = displayedRowById(displayed, rowId);
+  return row !== undefined && capabilities(row.kind).focusable;
+}
+
+// Whether `rowId` is a displayed row the row cursor of a row list can land on
+// (`RowCapabilities.rowCursor`). Every row-selectable row can; so can a group
+// row, which cannot be selected.
+export function canHoldRowCursor(
+  displayed: DisplayedRows,
+  rowId: RowId,
+  capabilities: CapabilitiesFn,
+): boolean {
+  const row = displayedRowById(displayed, rowId);
+  return row !== undefined && capabilities(row.kind).rowCursor;
+}

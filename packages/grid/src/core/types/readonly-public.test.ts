@@ -36,7 +36,7 @@ function assertReadonlyPublicModels(
   // @ts-expect-error Displayed row arrays are readonly.
   displayed.rows.push(row);
   // @ts-expect-error Displayed row maps expose no mutation methods.
-  displayed.rowById.set(row.id, row);
+  displayed.rowIndexById.set(row.id, 0);
   // @ts-expect-error Displayed row columns are readonly.
   row.columns.name = "changed";
   // @ts-expect-error Draft arrays are readonly.

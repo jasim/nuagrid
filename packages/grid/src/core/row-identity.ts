@@ -19,11 +19,14 @@ export function assertUniqueTreeNodeRowKeys(
   const seen = new Set<RowKey>();
   for (const node of nodes) {
     const rowKey = rowKeyOfTreeNode(node, context);
-    if (seen.has(rowKey)) {
-      throw new Error(`${context}: duplicate TreeNode.rowKey "${rowKey}"`);
-    }
+    if (seen.has(rowKey)) throw duplicateRowKeyError(context, rowKey);
     seen.add(rowKey);
   }
+}
+
+/** The error for a row key a level's rows already hold. */
+export function duplicateRowKeyError(context: string, rowKey: RowKey): Error {
+  return new Error(`${context}: duplicate TreeNode.rowKey "${rowKey}"`);
 }
 
 export function assertTreeNodeCanBeInserted(
@@ -34,7 +37,7 @@ export function assertTreeNodeCanBeInserted(
   const rowKey = rowKeyOfTreeNode(node, context);
   for (const existing of nodes) {
     if (rowKeyOfTreeNode(existing, context) === rowKey) {
-      throw new Error(`${context}: duplicate TreeNode.rowKey "${rowKey}"`);
+      throw duplicateRowKeyError(context, rowKey);
     }
   }
 }

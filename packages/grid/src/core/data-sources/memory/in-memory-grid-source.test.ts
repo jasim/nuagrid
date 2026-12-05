@@ -3,6 +3,7 @@ import { childPath, rootPath, type GridPath } from "../../types/identity";
 import type { TreeNode } from "../../types/level-row";
 import type { GridSchema } from "../../types/schema";
 import type { InMemoryLevelSource } from "./in-memory-level-source";
+import type { LevelWrites } from "../types";
 import {
   inMemoryGridDataSource,
   type InMemoryGridDataSourceOpts,
@@ -56,6 +57,12 @@ const schema: GridSchema = {
     },
   },
 };
+
+// Creates a row the way the grid does: a draft, then its save.
+function createRow(writes: LevelWrites, node: TreeNode): Promise<TreeNode> {
+  writes.addDraft(node);
+  return writes.saveDraft(node.rowKey);
+}
 
 const allClient: InMemoryLevelOpts = {
   sortMode: "client",
@@ -117,11 +124,13 @@ const baseOpts = (
 describe("inMemoryGridDataSource", () => {
   const root = rootPath("orders");
 
-  it("rootSource() returns the same reference across calls (cached on first call)", () => {
+  it("rootSource() returns a fresh level source per call, each showing the root rows", () => {
+    // The runtime owns caching (its source registry), as for resolveChild.
     const ds = inMemoryGridDataSource(baseOpts());
     const a = ds.rootSource();
     const b = ds.rootSource();
-    expect(a).toBe(b);
+    expect(a).not.toBe(b);
+    expect(b.state().snapshot.nodes).toEqual(a.state().snapshot.nodes);
   });
 
   it("rootSource()'s nodes match the input tree (after slice)", () => {
@@ -150,8 +159,8 @@ describe("inMemoryGridDataSource", () => {
 
     expect(rootSource.write).toBeUndefined();
     expect(childSource.write).toBeUndefined();
-    expect("applyChanges" in rootSource).toBe(false);
-    expect("applyChanges" in childSource).toBe(false);
+    expect("edit" in rootSource).toBe(false);
+    expect("edit" in childSource).toBe(false);
   });
 
   it("names the level when its initialSort names a column the level lacks", () => {
@@ -238,9 +247,7 @@ describe("inMemoryGridDataSource", () => {
     const ds = inMemoryGridDataSource(baseOpts());
     expect(() =>
       ds.resolveChild("orders.ord-99.lines" as GridPath, "ln-1", "notes"),
-    ).toThrow(
-      /parent level source 'orders\.ord-99\.lines' has not been resolved/,
-    );
+    ).toThrow(/no node with rowKey 'ln-1' in level 'lines'/);
   });
 
   it("resolveChild on a parentPath whose root segment doesn't match schema.rootLevel throws", () => {
@@ -260,6 +267,9 @@ describe("inMemoryGridDataSource", () => {
   it("walks two levels deep: order → line → notes", () => {
     const tree = fixtureTree();
     const ds = inMemoryGridDataSource(baseOpts({ tree }));
+    // Opened as the runtime opens them: the root, then each level below.
+    // A level is live only under live levels up to the root.
+    ds.rootSource();
     ds.resolveChild(root, "ord-1", "lines");
     // Path "orders.ord-1.lines" is now the live lines level under order ord-1.
     const notes = ds.resolveChild(
@@ -293,7 +303,7 @@ describe("inMemoryGridDataSource", () => {
     const ds = inMemoryGridDataSource(baseOpts());
     const rootSource = ds.rootSource();
     if (!rootSource.write) throw new Error("expected writable root");
-    await rootSource.write.createNode({
+    await createRow(rootSource.write, {
       rowKey: "ord-3",
       levelName: "orders",
       columns: { id: "ord-3", customer: "Cara" },
@@ -320,8 +330,8 @@ describe("inMemoryGridDataSource", () => {
     if (!rootSource.write) throw new Error("expected writable root");
     const originalLines = ds.resolveChild(root, "ord-1", "lines");
 
-    rootSource.write.removeNode("ord-1");
-    await rootSource.write.createNode({
+    void rootSource.write.remove(["ord-1"]);
+    await createRow(rootSource.write, {
       rowKey: "ord-1",
       levelName: "orders",
       columns: { id: "ord-1", customer: "Restored" },
@@ -345,9 +355,11 @@ describe("inMemoryGridDataSource", () => {
 
   it("resolves grandchildren from edits to the live child source", async () => {
     const ds = inMemoryGridDataSource(baseOpts());
+    // The root is live, as under the runtime, so the grandchild level is.
+    ds.rootSource();
     const lines = ds.resolveChild(root, "ord-1", "lines");
     if (!lines.write) throw new Error("expected writable child");
-    await lines.write.createNode({
+    await createRow(lines.write, {
       rowKey: "ln-3",
       levelName: "lines",
       columns: { id: "ln-3", amount: 30 },
@@ -370,6 +382,38 @@ describe("inMemoryGridDataSource", () => {
     expect(notes.state().snapshot.nodes.map((node) => node.rowKey)).toEqual([
       "n-live",
     ]);
+  });
+
+  it("resolves a child level again from its rows as written into the parent row", () => {
+    const ds = inMemoryGridDataSource(baseOpts());
+    const first = ds.resolveChild(root, "ord-1", "lines");
+    if (!first.write) throw new Error("expected writable child");
+    first.write.edit([{ rowKey: "ln-1", colId: "amount", value: 77 }]);
+    void first.write.remove(["ln-2"]);
+    first.dispose();
+
+    const again = ds.resolveChild(root, "ord-1", "lines");
+    expect(
+      again
+        .state()
+        .snapshot.nodes.map((node) => [node.rowKey, node.columns.amount]),
+    ).toEqual([["ln-1", 77]]);
+  });
+
+  it("shows an open child level the rows that replaced its parent level's, and keeps its writes after", () => {
+    const ds = inMemoryGridDataSource(baseOpts());
+    const rootSource = ds.rootSource() as InMemoryLevelSource;
+    const lines = ds.resolveChild(root, "ord-1", "lines");
+    const rowKeys = (source: typeof lines) =>
+      source.state().snapshot.nodes.map((node) => node.rowKey);
+    void lines.write!.remove(["ln-1"]);
+    rootSource.replaceNodes(fixtureTree());
+    expect(rowKeys(lines)).toEqual(["ln-1", "ln-2"]);
+
+    void lines.write!.remove(["ln-2"]);
+
+    expect(rowKeys(lines)).toEqual(["ln-1"]);
+    expect(rowKeys(ds.resolveChild(root, "ord-1", "lines"))).toEqual(["ln-1"]);
   });
 
   it("resolves children from the latest bulk replacement", () => {
@@ -406,10 +450,10 @@ describe("inMemoryGridDataSource", () => {
 
     const r = ds.rootSource();
     if (!r.write) throw new Error("expected writable root");
-    r.write.applyChanges([
+    r.write.edit([
       { rowKey: "ord-1", colId: "customer", value: "Aliceeee" },
     ]);
-    await r.write.createNode({
+    await createRow(r.write, {
       rowKey: "ord-3",
       levelName: "orders",
       columns: { id: "ord-3", customer: "C" },
@@ -420,7 +464,7 @@ describe("inMemoryGridDataSource", () => {
     expect(tree[0].columns.customer).toBe("Alice");
   });
 
-  it("dispose() does not dispose level sources returned to the runtime", () => {
+  it("dispose() closes the level sources it returned: they take no more writes", async () => {
     const ds = inMemoryGridDataSource(baseOpts());
     const r = ds.rootSource();
     const lines = ds.resolveChild(root, "ord-1", "lines");
@@ -432,14 +476,13 @@ describe("inMemoryGridDataSource", () => {
 
     ds.dispose();
 
-    // The runtime owns these sources and can still finish in-flight work before
-    // it disposes them itself.
-    r.write?.applyChanges([{ rowKey: "ord-1", colId: "customer", value: "X" }]);
-    lines.write?.applyChanges([
-      { rowKey: "ln-1", colId: "amount", value: 999 },
-    ]);
-    expect(rootSub).toHaveBeenCalledTimes(1);
-    expect(linesSub).toHaveBeenCalledTimes(1);
+    // Closing drops what isn't sent: a write made after it reaches no rows.
+    r.write!.edit([{ rowKey: "ord-1", colId: "customer", value: "X" }]);
+    lines.write!.edit([{ rowKey: "ln-1", colId: "amount", value: 999 }]);
+    await expect(lines.write!.remove(["ln-2"])).rejects.toThrow();
+    expect(rootSub).not.toHaveBeenCalled();
+    expect(linesSub).not.toHaveBeenCalled();
+    expect(ds.hasUnsavedWork?.()).toBe(false);
   });
 
   it("throws at construction if schema.rootLevel is not in schema.levels", () => {

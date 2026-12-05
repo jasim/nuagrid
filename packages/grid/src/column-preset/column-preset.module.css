@@ -42,6 +42,7 @@
     --nua-grid-cell-editing-ring-width: 1.5px;
     --nua-grid-cell-editing-ring-color: var(--nua-accent);
     --nua-grid-row-hover-background: var(--nua-row-hover);
+    --nua-grid-cell-hover-background: var(--nua-cell-hover);
     --nua-grid-row-selected-background: var(--nua-selection);
     --nua-grid-row-active-background: transparent;
     --nua-grid-row-active-selected-background: var(--nua-selection);
@@ -147,6 +148,14 @@
     opacity: 0.72;
   }
 
+  /* Grouped levels: a group row reads as a heading over its rows. */
+  :where(.presetGrid [data-grid-part="row"][data-row-kind="group"]) {
+    --nua-grid-row-base-background: var(
+      --nua-grid-group-row-background,
+      var(--nua-row-hover)
+    );
+  }
+
   /* Tree levels: a row present only as the ancestor of a filter match reads as
    context, not as a result. */
   :where(.presetGrid [data-grid-part="row"][data-tree-context="true"]) {
@@ -171,6 +180,21 @@
       --nua-grid-row-hover-background,
       var(--nua-grid-row-base-background)
     );
+  }
+
+  /* In a cell grid the cursor lands on one cell, so the cell under the
+   * pointer gets its own tint on top of the row's hover. It is an inset
+   * shadow rather than a background, so it layers over whatever the row,
+   * a frozen column, or a write mark paints. The shadow covers the cell's
+   * whole background, so --nua-cell-hover must be translucent: an opaque
+   * value hides the row's color, app tints and the rejected-write mark.
+   * This rule owns a hovered cell's box-shadow. Row-list grids keep the row
+   * hover alone: there the row is the unit. */
+  :where(
+    .presetGrid[data-grid-interaction="cell-grid"]
+      [data-grid-part="cell"][data-cell-status="none"]:hover
+  ) {
+    box-shadow: inset 0 0 0 100vmax var(--nua-grid-cell-hover-background);
   }
 
   :where(.presetGrid [data-grid-part="row"][data-row-selected="true"]) {
@@ -206,9 +230,58 @@
       --nua-grid-header-border-block-end,
       1px solid var(--nua-border)
     );
+  }
+
+  /* The root level's header part sticks, not its header row: the row is the
+   * part's only child and exactly as tall as it, so a sticky row could never
+   * leave its place (bug G1). Nested levels' headers scroll with their rows. */
+  .presetGrid[data-grid-depth="0"] > [data-grid-part="header"] {
     position: sticky;
     top: 0;
     z-index: var(--nua-z-header);
+  }
+
+  /* Frozen cells paint over the columns scrolling under them, so their
+   * background is opaque: the cell's and the row's own colors over the
+   * grid's background. */
+  .presetGrid [data-grid-part="cell"][data-frozen="true"] {
+    background: linear-gradient(
+        var(--nua-grid-cell-background),
+        var(--nua-grid-cell-background)
+      ),
+      linear-gradient(
+        var(--nua-grid-row-background),
+        var(--nua-grid-row-background)
+      ),
+      var(--nua-grid-background, var(--nua-surface));
+  }
+
+  .presetGrid [role="rowheader"][data-frozen="true"] {
+    background: linear-gradient(
+        var(--nua-grid-row-header-current-background),
+        var(--nua-grid-row-header-current-background)
+      ),
+      var(--nua-grid-background, var(--nua-surface));
+  }
+
+  .presetGrid [data-grid-part="header-cell"][data-frozen="true"] {
+    background: var(--nua-grid-header-background, var(--nua-surface));
+  }
+
+  .presetGrid [data-grid-part="row-header-header-cell"][data-frozen="true"] {
+    background: linear-gradient(
+        var(--nua-grid-row-header-background),
+        var(--nua-grid-row-header-background)
+      ),
+      var(--nua-grid-header-background, var(--nua-surface));
+  }
+
+  /* The frozen edge: a stronger line where the scrolling columns pass under. */
+  .presetGrid [data-frozen-edge="true"] {
+    border-right: var(
+      --nua-grid-frozen-edge-border,
+      1px solid var(--nua-border-strong, var(--nua-border))
+    );
   }
 
   .selectionSummary {
@@ -744,11 +817,16 @@
     z-index: var(--nua-z-row-indicator);
   }
 
+  /* `position: relative` makes the cell the containing block of the
+     checkbox's visually hidden input (see .checkbox + input in
+     primitives.module.css), so that input sits in, and scrolls with, its
+     own row whatever its static position works out to. */
   .rowSelectionCell {
     align-items: center;
     display: flex;
     height: 100%;
     justify-content: center;
+    position: relative;
   }
 
   .levelStatus,

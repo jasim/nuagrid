@@ -54,8 +54,8 @@
 // reach it via context. `RuntimeArgs.on` installs construction-time host event
 // listeners. `runtime.on(…)` installs lifetime listeners for events such as
 // mutationCommitted, cellSelectionChanged, rowSelectionChanged, rowActivated,
-// cellReconciled, levelStatusChanged, phantomRowCommitted, and
-// phantomRowCreateFailed. See `emitter.ts`.
+// cellReconciled, levelStatusChanged, phantomRowCommitted,
+// phantomRowCreateFailed and phantomRowKeyMoved. See `emitter.ts`.
 //
 // Reading order:
 //   1. index.ts — public API and architecture signpost.
@@ -72,13 +72,17 @@
 // A concrete scenario — what happens when you click a cell
 // =====================================================================
 //
-// 1. The cell's mousedown handler sends a `cellPressed` intent to the
-//    coordinator. The coordinator clears any row-operation selection, then
-//    asks the cursor manager to move or extend the cell selection.
+// 1. The cell's mousedown handler calls the public
+//    `controllerFor(runtime, path).handleCellPointer` with a "press". The
+//    controller turns it into a `cellPressed` intent for the coordinator,
+//    which clears any row-operation selection, then asks the cursor manager
+//    to move or extend the cell selection. A host that makes the same call
+//    gets the same result.
 // 2. The cursor manager writes the global cursor on the coordinator and
-//    the per-path `liveCellFocus` mirror on the controller in lockstep. When
-//    the cursor changes, it also queues `focusContainer` on the target
-//    controller's effects channel.
+//    the per-path `liveCellFocus` mirror on the controller in lockstep. The
+//    press asks it to take focus, so it also queues `focusContainer` on the
+//    target controller's effects channel, even when the cursor was already on
+//    that cell (unless an editor is open there).
 //    Two cells flip their `status` selector: old focus → "none", new
 //    focus → "focus". That's exactly two React re-renders across the
 //    entire grid. Cells subscribe only to their own controller's
@@ -88,7 +92,8 @@
 //    React effect focuses the grid root after the cursor state commits, then
 //    flushes the queue. Controllers and queued effects survive collapsed DOM,
 //    so a remounted child Grid can drain focus work queued before it mounted.
-// 4. `Grid` subscribes to `cellCursor?.path === path` and updates its
+// 4. `Grid` subscribes to the cursors (`cursorManagerFor(runtime).subscribe`),
+//    selects `currentCellCursor()?.path === path`, and updates its
 //    container's `data-active` attribute; cells stay idle and the CSS
 //    cascade applies the active/ghost visual treatment. Active-ness is
 //    level-scoped, so it lives at level scope on the DOM rather than
@@ -327,7 +332,10 @@
 // stores, the controller instances, and the path-bound levels through which
 // data writes flow (`writeCell`, `applyChanges`, and draft commits). Components
 // reach it via `useGridRuntime()` and resolve a registered path with
-// `runtime.level(path)`.
+// `runtime.level(path)`. They send input through `controllerFor` and
+// `cursorManagerFor` and read what they draw from the public runtime. They
+// take nothing from the package-private runtime kernel, so a renderer of its
+// own has the same reach.
 //
 // Because the runtime exposes displayed rows through identity-stable external
 // stores, components never need to compute derived data in render bodies. This
@@ -397,6 +405,7 @@ export {
   cursorManagerFor,
   type GridActiveRow,
   type GridLevelChildLevels,
+  type GridLevelGroups,
   type GridLevelRuntime,
   type GridLevelTree,
   type GridRowActivatedEvent,
@@ -449,6 +458,9 @@ export {
   type GridSelectionSummaryContext,
   type GridLevelChrome,
   type GridPresentation,
+  type GridVirtualization,
+  type LevelColumnWidths,
+  type LevelColumnWidthContext,
 } from "./react";
 
 export {
@@ -463,13 +475,22 @@ export {
 export { validateLevelRowHeaderColumn, validateLevelTree } from "./schema";
 
 export {
-  createPhantomChannel,
   hostBackedRowQuery,
+  inMemoryGridAdapter,
   inMemoryGridDataSource,
+  inMemoryGridDataSourceOver,
+  restGridAdapter,
   inMemoryLevelSource,
   inMemoryReadonlyLevelSource,
   restGridDataSource,
   restLevelSource,
+  restLevelAdapter,
+  inMemoryLevelAdapter,
+  syncGridDataSource,
+  DataSourceClosedError,
+  commitEach,
+  refused,
+  unknown,
   sourceOwnedRowQuery,
   filterSourceNodes,
   filterTreeSourceNodes,
@@ -484,20 +505,38 @@ export type {
   LevelStatus,
   LevelSnapshot,
   LevelSourceState,
+  CellsChange,
+  NodesChange,
   SourceLoadResult,
   SortQueryCapability,
   FilterQueryCapability,
+  GroupQueryCapability,
   LevelQueryCapabilities,
-  WriteCapability,
   CellChange,
-  CreateNodeResult,
-  ReconcileEvent,
+  CellEdit,
   CellWriteState,
+  RowWriteState,
+  LevelWrites,
+  RowRemoveOutcome,
+  Epoch,
+  LoadPhase,
+  Updating,
+  WriteEvent,
+  InsertAnswer,
+  FetchAnswer,
+  AdapterFetch,
+  AdapterLevel,
+  AdapterQuery,
+  QueryChange,
+  GridAdapter,
+  Resolution,
+  Refused,
+  Unknown,
   LevelDataSource,
-  PhantomChannel,
   RuntimeLevelDataSource,
   FetchPageRequest,
   FetchPageResponse,
+  InMemoryGridAdapter,
   InMemoryGridDataSourceOpts,
   InMemoryLevelOpts,
   RestGridDataSourceOpts,
@@ -505,12 +544,14 @@ export type {
   RestLevelSourceOpts,
   InMemoryLevelSourceOpts,
   InMemoryLevelSource,
+  InMemoryRows,
   InMemoryAggregator,
   BuildRowsRequest,
-  PatchCellRequest,
-  PatchCellResponse,
-  InsertNodeRequest,
-  RemoveNodeRequest,
+  CommitEachEndpoints,
+  CommitOp,
+  CommitResult,
+  CommitEndpoint,
+  WriteAnswer,
   RowQuery,
   RowQueryChange,
   RowQueryState,
@@ -532,10 +573,12 @@ export type {
   ColumnSchema,
   ColumnSortKey,
   GridCopyColumn,
+  GridColumnCopy,
   GridColumnCopyBehavior,
   CellEditGesture,
   NonTypedCellEditGesture,
   CellEditBehavior,
+  CellEditor,
   CellActivationGesture,
   CellActivation,
   CellActivationContext,
@@ -550,9 +593,16 @@ export type {
   CellRenderProps,
   CellEditorProps,
   CellTextContext,
+  ParseResult,
   RowHeaderColumn,
   LevelSchema,
   LevelTreeConfig,
+  LevelGroupingConfig,
+  ColumnGroupBehavior,
+  ColumnAggregate,
+  SnapshotGroup,
+  SnapshotGrouping,
+  GroupRowFacts,
   GridSchema,
   TreeNode,
   TreeRowFacts,
@@ -589,6 +639,7 @@ export type {
   GridPointerInput,
   RowActivationConfig,
   CellNavigationIntent,
+  CellRowSelectionIntent,
   RowNavigationIntent,
   SortDescriptor,
   GridInteractionConfig,
@@ -621,6 +672,7 @@ export {
   editStartsOn,
   activationStartsOn,
   describeCellActivation,
+  displayedRowById,
   isTreeBackedRow,
   treeNodeForRow,
   isFooterRow,
@@ -638,6 +690,7 @@ export {
   selectionIsSingleCell,
   rowsInSelection,
   rowInteractionStatusFor,
+  isGroupable,
 } from "./types";
 export {
   parseSortString,

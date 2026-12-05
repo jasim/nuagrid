@@ -17,6 +17,7 @@ import type { TreeNode } from "../src/core/types/level-row";
 import {
   buildBenchDataset,
   type BenchDataset,
+  type BenchDatasetConfig,
   datasetConfigFor,
   datasetNames,
   type BenchDatasetName,
@@ -183,7 +184,12 @@ function runBench(
         );
         break;
       case "interaction.moveCell":
-        expand(runtime, timings, () => expandRootOnly(runtimeOrThrow(runtime)));
+        expand(runtime, timings, () =>
+          expandRestingRows(
+            runtimeOrThrow(runtime),
+            datasetOrThrow(dataset).config,
+          ),
+        );
         memory.afterExpand = measuredHeapUsedMb();
         touchDisplayed(runtime, timings);
         memory.afterTouchDisplayed = measuredHeapUsedMb();
@@ -207,7 +213,12 @@ function runBench(
         );
         break;
       case "interaction.selectCellRange":
-        expand(runtime, timings, () => expandRootOnly(runtimeOrThrow(runtime)));
+        expand(runtime, timings, () =>
+          expandRestingRows(
+            runtimeOrThrow(runtime),
+            datasetOrThrow(dataset).config,
+          ),
+        );
         memory.afterExpand = measuredHeapUsedMb();
         touchDisplayed(runtime, timings);
         memory.afterTouchDisplayed = measuredHeapUsedMb();
@@ -218,7 +229,12 @@ function runBench(
         );
         break;
       case "interaction.rowSelection":
-        expand(runtime, timings, () => expandRootOnly(runtimeOrThrow(runtime)));
+        expand(runtime, timings, () =>
+          expandRestingRows(
+            runtimeOrThrow(runtime),
+            datasetOrThrow(dataset).config,
+          ),
+        );
         memory.afterExpand = measuredHeapUsedMb();
         touchDisplayed(runtime, timings);
         memory.afterTouchDisplayed = measuredHeapUsedMb();
@@ -229,7 +245,12 @@ function runBench(
         );
         break;
       case "interaction.startCancelEdit":
-        expand(runtime, timings, () => expandRootOnly(runtimeOrThrow(runtime)));
+        expand(runtime, timings, () =>
+          expandRestingRows(
+            runtimeOrThrow(runtime),
+            datasetOrThrow(dataset).config,
+          ),
+        );
         memory.afterExpand = measuredHeapUsedMb();
         touchDisplayed(runtime, timings);
         memory.afterTouchDisplayed = measuredHeapUsedMb();
@@ -240,7 +261,12 @@ function runBench(
         );
         break;
       case "interaction.commitCell":
-        expand(runtime, timings, () => expandRootOnly(runtimeOrThrow(runtime)));
+        expand(runtime, timings, () =>
+          expandRestingRows(
+            runtimeOrThrow(runtime),
+            datasetOrThrow(dataset).config,
+          ),
+        );
         memory.afterExpand = measuredHeapUsedMb();
         touchDisplayed(runtime, timings);
         memory.afterTouchDisplayed = measuredHeapUsedMb();
@@ -251,7 +277,12 @@ function runBench(
         );
         break;
       case "data.rederive":
-        expand(runtime, timings, () => expandRootOnly(runtimeOrThrow(runtime)));
+        expand(runtime, timings, () =>
+          expandRestingRows(
+            runtimeOrThrow(runtime),
+            datasetOrThrow(dataset).config,
+          ),
+        );
         memory.afterExpand = measuredHeapUsedMb();
         touchDisplayed(runtime, timings);
         memory.afterTouchDisplayed = measuredHeapUsedMb();
@@ -342,8 +373,18 @@ function createRuntime(
   });
 }
 
-function expandRootOnly(runtime: GridRuntime): void {
-  runtime.root.displayedRows();
+// Expands the dataset's first `expandedRootRows` root rows; none for most.
+function expandRestingRows(
+  runtime: GridRuntime,
+  config: BenchDatasetConfig,
+): void {
+  const root = runtime.root;
+  const rows = root.displayedRows().rows.slice(0, config.expandedRootRows);
+  for (const row of rows) {
+    if (rowCanExpand(row) && hasChildRows(row.source)) {
+      root.childLevels?.expand(row.id);
+    }
+  }
 }
 
 function expandFirstBranch(runtime: GridRuntime): void {

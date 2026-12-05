@@ -150,6 +150,31 @@
     color: var(--nua-checkbox-check-color);
   }
 
+  /* Base UI renders a visually hidden native <input> right after the
+     checkbox button. Without a `name` it gets inline `position: fixed;
+     top: 0; left: 0` (@base-ui/utils visuallyHidden), which keeps it out of
+     layout and out of the scroll path wherever the checkbox sits. But
+     Chrome gives every fixed element its own compositor layer, so a
+     checkbox per row is a layer per row: 10,000 rows made 10,006 layers and
+     scroll frames spent seconds in Layerize.
+
+     This puts the input back in the box tree as `absolute` at its static
+     position: next to the button, inside the button's container, never at
+     the page's top-left. It stays 1x1 and clipped, so it adds no size and
+     no overflow, and it is never focused in practice (tabIndex -1, and
+     Base UI moves its focus to the button).
+
+     The `!important` is what beats the inline style: important author
+     declarations win over normal ones, inline included, whatever their
+     layer. Inside a layer it also wins over an app's unlayered
+     `!important`, so this rule is the last word short of an inline
+     `!important`. */
+  .checkbox + input[aria-hidden="true"] {
+    left: auto !important;
+    position: absolute !important;
+    top: auto !important;
+  }
+
   .checkboxIndicator {
     align-items: center;
     color: currentColor;
@@ -240,6 +265,16 @@
     gap: 8px;
     padding-right: 32px;
     width: 100%;
+  }
+
+  /* The pointer does not highlight a combobox option (a hover is not a
+     choice), so a hover gets its own, lighter look. */
+  .comboboxItem:hover:not([data-highlighted]):not([data-disabled]) {
+    background-color: color-mix(
+      in oklab,
+      var(--nua-row-hover) 50%,
+      transparent
+    );
   }
 
   .comboboxItemIndicator {

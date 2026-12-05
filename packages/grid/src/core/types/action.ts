@@ -6,6 +6,12 @@ import type {
 } from "./schema";
 import type { RowActivationTrigger, RowSelectionGesture } from "./interaction";
 
+// Whether a cursor command takes DOM focus for its target level. "take": the
+// user (or a host acting for the user) sent the keyboard there, so the grid
+// gets focus even when the cursor was already there. "keep": the command only
+// makes sure the cursor is in place, and something else owns focus.
+export type CursorFocus = "take" | "keep";
+
 export type NavigationDirection =
   | "up"
   | "down"
@@ -27,15 +33,18 @@ export type CommitTarget = NavigationDirection | "stay";
 // fan out to one of these. Cursor motion does NOT — it goes through the cursor
 // manager (see `interaction/cursor-manager.ts`); the reducer only handles edit
 // lifecycle.
+// `id` names the edit START_EDIT opens (see `EditingState.id`).
 export type StartEditAction =
   | {
       readonly type: "START_EDIT";
+      readonly id: number;
       readonly coord: Coord;
       readonly trigger: "type";
       readonly initial: string;
     }
   | {
       readonly type: "START_EDIT";
+      readonly id: number;
       readonly coord: Coord;
       readonly trigger: NonTypedCellEditGesture;
       readonly initial?: never;
@@ -44,6 +53,11 @@ export type StartEditAction =
 export type GridAction =
   | StartEditAction
   | { readonly type: "CANCEL_EDIT" }
+  | { readonly type: "SET_EDIT_VALUE"; readonly value: unknown }
+  | { readonly type: "CLEAR_EDIT_VALUE" }
+  // The edit's row took another id: a draft whose insert was answered is
+  // its saved row now, and the open editor goes with it.
+  | { readonly type: "MOVE_EDIT"; readonly rowId: RowId }
   | {
       readonly type: "COMMIT_EDIT";
       readonly value: unknown;
@@ -68,6 +82,12 @@ export type CellNavigationIntent =
   | {
       readonly type: "commitMove";
       readonly target: Exclude<CommitTarget, "stay">;
+    }
+  // Tab or Shift+Tab in an open editor: close the edit (commit the value the
+  // editor reported, or cancel when it reported none) and move on.
+  | {
+      readonly type: "closeEditAndMove";
+      readonly target: "next" | "prev";
     }
   | {
       readonly type: "moveColumn";
@@ -122,7 +142,28 @@ export type CellNavigationIntent =
       readonly type: "cellPressed";
       readonly target: Coord;
       readonly extend: boolean;
+      // A mouse press takes focus. The click or double-click that follows
+      // sends the press again so the cursor is in place before an activation
+      // runs; it keeps focus, so it cannot pull focus back from whatever the
+      // activation focuses.
+      readonly focus: CursorFocus;
     }
+  // Delete and Backspace write `null` into the focused cell of an editable
+  // column, unless the column sets `disableBackspaceCellClear`.
+  // The write goes through the same path as an edit, so a selection within
+  // the column is cleared as well.
+  | { readonly type: "clearCell"; readonly coord: Coord }
+  | { readonly type: "clearCellSelection" }
+  | { readonly type: "focusFirstCell" }
+  | { readonly type: "toggleActiveRowSelection" }
+  // Space or Enter on a cell of a row that expands and collapses from any of
+  // its cells (`RowCapabilities.togglesExpansion`, a group row).
+  | { readonly type: "toggleRowExpansion"; readonly rowId: RowId };
+
+// The row-selection commands of a cell grid: a row press (on a row-header
+// cell or a row's selector) and the grid-wide clear. Neither moves by column,
+// so unlike the cell intents they resolve without a presentation.
+export type CellRowSelectionIntent =
   | {
       readonly type: "rowPressed";
       readonly target: RowId;
@@ -134,15 +175,7 @@ export type CellNavigationIntent =
         | { readonly kind: "row-control" };
       readonly gesture: RowSelectionGesture;
     }
-  // Delete and Backspace write `null` into the focused cell of an editable
-  // column, unless the column sets `disableBackspaceCellClear`.
-  // The write goes through the same path as an edit, so a selection within
-  // the column is cleared as well.
-  | { readonly type: "clearCell"; readonly coord: Coord }
-  | { readonly type: "clearCellSelection" }
-  | { readonly type: "clearRowSelection" }
-  | { readonly type: "focusFirstCell" }
-  | { readonly type: "toggleActiveRowSelection" };
+  | { readonly type: "clearRowSelection" };
 
 export type CellEditorStartTrigger = CellEditGesture;
 
@@ -163,6 +196,13 @@ export type RowNavigationIntent =
       readonly extend: boolean;
     }
   | { readonly type: "focusFirstRow" }
+  // A press on a row of a row list: it moves the row cursor there, and the
+  // gesture says what happens to an independent row selection.
+  | {
+      readonly type: "rowPressed";
+      readonly target: RowId;
+      readonly gesture: RowSelectionGesture;
+    }
   | { readonly type: "toggleActiveRowSelection" }
   | { readonly type: "clearRowSelection" }
   | {

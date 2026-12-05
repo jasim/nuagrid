@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
+import { initialExpansion } from "../types/expansion";
 import { makeRowId, rootPath } from "../types/identity";
 import type { DisplayedRows, LevelRow } from "../types/level-row";
 import type { DisplayedRowsInput, DisplayedRowsState } from "./types";
 import { buildDisplayedRowSequence } from "./compute-displayed-rows";
 import { createDisplayedRowsStore } from "./displayed-rows-store";
+import { RESET } from "../data-sources/nodes-change";
+
+const noPatch = () => undefined;
 
 const path = rootPath("rows");
 const rowA = row("a", { name: "A" });
@@ -22,9 +26,10 @@ function input(): DisplayedRowsInput {
     },
     sourceSnapshot: {
       nodes: [],
+      epoch: 1,
     },
     phantomRows: [],
-    viewState: {},
+    viewState: { expansion: initialExpansion(true) },
   };
 }
 
@@ -41,7 +46,6 @@ function row(key: string, columns: Record<string, unknown>): LevelRow {
 function displayed(rows: LevelRow[]): DisplayedRows {
   return {
     rows,
-    rowById: new Map(rows.map((r) => [r.id, r])),
     rowIndexById: new Map(rows.map((r, index) => [r.id, index])),
   };
 }
@@ -61,6 +65,7 @@ describe("createDisplayedRowsStore", () => {
     const deriveDisplayedRowsState = vi.fn(() => first);
     const store = createDisplayedRowsStore({
       readInput: input,
+      patchDisplayedRowsState: noPatch,
       deriveDisplayedRowsState,
     });
 
@@ -74,6 +79,7 @@ describe("createDisplayedRowsStore", () => {
     const second = state([rowA, rowB]);
     const store = createDisplayedRowsStore({
       readInput: input,
+      patchDisplayedRowsState: noPatch,
       deriveDisplayedRowsState: vi
         .fn()
         .mockReturnValueOnce(first)
@@ -82,7 +88,7 @@ describe("createDisplayedRowsStore", () => {
     const listener = vi.fn();
     store.subscribeDisplayedRowSequence(listener);
 
-    store.invalidateDisplayedRows({ type: "source" });
+    store.invalidateDisplayedRows(RESET);
 
     expect(listener).toHaveBeenCalledTimes(1);
   });
@@ -101,6 +107,7 @@ describe("createDisplayedRowsStore", () => {
     };
     const store = createDisplayedRowsStore({
       readInput: input,
+      patchDisplayedRowsState: noPatch,
       deriveDisplayedRowsState: vi
         .fn()
         .mockReturnValueOnce(first)
@@ -109,7 +116,7 @@ describe("createDisplayedRowsStore", () => {
     const listener = vi.fn();
     store.subscribeDisplayedRows(listener);
 
-    store.invalidateDisplayedRows({ type: "source" });
+    store.invalidateDisplayedRows(RESET);
 
     expect(listener).toHaveBeenCalledOnce();
   });
@@ -118,12 +125,13 @@ describe("createDisplayedRowsStore", () => {
     const first = state([rowA]);
     const store = createDisplayedRowsStore({
       readInput: input,
+      patchDisplayedRowsState: noPatch,
       deriveDisplayedRowsState: vi.fn(() => first),
     });
     const listener = vi.fn();
     store.subscribeDisplayedRows(listener);
 
-    store.invalidateDisplayedRows({ type: "source" });
+    store.invalidateDisplayedRows(RESET);
 
     expect(listener).not.toHaveBeenCalled();
   });
@@ -142,6 +150,7 @@ describe("createDisplayedRowsStore", () => {
     };
     const store = createDisplayedRowsStore({
       readInput: input,
+      patchDisplayedRowsState: noPatch,
       deriveDisplayedRowsState: vi
         .fn()
         .mockReturnValueOnce(first)
@@ -150,7 +159,7 @@ describe("createDisplayedRowsStore", () => {
     const listener = vi.fn();
     store.subscribeDisplayedRowSequence(listener);
 
-    store.invalidateDisplayedRows({ type: "source" });
+    store.invalidateDisplayedRows(RESET);
 
     expect(listener).not.toHaveBeenCalled();
   });
@@ -160,6 +169,7 @@ describe("createDisplayedRowsStore", () => {
     const second = state([rowA2]);
     const store = createDisplayedRowsStore({
       readInput: input,
+      patchDisplayedRowsState: noPatch,
       deriveDisplayedRowsState: vi
         .fn()
         .mockReturnValueOnce(first)
@@ -168,7 +178,7 @@ describe("createDisplayedRowsStore", () => {
     const listener = vi.fn();
     store.subscribeDisplayedRow(rowA.id, listener);
 
-    store.invalidateDisplayedRows({ type: "source" });
+    store.invalidateDisplayedRows(RESET);
 
     expect(listener).toHaveBeenCalledTimes(1);
   });
@@ -178,6 +188,7 @@ describe("createDisplayedRowsStore", () => {
     const second = state([rowB]);
     const store = createDisplayedRowsStore({
       readInput: input,
+      patchDisplayedRowsState: noPatch,
       deriveDisplayedRowsState: vi
         .fn()
         .mockReturnValueOnce(first)
@@ -186,7 +197,7 @@ describe("createDisplayedRowsStore", () => {
     const listener = vi.fn();
     store.subscribeDisplayedRow(rowA.id, listener);
 
-    store.invalidateDisplayedRows({ type: "source" });
+    store.invalidateDisplayedRows(RESET);
 
     expect(listener).toHaveBeenCalledTimes(1);
   });
@@ -196,6 +207,7 @@ describe("createDisplayedRowsStore", () => {
     const second = state([rowA2, rowB]);
     const store = createDisplayedRowsStore({
       readInput: input,
+      patchDisplayedRowsState: noPatch,
       deriveDisplayedRowsState: vi
         .fn()
         .mockReturnValueOnce(first)
@@ -204,7 +216,7 @@ describe("createDisplayedRowsStore", () => {
     const listener = vi.fn();
     store.subscribeDisplayedRow(rowB.id, listener);
 
-    store.invalidateDisplayedRows({ type: "source" });
+    store.invalidateDisplayedRows(RESET);
 
     expect(listener).not.toHaveBeenCalled();
   });
@@ -219,6 +231,7 @@ describe("createDisplayedRowsStore", () => {
     const rowLater = vi.fn();
     const store = createDisplayedRowsStore({
       readInput: input,
+      patchDisplayedRowsState: noPatch,
       deriveDisplayedRowsState: vi
         .fn()
         .mockReturnValueOnce(first)
@@ -235,7 +248,7 @@ describe("createDisplayedRowsStore", () => {
     store.subscribeDisplayedRow(rowA.id, rowLater);
 
     expect(() =>
-      store.invalidateDisplayedRows({ type: "source" }),
+      store.invalidateDisplayedRows(RESET),
     ).not.toThrow();
     expect(sequenceLater).toHaveBeenCalledOnce();
     expect(rowLater).toHaveBeenCalledOnce();
@@ -249,6 +262,7 @@ describe("createDisplayedRowsStore", () => {
     const third = state([rowA]);
     const store = createDisplayedRowsStore({
       readInput: input,
+      patchDisplayedRowsState: noPatch,
       deriveDisplayedRowsState: vi
         .fn()
         .mockReturnValueOnce(first)
@@ -259,15 +273,62 @@ describe("createDisplayedRowsStore", () => {
     const unsubscribeFirst = store.subscribeDisplayedRowSequence(subscriber);
     const unsubscribeSecond = store.subscribeDisplayedRowSequence(subscriber);
 
-    store.invalidateDisplayedRows({ type: "source" });
+    store.invalidateDisplayedRows(RESET);
     expect(subscriber).toHaveBeenCalledTimes(2);
 
     unsubscribeFirst();
     unsubscribeFirst();
-    store.invalidateDisplayedRows({ type: "source" });
+    store.invalidateDisplayedRows(RESET);
     expect(subscriber).toHaveBeenCalledTimes(3);
 
     unsubscribeSecond();
+  });
+
+  it("after a patch, wakes only the rows the patch replaced, without deriving", () => {
+    const first = state([rowA, rowB]);
+    const sequence = first.displayedRowSequence;
+    const patchedState: DisplayedRowsState = {
+      displayedRows: {
+        rows: [rowA2, rowB],
+        rowIndexById: first.displayedRows.rowIndexById,
+      },
+      displayedRowSequence: sequence,
+      tree: null,
+    };
+    const deriveDisplayedRowsState = vi.fn(() => first);
+    const patchDisplayedRowsState = vi.fn(() => ({
+      state: patchedState,
+      rowIds: [rowA.id],
+    }));
+    const store = createDisplayedRowsStore({
+      readInput: input,
+      deriveDisplayedRowsState,
+      patchDisplayedRowsState,
+    });
+    const woken: string[] = [];
+    store.subscribeDisplayedRow(rowA.id, () => woken.push("a"));
+    store.subscribeDisplayedRow(rowB.id, () => woken.push("b"));
+    const sequenceListener = vi.fn();
+    store.subscribeDisplayedRowSequence(sequenceListener);
+    const change = {
+      kind: "cells",
+      from: [],
+      at: [0],
+      colIds: ["name"],
+    } as const;
+
+    store.invalidateDisplayedRows(change);
+
+    expect(patchDisplayedRowsState).toHaveBeenCalledWith(
+      input(),
+      first,
+      input(),
+      change,
+    );
+    expect(deriveDisplayedRowsState).toHaveBeenCalledTimes(1);
+    expect(store.getDisplayedRows()).toBe(patchedState.displayedRows);
+    expect(woken).toEqual(["a"]);
+    expect(sequenceListener).not.toHaveBeenCalled();
   });
 
   it("dispose is idempotent and prevents later subscriptions", () => {
@@ -275,6 +336,7 @@ describe("createDisplayedRowsStore", () => {
     const second = state([rowA, rowB]);
     const store = createDisplayedRowsStore({
       readInput: input,
+      patchDisplayedRowsState: noPatch,
       deriveDisplayedRowsState: vi
         .fn()
         .mockReturnValueOnce(first)
@@ -292,7 +354,7 @@ describe("createDisplayedRowsStore", () => {
     store.subscribeDisplayedRows(rows);
     store.subscribeDisplayedRowSequence(sequence);
     store.subscribeDisplayedRow(rowA.id, rowListener);
-    store.invalidateDisplayedRows({ type: "source" });
+    store.invalidateDisplayedRows(RESET);
 
     expect(rows).not.toHaveBeenCalled();
     expect(sequence).not.toHaveBeenCalled();

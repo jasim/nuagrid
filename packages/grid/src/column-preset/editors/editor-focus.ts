@@ -12,9 +12,9 @@ const TEXT_SELECTION_INPUT_TYPES = new Set([
   "url",
 ]);
 
-// Apply grid edit-start semantics to input-like editors: a typed edit has
-// already replaced the cell value with the typed seed, so the cursor belongs
-// after that seed; explicit edit starts select the value for overwrite.
+// Focus an input-like editor for how its edit started: on a typed start the
+// caret goes to the end of the input's text, where an editor that takes the
+// typed seed holds it; any other start selects the text for overwrite.
 export function focusEditorInput(
   node: EditorInputControl,
   editStart: CellEditorStart,

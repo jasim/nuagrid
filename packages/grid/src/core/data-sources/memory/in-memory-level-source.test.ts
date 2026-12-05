@@ -7,6 +7,7 @@ import {
   inMemoryReadonlyLevelSource,
   type InMemoryLevelSourceOpts,
 } from "./in-memory-level-source";
+import type { LevelWrites } from "../types";
 
 const columns: ColumnSchema[] = [
   {
@@ -60,6 +61,17 @@ const compileTestFilter = (
   return (cols) => colIds.every((id) => filter[id](cols[id]));
 };
 
+// Creates a row the way the grid does: a draft, then its save. Resolves
+// with the saved row.
+function createRow(
+  src: { write?: LevelWrites },
+  node: TreeNode,
+  atIndex?: number,
+): Promise<TreeNode> {
+  src.write!.addDraft(node, atIndex === undefined ? undefined : { atIndex });
+  return src.write!.saveDraft(node.rowKey);
+}
+
 const baseOpts = (
   extra: Partial<InMemoryLevelSourceOpts<TestFilter>> = {},
 ): InMemoryLevelSourceOpts<TestFilter> => ({
@@ -73,17 +85,13 @@ const baseOpts = (
 });
 
 describe("inMemoryLevelSource (writable)", () => {
-  it("exposes a write capability", () => {
+  it("keeps query metadata out of every snapshot, but the sort of the rows shown", async () => {
     const src = inMemoryLevelSource(baseOpts());
-    expect(src.write).toBeDefined();
-  });
-
-  it("keeps query metadata out of every snapshot", async () => {
-    const src = inMemoryLevelSource(baseOpts());
-    expect(src.state().snapshot).toEqual({ nodes: fixtureNodes() });
+    expect(src.state().snapshot).toEqual({ nodes: fixtureNodes(), epoch: 1 });
     await src.query!.sort!.set([{ colId: "amount", direction: "asc" }]);
-    expect("sort" in src.state().snapshot).toBe(false);
-    src.write.applyChanges([{ rowKey: "a", colId: "amount", value: 99 }]);
+    // The sort of the request that brought the rows, for what describes them.
+    expect(src.state().snapshot.sort).toEqual([{ colId: "amount", direction: "asc" }]);
+    src.write!.edit([{ rowKey: "a", colId: "amount", value: 99 }]);
     expect("serverManaged" in src.state().snapshot).toBe(false);
     expect("pagination" in src.state().snapshot).toBe(false);
   });
@@ -153,11 +161,11 @@ describe("inMemoryLevelSource (writable)", () => {
       levelName: "items",
       columns: { id: "created", name: "Created" },
     };
-    const result = await src.write.createNode(created);
+    const result = await createRow(src, created);
     created.columns.name = "Mutated created";
-    expect(result.node.columns.name).toBe("Created");
+    expect(result.columns.name).toBe("Created");
     expect(src.state().snapshot.nodes[1].columns.name).toBe("Created");
-    expect(Object.isFrozen(result.node)).toBe(true);
+    expect(Object.isFrozen(result)).toBe(true);
   });
 
   it("query.sort re-sorts, allocates new nodes ref, fires subscribers exactly once", async () => {
@@ -223,8 +231,8 @@ describe("inMemoryLevelSource (writable)", () => {
       baseOpts({ initialNodes: many, initialPage: 2, initialPageSize: 5 }),
     );
 
-    expect(middlePage.write.canAppendRow?.()).toBe(false);
-    expect(lastPage.write.canAppendRow?.()).toBe(true);
+    expect(middlePage.write!.canAppendRow()).toBe(false);
+    expect(lastPage.write!.canAppendRow()).toBe(true);
   });
 
   it("rejects non-integer private pagination windows at construction", () => {
@@ -240,7 +248,7 @@ describe("inMemoryLevelSource (writable)", () => {
     const src = inMemoryLevelSource(baseOpts());
     const before = src.state().snapshot;
 
-    src.write.applyChanges([{ rowKey: "a", colId: "amount", value: 999 }]);
+    src.write!.edit([{ rowKey: "a", colId: "amount", value: 999 }]);
     const after = src.state().snapshot;
 
     expect(after.nodes).not.toBe(before.nodes);
@@ -254,7 +262,7 @@ describe("inMemoryLevelSource (writable)", () => {
     const originalA = initial[0];
     const src = inMemoryLevelSource(baseOpts({ initialNodes: initial }));
 
-    src.write.applyChanges([{ rowKey: "a", colId: "amount", value: 999 }]);
+    src.write!.edit([{ rowKey: "a", colId: "amount", value: 999 }]);
 
     // Caller's original reference is untouched — the source clones on edit.
     expect(originalA.columns.amount).toBe(30);
@@ -265,7 +273,7 @@ describe("inMemoryLevelSource (writable)", () => {
     const sub = vi.fn();
     src.subscribe(sub);
 
-    src.write.applyChanges([
+    src.write!.edit([
       { rowKey: "a", colId: "amount", value: 100 },
       { rowKey: "b", colId: "amount", value: 200 },
       { rowKey: "c", colId: "amount", value: 300 },
@@ -281,56 +289,68 @@ describe("inMemoryLevelSource (writable)", () => {
     expect(byId.get("c")).toBe(300);
   });
 
-  it("applyChanges throws on a missing rowKey and leaves the snapshot unchanged", () => {
+  it("an edit of a missing rowKey is refused per cell; the other edits of the call land", () => {
     const src = inMemoryLevelSource(baseOpts());
-    const before = src.state().snapshot;
     const sub = vi.fn();
     src.subscribe(sub);
 
     expect(() =>
-      src.write.applyChanges([
+      src.write!.edit([
         { rowKey: "a", colId: "amount", value: 100 },
         { rowKey: "ghost", colId: "amount", value: 999 },
       ]),
-    ).toThrow(/no node with rowKey 'ghost'/);
+    ).not.toThrow();
 
-    expect(src.state().snapshot).toBe(before);
-    expect(sub).not.toHaveBeenCalled();
+    expect(sub).toHaveBeenCalledTimes(1);
+    const snap = src.state().snapshot;
+    expect(snap.nodes.map((n) => [n.rowKey, n.columns.amount])).toEqual([
+      ["a", 100],
+      ["b", 10],
+      ["c", 20],
+    ]);
+    expect(snap.cellWrites?.get("ghost")?.get("amount")).toEqual({
+      kind: "rejected",
+      reason: "inMemoryLevelSource: no row with rowKey 'ghost'",
+      value: 999,
+    });
+    expect(snap.cellWrites?.has("a")).toBe(false);
   });
 
-  it("applyChanges on a missing rowKey throws and does not mutate state", () => {
+  it("an edit of a missing rowKey does not change the rows", () => {
     const src = inMemoryLevelSource(baseOpts());
     const before = src.state().snapshot;
 
-    expect(() =>
-      src.write.applyChanges([{ rowKey: "ghost", colId: "amount", value: 1 }]),
-    ).toThrow(/no node with rowKey 'ghost'/);
-    expect(src.state().snapshot).toBe(before);
+    src.write!.edit([{ rowKey: "ghost", colId: "amount", value: 1 }]);
+
+    const after = src.state().snapshot;
+    expect(after.nodes).toBe(before.nodes);
+    expect(after.cellWrites?.get("ghost")?.get("amount")?.kind).toBe(
+      "rejected",
+    );
   });
 
-  it("createNode appends by default and surfaces the new node", async () => {
+  it("a saved draft appends by default and surfaces the new node", async () => {
     const src = inMemoryLevelSource(baseOpts());
-    const result = await src.write.createNode({
+    const result = await createRow(src, {
       rowKey: "d",
       levelName: "items",
       columns: { id: "d", amount: 5, name: "Date" },
     });
     expect(result).toEqual({
-      node: {
-        rowKey: "d",
-        levelName: "items",
-        columns: { id: "d", amount: 5, name: "Date" },
-      },
-      atIndex: 3,
+      rowKey: "d",
+      levelName: "items",
+      columns: { id: "d", amount: 5, name: "Date" },
     });
+    expect(src.state().snapshot.drafts ?? []).toEqual([]);
     const snap = src.state().snapshot;
     expect(snap.nodes).toHaveLength(4);
     expect(snap.nodes[3].columns.id).toBe("d");
   });
 
-  it("createNode at index puts the node in the right base position", async () => {
+  it("a draft saved at an index puts the node in the right base position", async () => {
     const src = inMemoryLevelSource(baseOpts());
-    await src.write.createNode(
+    await createRow(
+      src,
       {
         rowKey: "z",
         levelName: "items",
@@ -342,22 +362,38 @@ describe("inMemoryLevelSource (writable)", () => {
     expect(snap.nodes.map((n) => n.columns.id)).toEqual(["a", "z", "b", "c"]);
   });
 
-  it("rejects invalid creates before mutation or notification", async () => {
-    const src = inMemoryLevelSource(baseOpts());
+  it("refuses a create whose key a row it holds already has, leaving the rows", async () => {
+    // Row "b" is filtered out of view, so the draft's key isn't one the
+    // level shows, but the source holds it.
+    const src = inMemoryLevelSource(
+      baseOpts({
+        initialFilter: {
+          amount: (v: unknown) => typeof v === "number" && v >= 20,
+        },
+      }),
+    );
     const before = src.state().snapshot;
-    const subscriber = vi.fn();
-    src.subscribe(subscriber);
 
     await expect(
-      src.write.createNode({
-        rowKey: "a",
+      createRow(src, {
+        rowKey: "b",
         levelName: "items",
-        columns: { id: "replacement-a" },
+        columns: { id: "replacement-b" },
       }),
-    ).rejects.toThrow('duplicate TreeNode.rowKey "a"');
+    ).rejects.toThrow('duplicate TreeNode.rowKey "b"');
 
-    expect(src.state().snapshot).toBe(before);
-    expect(subscriber).not.toHaveBeenCalled();
+    const after = src.state().snapshot;
+    expect(after.nodes).toBe(before.nodes);
+    expect(after.drafts).toEqual([
+      {
+        rowKey: "b",
+        columns: { id: "replacement-b" },
+        state: {
+          kind: "failed",
+          reason: 'inMemoryLevelSource: insert: duplicate TreeNode.rowKey "b"',
+        },
+      },
+    ]);
   });
 
   it("validates replaceNodes before replacing the current snapshot", () => {
@@ -377,23 +413,27 @@ describe("inMemoryLevelSource (writable)", () => {
     expect(subscriber).not.toHaveBeenCalled();
   });
 
-  it("removeNode drops the node", () => {
+  it("remove drops the node", async () => {
     const src = inMemoryLevelSource(baseOpts());
-    src.write.applyChanges([{ rowKey: "b", colId: "amount", value: 100 }]);
-    src.write.removeNode("b");
+    src.write!.edit([{ rowKey: "b", colId: "amount", value: 100 }]);
+    const removing = src.write!.remove(["b"]);
     const snap = src.state().snapshot;
     expect(snap.nodes.map((n) => n.columns.id)).toEqual(["a", "c"]);
+    await expect(removing).resolves.toEqual([
+      { rowKey: "b", outcome: "removed" },
+    ]);
   });
 
-  it("onReconcile never fires for in-memory sources", () => {
+  it("never publishes a pending write mark", () => {
     const src = inMemoryLevelSource(baseOpts());
-    const onR = vi.fn();
-    src.write.onReconcile(onR);
+    const marks: unknown[] = [];
+    src.subscribe(() => marks.push(src.state().snapshot.cellWrites));
 
-    src.write.applyChanges([{ rowKey: "a", colId: "amount", value: 999 }]);
-    src.write.applyChanges([{ rowKey: "b", colId: "amount", value: 77 }]);
+    src.write!.edit([{ rowKey: "a", colId: "amount", value: 999 }]);
+    src.write!.edit([{ rowKey: "b", colId: "amount", value: 77 }]);
 
-    expect(onR).not.toHaveBeenCalled();
+    expect(marks).toHaveLength(2);
+    expect(marks.every((m) => m === undefined)).toBe(true);
   });
 
   it("aggregator runs after filter/sort/window; rollups and footerRows reflect the windowed set", () => {
@@ -456,7 +496,7 @@ describe("inMemoryLevelSource (writable)", () => {
     const src = inMemoryLevelSource(baseOpts({ aggregator }));
     const before = src.state().snapshot;
     // Same total → the source reuses the prior footerRows reference.
-    src.write.applyChanges([{ rowKey: "a", colId: "name", value: "Apricot" }]);
+    src.write!.edit([{ rowKey: "a", colId: "name", value: "Apricot" }]);
     const after = src.state().snapshot;
     expect(after.footerRows).toBe(before.footerRows);
     expect(after.nodes).not.toBe(before.nodes);
@@ -485,13 +525,13 @@ describe("inMemoryLevelSource (writable)", () => {
     src.subscribe(duplicate);
 
     expect(() =>
-      src.write.applyChanges([{ rowKey: "a", colId: "amount", value: 31 }]),
+      src.write!.edit([{ rowKey: "a", colId: "amount", value: 31 }]),
     ).not.toThrow();
     expect(calls).toEqual(["duplicate", "throw", "duplicate"]);
     expect(report).toHaveBeenCalledWith(observerError);
 
     unsubscribeFirst();
-    src.write.applyChanges([{ rowKey: "a", colId: "amount", value: 32 }]);
+    src.write!.edit([{ rowKey: "a", colId: "amount", value: 32 }]);
     expect(duplicate).toHaveBeenCalledTimes(3);
   });
 
@@ -542,7 +582,7 @@ describe("inMemoryLevelSource (writable)", () => {
   it("with paginationMode 'none', snapshots stay unpaged and append is allowed", () => {
     const src = inMemoryLevelSource(baseOpts({ paginationMode: "none" }));
     expect("pagination" in src.state().snapshot).toBe(false);
-    expect(src.write.canAppendRow?.()).toBe(true);
+    expect(src.write!.canAppendRow()).toBe(true);
   });
 });
 
@@ -583,10 +623,9 @@ describe("inMemoryReadonlyLevelSource", () => {
 
   it("edit verbs are absent from the read surface", () => {
     const src = inMemoryReadonlyLevelSource(baseOpts());
-    expect("applyChanges" in src).toBe(false);
-    expect("createNode" in src).toBe(false);
-    expect("removeNode" in src).toBe(false);
-    expect("onReconcile" in src).toBe(false);
+    for (const verb of ["edit", "remove", "addDraft", "saveDraft", "discardDraft"]) {
+      expect(verb in src).toBe(false);
+    }
   });
 
   it("query sort/filter work and emit identity-stable snapshots", async () => {
@@ -616,8 +655,104 @@ describe("inMemoryReadonlyLevelSource", () => {
     expect(src.state().snapshot).toBe(s3);
   });
 
-  it("does not expose refetch on in-memory readonly sources", () => {
+  it("refetch on an in-memory readonly source answers the same rows", async () => {
     const src = inMemoryReadonlyLevelSource(baseOpts());
-    expect(src.query?.refetch).toBeUndefined();
+    const before = src.state().snapshot;
+    const result = await src.query!.refetch!();
+    expect(result.kind).toBe("ready");
+    expect(src.state().snapshot.nodes).toBe(before.nodes);
+    expect(src.state().snapshot.epoch).toBe(before.epoch);
+  });
+});
+
+describe("inMemoryLevelSource grouping", () => {
+  const base = {
+    initialNodes: fixtureNodes(),
+    columns,
+    sortMode: "client" as const,
+    filterMode: "none" as const,
+    paginationMode: "none" as const,
+  };
+
+  it("exposes a group capability only with groupMode 'client'", () => {
+    expect(inMemoryLevelSource(base).query?.group).toBeUndefined();
+    const source = inMemoryLevelSource({ ...base, groupMode: "client" });
+    expect(source.query?.group?.current()).toBeUndefined();
+    expect(source.state().snapshot.grouping).toBeUndefined();
+  });
+
+  it("ignores initialGroupBy without groupMode 'client'", () => {
+    const source = inMemoryLevelSource({ ...base, initialGroupBy: ["name"] });
+    expect(source.state().snapshot.grouping).toBeUndefined();
+  });
+
+  it("publishes groups and ungroups with undefined", async () => {
+    const source = inMemoryLevelSource({
+      ...base,
+      groupMode: "client",
+      initialGroupBy: ["name"],
+    });
+    expect(source.state().snapshot.grouping?.groups.map((g) => g.key)).toEqual([
+      "Apple",
+      "Banana",
+      "Cherry",
+    ]);
+    await source.query!.group!.set(undefined);
+    expect(source.state().snapshot.grouping).toBeUndefined();
+  });
+
+  it("regroups after an edit moves a row to another group", () => {
+    const source = inMemoryLevelSource({
+      ...base,
+      groupMode: "client",
+      initialGroupBy: ["name"],
+    });
+    source.write!.edit([{ rowKey: "c", colId: "name", value: "Apple" }]);
+    const groups = source.state().snapshot.grouping!.groups;
+    expect(groups.map((g) => [g.key, g.rowKeys])).toEqual([
+      ["Apple", ["a", "c"]],
+      ["Banana", ["b"]],
+    ]);
+    expect(source.state().snapshot.nodes.map((n) => n.rowKey)).toEqual([
+      "a",
+      "c",
+      "b",
+    ]);
+  });
+
+  it("throws at construction with client pagination, a tree, or a bad initial grouping", () => {
+    expect(() =>
+      inMemoryLevelSource({
+        ...base,
+        groupMode: "client",
+        paginationMode: "client",
+      }),
+    ).toThrow(/groups would cover one page only/);
+    expect(() =>
+      inMemoryLevelSource({
+        ...base,
+        groupMode: "client",
+        tree: { parentKeyField: "id" },
+      }),
+    ).toThrow(/either a tree or grouped/);
+    expect(() =>
+      inMemoryLevelSource({
+        ...base,
+        groupMode: "client",
+        initialGroupBy: ["nope"],
+      }),
+    ).toThrow(/not a column of the level/);
+    expect(() =>
+      inMemoryLevelSource({
+        ...base,
+        columns: columns.map((column) =>
+          column.id === "name"
+            ? { ...column, aggregate: "min" as const, compare: undefined }
+            : column,
+        ),
+        sortMode: "none",
+        groupMode: "client",
+      }),
+    ).toThrow(/aggregate "min" but no compare/);
   });
 });

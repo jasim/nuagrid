@@ -14,9 +14,7 @@ removed. Change the import:
 `controllerFor` returns a `GridController`, which replaces the
 `GridControllerPublic` type; `cursorManagerFor` returns a `CursorManager`.
 Both types, and `GridReadonlyStore`, the store shape a controller and its
-`effects` share, are exported from `@nuagrid/grid`. `createPhantomChannel`
-also moves to `@nuagrid/grid`, so a host can create the draft channel that
-`RuntimeArgs.phantoms` accepts.
+`effects` share, are exported from `@nuagrid/grid`.
 
 The other `./advanced` exports are no longer public: `cellActivationFor`,
 `materializedChildren`, `planCursorContinuationForRowRemoval`,

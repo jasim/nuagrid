@@ -1,15 +1,17 @@
 import { describe, expectTypeOf, it } from "vitest";
+import { rootPath } from "../types/identity";
 import type {
+  CommitOp,
   LevelDataSource,
   LevelSnapshot,
-  ReconcileEvent,
-  WriteCapability,
+  LevelWrites,
+  WriteEvent,
 } from "./types";
 
 describe("LevelDataSource capability surface", () => {
   it("keeps write verbs behind the optional write capability", () => {
     expectTypeOf<LevelDataSource["write"]>().toEqualTypeOf<
-      WriteCapability | undefined
+      LevelWrites | undefined
     >();
   });
 
@@ -18,26 +20,26 @@ describe("LevelDataSource capability surface", () => {
     type _ApplyChanges = LevelDataSource["applyChanges"];
     // @ts-expect-error — callers must go through source.write.
     type _CreateNode = LevelDataSource["createNode"];
+    // @ts-expect-error — callers must go through source.write.
+    type _Edit = LevelDataSource["edit"];
   });
 });
 
-describe("ReconcileEvent discriminated union", () => {
-  it("kind switch exhaustively narrows the three variants", () => {
-    function check(e: ReconcileEvent): string {
+describe("WriteEvent discriminated union", () => {
+  it("kind switch exhaustively narrows the two variants", () => {
+    function check(e: WriteEvent): string {
       switch (e.kind) {
-        case "agreed":
+        case "saved":
+          expectTypeOf(e.op).toEqualTypeOf<CommitOp>();
           expectTypeOf(e.value).toBeUnknown();
-          return "agreed";
-        case "diverged":
-          expectTypeOf(e.optimisticValue).toBeUnknown();
-          expectTypeOf(e.authoritativeValue).toBeUnknown();
-          expectTypeOf(e.priorValue).toBeUnknown();
-          return "diverged";
-        case "rejected":
-          expectTypeOf(e.optimisticValue).toBeUnknown();
+          return "saved";
+        case "failed":
+          expectTypeOf(e.op).toEqualTypeOf<CommitOp>();
+          expectTypeOf(e.mark).toEqualTypeOf<
+            "rejected" | "unconfirmed" | "mayHaveBeenSaved"
+          >();
           expectTypeOf(e.reason).toBeString();
-          expectTypeOf(e.priorValue).toBeUnknown();
-          return "rejected";
+          return "failed";
         default: {
           // If a new variant is added without updating this switch, the
           // assignment to `never` is a compile-time error.
@@ -46,20 +48,17 @@ describe("ReconcileEvent discriminated union", () => {
         }
       }
     }
-    check({ kind: "agreed", rowKey: "r", colId: "c", value: 1 });
-  });
-
-  it("does not include a previousValue field on agreed", () => {
-    type AgreedKeys = keyof Extract<ReconcileEvent, { kind: "agreed" }>;
-    expectTypeOf<AgreedKeys>().toEqualTypeOf<
-      "kind" | "rowKey" | "colId" | "value"
-    >();
+    check({
+      kind: "saved",
+      path: rootPath("rows"),
+      op: { kind: "remove", rowKey: "r" },
+    });
   });
 });
 
 describe("LevelSnapshot", () => {
-  it("requires only the renderable nodes payload", () => {
-    type NodesKey = "nodes";
+  it("requires only the renderable nodes payload and its epoch", () => {
+    type NodesKey = "nodes" | "epoch";
     type SnapshotRequiredKeys = {
       [K in keyof LevelSnapshot]-?: undefined extends LevelSnapshot[K]
         ? never

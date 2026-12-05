@@ -7,6 +7,7 @@ import { columnPreset } from "../../column-preset";
 import { inMemoryGridDataSource } from "../data-sources/memory/in-memory-grid-source";
 import { createGridRuntime, runtimeInternalsFor } from "../runtime/runtime";
 import { makeLevelRowId, makeRowId, rootPath } from "../types/identity";
+import type { TreeNode } from "../types/level-row";
 import type { GridSchema } from "../types/schema";
 import type { CellSelectionRectangle } from "../types/selection";
 import { GridLevel } from "./GridLevel";
@@ -75,7 +76,7 @@ describe("GridLevel selected-cell summary", () => {
       runtimeInternalsFor(runtime!).cursorManager.setCellRange(
         path,
         { rowId: firstRowId, colId: "amount" },
-        { rowId: secondRowId, colId: "amount" },
+        { rowId: secondRowId, colId: "amount" }, "take",
       );
     });
     expect(summaryText(mounted.container)).toBe("Sum5");
@@ -98,7 +99,7 @@ describe("GridLevel selected-cell summary", () => {
       runtimeInternalsFor(runtime!).cursorManager.setCellRange(
         path,
         { rowId: draftRowId, colId: "amount" },
-        { rowId: draftRowId, colId: "amount" },
+        { rowId: draftRowId, colId: "amount" }, "take",
       );
     });
     expect(summaryText(mounted.container)).toBe("Sum4");
@@ -107,6 +108,46 @@ describe("GridLevel selected-cell summary", () => {
       runtime!.root.drafts.setCell("draft", "amount", 6);
     });
     expect(summaryText(mounted.container)).toBe("Sum6");
+  });
+
+  it("sums only the data rows of a range that crosses a subtotal and a rollup", async () => {
+    runtime = createSummaryRuntime([
+      { rowKey: "one", levelName: "rows", columns: { amount: 2 } },
+      { rowKey: "two", levelName: "rows", columns: { amount: 3 } },
+      {
+        rowKey: "sub",
+        levelName: "rows",
+        kind: "subtotal",
+        columns: { amount: 5 },
+      },
+      {
+        rowKey: "three",
+        levelName: "rows",
+        columns: { amount: 4 },
+        rollup: { amount: 4 },
+      },
+    ]);
+    mounted = await render(
+      createElement(GridRuntimeProvider, {
+        runtime,
+        children: createElement(GridLevel, {
+          path,
+          chrome: columnPreset.chrome(),
+          presentation: "tabular",
+        }),
+      }),
+    );
+
+    await act(async () => {
+      runtimeInternalsFor(runtime!).cursorManager.setCellRange(
+        path,
+        { rowId: firstRowId, colId: "amount" },
+        { rowId: makeLevelRowId(path, "rollup", "three"), colId: "amount" },
+        "take",
+      );
+    });
+    // 2 + 3 + 4: the subtotal (5) and the rollup (4) are left out.
+    expect(summaryText(mounted.container)).toBe("Sum9");
   });
 
   it("exposes a stable live rectangle to composing components", async () => {
@@ -118,7 +159,7 @@ describe("GridLevel selected-cell summary", () => {
       runtimeInternalsFor(runtime!).cursorManager.setCellRange(
         path,
         { rowId: firstRowId, colId: "amount" },
-        { rowId: secondRowId, colId: "amount" },
+        { rowId: secondRowId, colId: "amount" }, "take",
       );
     });
     const selected = observed.at(-1);
@@ -156,20 +197,22 @@ function RectangleProbe({
   observed: (CellSelectionRectangle | null)[];
   revision: string;
 }) {
-  observed.push(useCellSelectionRectangle(path));
+  observed.push(useCellSelectionRectangle(path, "tabular"));
   return null;
 }
 
-function createSummaryRuntime() {
+function createSummaryRuntime(
+  tree: TreeNode[] = [
+    { rowKey: "one", levelName: "rows", columns: { amount: 2 } },
+    { rowKey: "two", levelName: "rows", columns: { amount: 3 } },
+  ],
+) {
   return createGridRuntime({
     schema,
     phantomRows: {},
     dataSource: inMemoryGridDataSource({
       schema,
-      tree: [
-        { rowKey: "one", levelName: "rows", columns: { amount: 2 } },
-        { rowKey: "two", levelName: "rows", columns: { amount: 3 } },
-      ],
+      tree,
       levels: {
         rows: {
           sortMode: "none",

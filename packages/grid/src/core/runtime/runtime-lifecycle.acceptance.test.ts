@@ -1,20 +1,23 @@
 import { describe, expect, it, vi } from "vitest";
 import { controllerFor } from "./runtime-controls";
 import type {
+  AdapterLevel,
+  CommitEndpoint,
+  CommitResult,
+  FetchAnswer,
   GridDataSource,
-  CreateNodeResult,
   LevelDataSource,
   LevelSourceState,
-  PhantomChannel,
   SourceLoadResult,
-  WriteCapability,
 } from "../data-sources/types";
-import { createPhantomChannel } from "../data-sources/phantom-channel";
+import { syncGridDataSource } from "../sync/level";
+import { DataSourceClosedError } from "../sync/driver";
 import {
   childPath,
   makeRowId,
   rootPath,
   rowKeyOfRowId,
+  trailingEdge,
   type GridPath,
   type RowKey,
 } from "../types/identity";
@@ -85,119 +88,232 @@ const itemNodes = (): TreeNode[] => [
   { rowKey: "banana", levelName: "items", columns: { name: "Banana" } },
 ];
 
-type WritableLevelSource = LevelDataSource & { write: WriteCapability };
-type Refetch = NonNullable<NonNullable<LevelDataSource["query"]>["refetch"]>;
+const flatPath = rootPath("rows");
+const groupsPath = rootPath("groups");
+const fruitItemsPath = childPath(groupsPath, "fruit", "items");
 
+// The server side of one level path, behind an adapter over the data
+// source's kernel. Its endpoints answer at once unless an option returns a
+// promise, so a write without one is answered, fetched again and published
+// in the task it is made in.
 type MutableSourceApi = {
+  // The rows the server holds.
   readonly nodes: () => readonly TreeNode[];
+  // Changes the rows the server holds, telling nobody.
+  readonly setNodes: (nodes: readonly TreeNode[]) => void;
+  // Changes the rows the server holds and says so (`onRowsChanged`): the
+  // grid fetches the level, and the fetch lands in the same task.
   readonly publish: (nodes: readonly TreeNode[]) => void;
 };
 
 type MutableSourceOptions = {
+  // The server's remove of a row. Throws or rejects to refuse it; by default
+  // the row leaves the server's rows.
   readonly removeNode?: (
     rowKey: RowKey,
     api: MutableSourceApi,
   ) => void | Promise<void>;
-  readonly createNode?: WriteCapability["createNode"];
-  readonly refetch?: Refetch;
+  // The server's insert. Returns the saved row; by default the node is saved
+  // as it is, at its index or at the end.
+  readonly createNode?: (
+    node: TreeNode,
+    atIndex: number | undefined,
+  ) => TreeNode | Promise<TreeNode>;
+  // The answer to a fetch; by default the server's rows.
+  readonly fetch?: (api: MutableSourceApi) => FetchAnswer | Promise<FetchAnswer>;
 };
 
 type MutableSourceHarness = MutableSourceApi & {
-  readonly source: WritableLevelSource;
-  readonly removeNode: ReturnType<typeof vi.fn<WriteCapability["removeNode"]>>;
-  readonly createNode: ReturnType<typeof vi.fn<WriteCapability["createNode"]>>;
-  readonly refetch: ReturnType<typeof vi.fn<Refetch>>;
+  readonly level: AdapterLevel;
+  // The server endpoints the grid called, op by op.
+  readonly removeNode: ReturnType<
+    typeof vi.fn<(rowKey: RowKey) => void | Promise<void>>
+  >;
+  readonly createNode: ReturnType<
+    typeof vi.fn<(node: TreeNode, atIndex: number | undefined) => TreeNode | Promise<TreeNode>>
+  >;
+  readonly commit: ReturnType<typeof vi.fn<CommitEndpoint>>;
+  readonly fetch: ReturnType<typeof vi.fn<() => FetchAnswer | Promise<FetchAnswer>>>;
+  // The grid disposed a level source the data source built for this path.
   readonly dispose: ReturnType<typeof vi.fn<() => void>>;
+  // The level source last built for this path.
+  readonly current: () => LevelDataSource | undefined;
+  // Wiring for the data source: how to say the rows changed, and the level
+  // source it built.
+  readonly bind: (notify: () => void) => void;
+  readonly built: (source: LevelDataSource) => void;
 };
+
+function isPromise<T>(value: T | Promise<T>): value is Promise<T> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as Promise<T>).then === "function"
+  );
+}
 
 function mutableSource(
   initialNodes: readonly TreeNode[],
   options: MutableSourceOptions = {},
 ): MutableSourceHarness {
-  let state: Extract<LevelSourceState, { status: "ready" }> = {
-    status: "ready",
-    snapshot: { nodes: initialNodes },
-  };
-  const subscribers = new Set<() => void>();
-
+  let nodes = initialNodes;
+  let notify: (() => void) | null = null;
+  let current: LevelDataSource | undefined;
   const api: MutableSourceApi = {
-    nodes: () => state.snapshot.nodes,
-    publish(nodes) {
-      state = { status: "ready", snapshot: { nodes } };
-      for (const subscriber of Array.from(subscribers)) subscriber();
+    nodes: () => nodes,
+    setNodes(next) {
+      nodes = next;
+    },
+    publish(next) {
+      nodes = next;
+      notify?.();
     },
   };
-
-  const removeNode = vi.fn<WriteCapability["removeNode"]>((rowKey) => {
+  const removeNode = vi.fn((rowKey: RowKey) => {
     if (options.removeNode) return options.removeNode(rowKey, api);
-    api.publish(api.nodes().filter((node) => node.rowKey !== rowKey));
+    nodes = nodes.filter((node) => node.rowKey !== rowKey);
   });
-  const createNode = vi.fn<WriteCapability["createNode"]>(
-    options.createNode ??
-      (async (node, atIndex) => {
-        const next = api.nodes().slice();
-        const index = atIndex ?? next.length;
-        next.splice(index, 0, node);
-        api.publish(next);
-        return { node, atIndex: index };
-      }),
-  );
-  const refetch = vi.fn<Refetch>(
-    options.refetch ??
-      (async () => ({
-        kind: "ready",
-        state,
-      })),
-  );
-  const dispose = vi.fn(() => {
-    subscribers.clear();
-  });
-
-  const source: WritableLevelSource = {
-    state: () => state,
-    subscribe(listener) {
-      subscribers.add(listener);
-      return () => subscribers.delete(listener);
+  const createNode = vi.fn(
+    (node: TreeNode, atIndex: number | undefined) => {
+      if (options.createNode) return options.createNode(node, atIndex);
+      const next = nodes.slice();
+      next.splice(atIndex ?? next.length, 0, node);
+      nodes = next;
+      return node;
     },
-    query: { refetch },
-    write: {
-      applyChanges(changes) {
-        let nodes = api.nodes();
-        for (const change of changes) {
-          nodes = nodes.map((node) =>
-            node.rowKey === change.rowKey
-              ? {
-                  ...node,
-                  columns: { ...node.columns, [change.colId]: change.value },
-                }
-              : node,
-          );
+  );
+  const commit = vi.fn<CommitEndpoint>((ops) => {
+    const answers = ops.map((op): unknown => {
+      try {
+        switch (op.kind) {
+          case "set":
+            nodes = nodes.map((node) =>
+              node.rowKey === op.rowKey
+                ? { ...node, columns: { ...node.columns, [op.colId]: op.value } }
+                : node,
+            );
+            return {};
+          case "insert":
+            return createNode(op.node, op.atIndex);
+          case "remove":
+            return removeNode(op.rowKey);
         }
-        api.publish(nodes);
-      },
-      createNode,
-      removeNode,
-      onReconcile: () => () => {},
-      canAppendRow: () => true,
-    },
-    dispose,
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    });
+    if (!answers.some(isPromise)) {
+      return answers.map((value): CommitResult => ({
+        status: "fulfilled",
+        value: value as TreeNode | undefined,
+      }));
+    }
+    return Promise.all(
+      answers.map((answer) =>
+        Promise.resolve(answer).then(
+          (value): CommitResult => ({
+            status: "fulfilled",
+            value: value as TreeNode | undefined,
+          }),
+          (reason): CommitResult => ({ status: "rejected", reason }),
+        ),
+      ),
+    );
+  });
+  const fetch = vi.fn(() =>
+    options.fetch ? options.fetch(api) : { nodes },
+  );
+  const level: AdapterLevel = {
+    fetch: () => ({ request: {}, answer: fetch() }),
+    commit,
+    canAppendRow: () => true,
   };
-
-  return { ...api, source, removeNode, createNode, refetch, dispose };
+  return {
+    ...api,
+    level,
+    removeNode,
+    createNode,
+    commit,
+    fetch,
+    dispose: vi.fn(),
+    current: () => current,
+    bind(next) {
+      notify = next;
+    },
+    built(source) {
+      current = source;
+    },
+  };
 }
+
+// A data source over the harnesses, one per level path. A level source it
+// builds tells its harness when the grid disposes it; `extendLevel` may
+// replace it with one that misbehaves.
+function harnessDataSource(
+  root: GridPath,
+  levels: (path: GridPath) => MutableSourceHarness,
+  options: {
+    readonly dispose?: () => void;
+    readonly extendLevel?: (
+      path: GridPath,
+      source: LevelDataSource,
+    ) => LevelDataSource;
+  } = {},
+): GridDataSource {
+  const known = new Map<GridPath, MutableSourceHarness>();
+  const harnessAt = (path: GridPath) => {
+    let harness = known.get(path);
+    if (!harness) known.set(path, (harness = levels(path)));
+    return harness;
+  };
+  const notifiers = new Set<(path: GridPath) => void>();
+  return syncGridDataSource(
+    {
+      rootPath: root,
+      level: (path) => {
+        const harness = harnessAt(path);
+        harness.bind(() => {
+          for (const notify of notifiers) notify(path);
+        });
+        return harness.level;
+      },
+      canHaveChildRows: () => true,
+      refreshDelay: 0,
+      onRowsChanged: (notify) => {
+        notifiers.add(notify);
+        return () => notifiers.delete(notify);
+      },
+      ...(options.dispose ? { dispose: options.dispose } : {}),
+    },
+    {
+      extendLevel: (path, source) => {
+        const harness = harnessAt(path);
+        const owned: LevelDataSource = {
+          ...source,
+          dispose: () => {
+            harness.dispose();
+            source.dispose();
+          },
+        };
+        const built = options.extendLevel
+          ? options.extendLevel(path, owned)
+          : owned;
+        harness.built(built);
+        return built;
+      },
+    },
+  );
+}
+
+const EMPTY = mutableSource([]);
 
 function dataSourceWithRoot(
   root: MutableSourceHarness,
   dispose = vi.fn<() => void>(),
 ): GridDataSource {
-  return {
-    rootSource: () => root.source,
-    resolveChild: () => {
-      throw new Error("No child source was configured.");
-    },
-    canHaveChildRows: () => true,
+  return harnessDataSource(flatPath, (path) => (path === flatPath ? root : EMPTY), {
     dispose,
-  };
+  });
 }
 
 function hierarchyDataSource(
@@ -205,17 +321,15 @@ function hierarchyDataSource(
   child: MutableSourceHarness,
   dispose = vi.fn<() => void>(),
 ): GridDataSource {
-  return {
-    rootSource: () => root.source,
-    resolveChild: (parentPath, parentRowKey, childLevelName) => {
-      expect(parentPath).toBe(rootPath("groups"));
-      expect(parentRowKey).toBe("fruit");
-      expect(childLevelName).toBe("items");
-      return child.source;
+  return harnessDataSource(
+    groupsPath,
+    (path) => {
+      if (path === groupsPath) return root;
+      if (path === fruitItemsPath) return child;
+      return mutableSource([]);
     },
-    canHaveChildRows: () => true,
-    dispose,
-  };
+    { dispose },
+  );
 }
 
 function deferred<T>(): {
@@ -237,7 +351,7 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 function readyLoadResult(source: MutableSourceHarness): SourceLoadResult {
-  const state = source.source.state();
+  const state = source.current()!.state();
   if (state.status !== "ready") throw new Error("Expected a ready source.");
   return { kind: "ready", state };
 }
@@ -250,17 +364,13 @@ function selectedHierarchyTargets(
   readonly apple: ReturnType<typeof makeRowId>;
   readonly banana: ReturnType<typeof makeRowId>;
 } {
-  const groupsPath = rootPath("groups");
   const fruit = makeRowId(groupsPath, "fruit");
   runtime.root.childLevels!.expand(fruit);
   const itemsPath = childPath(groupsPath, "fruit", "items");
   const apple = makeRowId(itemsPath, "apple");
   const banana = makeRowId(itemsPath, "banana");
-  runtime.root.setRowSelection({ kind: "single", rowId: fruit });
-  runtime.level(itemsPath).setRowSelection({
-    kind: "set",
-    rowIds: new Set([apple, banana]),
-  });
+  runtime.root.setRowSelection(new Set([fruit]));
+  runtime.level(itemsPath).setRowSelection(new Set([apple, banana]));
   return { childPath: itemsPath, fruit, apple, banana };
 }
 
@@ -297,48 +407,35 @@ describe("runtime lifecycle acceptance", () => {
     expect(sequenceChanged).not.toHaveBeenCalled();
   });
 
-  it("rejects invalid previous snapshots and freezes the synthetic identity-error state", () => {
-    let state: LevelSourceState = {
-      status: "ready",
-      snapshot: { nodes: flatNodes() },
-    };
-    const subscribers = new Set<() => void>();
-    const applyChanges = vi.fn<WriteCapability["applyChanges"]>();
-    const source: WritableLevelSource = {
-      state: () => state,
-      subscribe(listener) {
-        subscribers.add(listener);
-        return () => subscribers.delete(listener);
-      },
-      dispose: () => subscribers.clear(),
-      write: {
-        applyChanges,
-        createNode: async (node, atIndex = 0) => ({ node, atIndex }),
-        removeNode: () => {},
-        onReconcile: () => () => {},
-      },
-    };
-    const runtime = createGridRuntime({
-      schema: flatSchema,
-      dataSource: {
-        rootSource: () => source,
-        resolveChild: () => {
-          throw new Error("No child source was configured.");
-        },
-        canHaveChildRows: () => true,
-        dispose: () => {},
-      },
-    });
-    const priorRows = runtime.root.displayedRows();
+  // A level source that publishes a snapshot with a duplicate row key (the
+  // kernel never does; this one is wrapped to misbehave). The state keeps
+  // the last usable rows as an error, frozen, and refuses writes.
+  it("rejects a snapshot with duplicate row keys and freezes the synthetic identity-error state", () => {
+    const server = mutableSource(flatNodes());
+    let broken = false;
     const duplicate = flatNodes();
     duplicate[1] = { ...duplicate[1], rowKey: duplicate[0].rowKey };
-    state = {
-      status: "refreshing",
-      snapshot: { nodes: flatNodes() },
-      previous: { nodes: duplicate },
-    };
-
-    for (const subscriber of subscribers) subscriber();
+    const runtime = createGridRuntime({
+      schema: flatSchema,
+      dataSource: harnessDataSource(flatPath, () => server, {
+        extendLevel: (_path, source) => ({
+          ...source,
+          state: (): LevelSourceState => {
+            const state = source.state();
+            return broken
+              ? {
+                  status: "ready",
+                  snapshot: { ...state.snapshot, nodes: duplicate },
+                }
+              : state;
+          },
+        }),
+      }),
+    });
+    const priorRows = runtime.root.displayedRows();
+    broken = true;
+    // The level fetches; the source publishes the broken snapshot.
+    server.publish(flatNodes().map((node) => ({ ...node })));
 
     const adapted = runtime.root.data.state();
     expect(adapted.status).toBe("refreshError");
@@ -350,7 +447,37 @@ describe("runtime lifecycle acceptance", () => {
         "Changed",
       ),
     ).toThrow("invalid row identity");
-    expect(applyChanges).not.toHaveBeenCalled();
+    expect(server.commit).not.toHaveBeenCalled();
+  });
+
+  it("classifies an identity error by whether the level has loaded, not by its row count", () => {
+    const server = mutableSource([]);
+    let broken = false;
+    const duplicate = flatNodes();
+    duplicate[1] = { ...duplicate[1], rowKey: duplicate[0].rowKey };
+    const runtime = createGridRuntime({
+      schema: flatSchema,
+      dataSource: harnessDataSource(flatPath, () => server, {
+        extendLevel: (_path, source) => ({
+          ...source,
+          state: (): LevelSourceState => {
+            const state = source.state();
+            return broken
+              ? {
+                  status: "ready",
+                  snapshot: { ...state.snapshot, nodes: duplicate },
+                }
+              : state;
+          },
+        }),
+      }),
+    });
+    expect(runtime.root.data.state().snapshot.nodes).toEqual([]);
+    broken = true;
+    server.publish(flatNodes());
+
+    // The level loaded (with zero rows) before the bad snapshot arrived.
+    expect(runtime.root.data.state().status).toBe("refreshError");
   });
 
   it("selectedDataTargets uses row selection only and never cell selection", () => {
@@ -367,7 +494,7 @@ describe("runtime lifecycle acceptance", () => {
     runtimeInternalsFor(runtime).cursorManager.setCellRange(
       path,
       { rowId: a, colId: "name" },
-      { rowId: b, colId: "name" },
+      { rowId: b, colId: "name" }, "take",
     );
 
     expect(
@@ -375,7 +502,7 @@ describe("runtime lifecycle acceptance", () => {
     ).toEqual(["a", "b"]);
     expect(runtime.rowOperations.selectedDataTargets()).toEqual([]);
 
-    runtime.root.setRowSelection({ kind: "single", rowId: b });
+    runtime.root.setRowSelection(new Set([b]));
     expect(
       runtime.rowOperations
         .selectedDataTargets()
@@ -402,11 +529,9 @@ describe("runtime lifecycle acceptance", () => {
       "target was not issued by this runtime",
     );
     expect(firstSource.removeNode).not.toHaveBeenCalled();
-    expect(firstSource.nodes().map(({ rowKey }) => rowKey)).toEqual([
-      "a",
-      "b",
-      "c",
-    ]);
+    expect(
+      first.root.displayedRows().rows.map(({ id }) => rowKeyOfRowId(id)),
+    ).toEqual(["a", "b", "c"]);
 
     await expect(second.rowOperations.remove([a])).rejects.toThrow(
       "target was not issued by this runtime",
@@ -428,25 +553,24 @@ describe("runtime lifecycle acceptance", () => {
     expect(firstSource.removeNode).toHaveBeenCalledWith("a");
   });
 
-  it("reports partial child-first removal, retains failed and unattempted selection, settles refetch, and corrects from actual removals", async () => {
+  it("reports a partial removal: every remove is made at once, deepest rows first, and a refused row comes back", async () => {
     const calls: string[] = [];
-    const firstRemoval = deferred<void>();
-    const refetch = deferred<SourceLoadResult>();
+    const childAnswer = deferred<void>();
     const failed = new Error("banana delete failed");
     const rootSource = mutableSource(groupNodes(), {
-      removeNode(rowKey, api) {
+      removeNode(rowKey) {
         calls.push(`root:${rowKey}`);
-        api.publish(api.nodes().filter((node) => node.rowKey !== rowKey));
+        throw new Error("fruit still has items");
       },
     });
     const childSource = mutableSource(itemNodes(), {
-      removeNode(rowKey) {
+      removeNode(rowKey, api) {
         calls.push(`child:${rowKey}`);
-        return rowKey === "apple"
-          ? firstRemoval.promise
-          : Promise.reject(failed);
+        return childAnswer.promise.then(() => {
+          if (rowKey === "banana") throw failed;
+          api.setNodes(api.nodes().filter((node) => node.rowKey !== rowKey));
+        });
       },
-      refetch: () => refetch.promise,
     });
     const runtime = createGridRuntime({
       schema: hierarchySchema,
@@ -458,24 +582,22 @@ describe("runtime lifecycle acceptance", () => {
     runtimeInternalsFor(runtime).cursorManager.moveRowCursorTo({
       path: selected.childPath,
       rowId: selected.banana,
-    });
+    }, "take");
     const targets = runtime.rowOperations.selectedDataTargets();
 
     const removal = runtime.rowOperations.remove(targets);
 
-    expect(calls).toEqual(["child:apple"]);
+    // The child level's removes go out first, as one commit; the master
+    // row's waits for it. Every row leaves the view at once.
+    expect(calls).toEqual(["child:apple", "child:banana"]);
+    expect(childSource.commit).toHaveBeenCalledOnce();
+    expect(rootSource.commit).not.toHaveBeenCalled();
+    expect(
+      runtime.root.displayedRows().rows.map(({ id }) => rowKeyOfRowId(id)),
+    ).toEqual(["veg"]);
     expect(
       runtimeInternalsFor(runtime).cursorManager.currentRowCursor(),
     ).toEqual({ path: rootPath("groups"), rowId: veg });
-
-    childSource.publish(
-      childSource.nodes().filter((node) => node.rowKey !== "apple"),
-    );
-    firstRemoval.resolve();
-    await flushMicrotasks();
-
-    expect(calls).toEqual(["child:apple", "child:banana"]);
-    expect(childSource.refetch).toHaveBeenCalledOnce();
     let settled = false;
     void removal.then(() => {
       settled = true;
@@ -483,25 +605,46 @@ describe("runtime lifecycle acceptance", () => {
     await flushMicrotasks();
     expect(settled).toBe(false);
 
-    refetch.reject(new Error("refetch failed"));
+    childAnswer.resolve();
     const result = await removal;
 
+    // Apple's remove was answered. Banana's refusal is replaced by the
+    // remove of the row above it, which the server refused: both rows are
+    // reported refused with its reason, and the master row comes back,
+    // marked.
     expect(result).toMatchObject({
       kind: "partial",
       removed: [{ row: { id: selected.apple } }],
+      refused: [
+        { target: { row: { id: selected.banana } }, reason: "fruit still has items" },
+        { target: { row: { id: selected.fruit } }, reason: "fruit still has items" },
+      ],
       failed: { row: { id: selected.banana } },
-      unattempted: [{ row: { id: selected.fruit } }],
-      error: failed,
     });
-    expect(calls).toEqual(["child:apple", "child:banana"]);
-    expect(rootSource.removeNode).not.toHaveBeenCalled();
-    expect(runtime.root.selectedRowIds()).toEqual([selected.fruit]);
-    expect(runtime.level(selected.childPath).selectedRowIds()).toEqual([
-      selected.banana,
-    ]);
+    expect(String((result as { error: unknown }).error)).toContain(
+      "fruit still has items",
+    );
+    expect(calls).toEqual(["child:apple", "child:banana", "root:fruit"]);
+    expect(
+      runtime.root.displayedRows().rows.map(({ id }) => rowKeyOfRowId(id)),
+    ).toEqual(["fruit", "veg"]);
+    expect(runtime.root.data.state().snapshot.rowWrites?.get("fruit")).toEqual({
+      kind: "rejected",
+      reason: "fruit still has items",
+    });
     expect(
       runtimeInternalsFor(runtime).cursorManager.currentRowCursor(),
-    ).toEqual({ path: selected.childPath, rowId: selected.banana });
+    ).toEqual({ path: rootPath("groups"), rowId: veg });
+    // A row that a remove didn't delete comes back as it was: the detail
+    // level open under it opens again, with what the server holds (design
+    // `closed-on-return`).
+    expect(runtime.root.childLevels!.isExpanded(selected.fruit)).toBe(true);
+    expect(
+      runtime
+        .level(selected.childPath)
+        .displayedRows()
+        .rows.map(({ id }) => rowKeyOfRowId(id)),
+    ).toEqual(["banana"]);
   });
 
   it("completes removal child-first and prunes descendants before registry and source observers", async () => {
@@ -509,13 +652,13 @@ describe("runtime lifecycle acceptance", () => {
     const rootSource = mutableSource(groupNodes(), {
       removeNode(rowKey, api) {
         calls.push(`root:${rowKey}`);
-        api.publish(api.nodes().filter((node) => node.rowKey !== rowKey));
+        api.setNodes(api.nodes().filter((node) => node.rowKey !== rowKey));
       },
     });
     const childSource = mutableSource(itemNodes(), {
       removeNode(rowKey, api) {
         calls.push(`child:${rowKey}`);
-        api.publish(api.nodes().filter((node) => node.rowKey !== rowKey));
+        api.setNodes(api.nodes().filter((node) => node.rowKey !== rowKey));
       },
     });
     const runtime = createGridRuntime({
@@ -559,6 +702,7 @@ describe("runtime lifecycle acceptance", () => {
     runtime.subscribeLevels(() => observe("registry"));
     runtime.root.data.subscribe(() => observe("source"));
 
+    const rootFetches = rootSource.fetch.mock.calls.length;
     const result = await runtime.rowOperations.remove(
       runtime.rowOperations.selectedDataTargets(),
     );
@@ -572,6 +716,10 @@ describe("runtime lifecycle acceptance", () => {
       ],
     });
     expect(calls).toEqual(["child:apple", "child:banana", "root:fruit"]);
+    // Its child level is released at once. Listeners hear of the remove once
+    // its step is done, when the row is out of view already, so it reads as
+    // not expanded (the grid keeps its expansion while its own remove holds
+    // it out of view, and drops it once the remove is answered).
     expect(observations).toEqual([
       {
         channel: "registry",
@@ -588,8 +736,9 @@ describe("runtime lifecycle acceptance", () => {
         controllerInactive: true,
       },
     ]);
-    expect(childSource.refetch).not.toHaveBeenCalled();
-    expect(rootSource.refetch).toHaveBeenCalledOnce();
+    // The runtime asks for no refetch: the data source fetches the root
+    // level again once its writes are answered.
+    expect(rootSource.fetch.mock.calls.length).toBeGreaterThan(rootFetches);
     expect(childSource.dispose).toHaveBeenCalledOnce();
     expect(() => runtime.level(selected.childPath)).toThrow(
       "Grid level is no longer registered.",
@@ -598,27 +747,22 @@ describe("runtime lifecycle acceptance", () => {
 
   it("keeps retained level, data, and controller facades inactive after the same path is registered again", async () => {
     const rootSource = mutableSource(groupNodes());
-    const firstChildSource = mutableSource(itemNodes());
-    const secondChildSource = mutableSource([
-      {
-        rowKey: "cherry",
-        levelName: "items",
-        columns: { name: "Cherry" },
-      },
-    ]);
-    const childSources = [firstChildSource, secondChildSource] as const;
+    const childSource = mutableSource(itemNodes());
     let childResolution = 0;
     const runtime = createGridRuntime({
       schema: hierarchySchema,
-      dataSource: {
-        rootSource: () => rootSource.source,
-        resolveChild: () => childSources[childResolution++].source,
-        canHaveChildRows: () => true,
-        dispose: () => {},
-      },
+      dataSource: harnessDataSource(
+        groupsPath,
+        (path) => (path === groupsPath ? rootSource : childSource),
+        {
+          extendLevel: (path, source) => {
+            if (path !== groupsPath) childResolution += 1;
+            return source;
+          },
+        },
+      ),
       interaction: ROW_MULTISELECT_LIST,
     });
-    const groupsPath = rootPath("groups");
     const fruit = makeRowId(groupsPath, "fruit");
     const itemsPath = childPath(groupsPath, "fruit", "items");
     runtime.root.childLevels!.expand(fruit);
@@ -628,6 +772,10 @@ describe("runtime lifecycle acceptance", () => {
     const target = runtime.root.dataRowTarget(fruit)!;
 
     await runtime.rowOperations.remove([target]);
+    // Another client makes the group again, with other items.
+    childSource.setNodes([
+      { rowKey: "cherry", levelName: "items", columns: { name: "Cherry" } },
+    ]);
     rootSource.publish(groupNodes());
     runtime.root.childLevels!.expand(fruit);
 
@@ -638,7 +786,9 @@ describe("runtime lifecycle acceptance", () => {
     expect(currentLevel.data === oldData).toBe(false);
     expect(currentController === oldController).toBe(false);
     expect(
-      currentLevel.displayedRows().rows.map((row) => row.source.rowKey),
+      currentLevel
+        .displayedRows()
+        .rows.map((row) => (row.kind === "data" ? row.source.rowKey : row.id)),
     ).toEqual(["cherry"]);
     expect(() => oldLevel.displayedRows()).toThrow(
       "Grid level is no longer registered.",
@@ -649,6 +799,158 @@ describe("runtime lifecycle acceptance", () => {
     expect(() => oldController.getState()).toThrow(
       "Grid level is no longer registered.",
     );
+  });
+
+  // A controller's listeners belong to its level registration. After the
+  // level unregisters, a held controller can still flush the effects it was
+  // handed, which notifies the old effects store; a new registration of the
+  // same path notifies its own stores. Neither reaches a listener subscribed
+  // through the old registration.
+  it("never notifies a controller listener from an old registration of the path", async () => {
+    const editableHierarchy: GridSchema = {
+      ...hierarchySchema,
+      levels: {
+        ...hierarchySchema.levels,
+        items: {
+          ...hierarchySchema.levels.items,
+          columns: [
+            {
+              ...textColumn,
+              edit: { editor: () => null, startsOn: ["enter" as const] },
+            },
+          ],
+        },
+      },
+    };
+    const rootSource = mutableSource(groupNodes());
+    const runtime = createGridRuntime({
+      schema: editableHierarchy,
+      dataSource: harnessDataSource(groupsPath, (path) =>
+        path === groupsPath ? rootSource : mutableSource(itemNodes()),
+      ),
+      interaction: CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION,
+    });
+    const internals = runtimeInternalsFor(runtime);
+    const fruit = makeRowId(groupsPath, "fruit");
+    const itemsPath = childPath(groupsPath, "fruit", "items");
+    const apple = { rowId: makeRowId(itemsPath, "apple"), colId: "name" };
+    const banana = { rowId: makeRowId(itemsPath, "banana"), colId: "name" };
+    runtime.root.childLevels!.expand(fruit);
+    const unregistered = () => {
+      try {
+        runtime.level(itemsPath);
+        return false;
+      } catch {
+        return true;
+      }
+    };
+
+    // Old listeners count what they see while the old level is live, and
+    // anything at all after it unregisters.
+    const oldController = controllerFor(runtime, itemsPath);
+    const live = { state: 0, effects: 0 };
+    const stale = { state: 0, effects: 0 };
+    oldController.subscribe(() => {
+      if (unregistered()) stale.state++;
+      else live.state++;
+    });
+    oldController.effects.subscribe(() => {
+      if (unregistered()) stale.effects++;
+      else live.effects++;
+    });
+    // The path's old effects store, subscribed past the controller facade.
+    let effectsAfterUnregister = 0;
+    internals.controllerFor(itemsPath).effects.subscribe(() => {
+      if (unregistered()) effectsAfterUnregister++;
+    });
+
+    internals.cursorManager.moveCellCursorTo(
+      { path: itemsPath, ...apple },
+      "take",
+    );
+    oldController.revealCell(banana);
+    oldController.startEdit(apple, "enter");
+    expect(oldController.getState().editing).not.toBeNull();
+    expect(oldController.effects.getState().length).toBeGreaterThan(0);
+    expect(live.state).toBeGreaterThan(0);
+    expect(live.effects).toBeGreaterThan(0);
+
+    await runtime.rowOperations.remove([runtime.root.dataRowTarget(fruit)!]);
+    expect(unregistered()).toBe(true);
+    // The renderer tearing down the old level runs the DOM work it was handed.
+    oldController.flushEffects();
+    expect(effectsAfterUnregister).toBe(1);
+
+    rootSource.publish(groupNodes());
+    runtime.root.childLevels!.expand(fruit);
+    const currentController = controllerFor(runtime, itemsPath);
+    const current = { state: 0, effects: 0 };
+    currentController.subscribe(() => current.state++);
+    currentController.effects.subscribe(() => current.effects++);
+    internals.cursorManager.moveCellCursorTo(
+      { path: itemsPath, ...banana },
+      "take",
+    );
+    currentController.revealCell(apple);
+    currentController.startEdit(banana, "enter");
+    currentController.cancelEdit();
+    currentController.flushEffects();
+
+    expect(current.state).toBeGreaterThan(0);
+    expect(current.effects).toBeGreaterThan(0);
+    expect(stale).toEqual({ state: 0, effects: 0 });
+  });
+
+  // A store notifies its listeners in turn. When one listener unregisters
+  // the level synchronously, the old registration's listeners after it in the
+  // same turn must not hear the rest of it.
+  it("silences old controller listeners when a listener unregisters the level mid-notification", () => {
+    const rootSource = mutableSource(groupNodes());
+    const runtime = createGridRuntime({
+      schema: hierarchySchema,
+      dataSource: harnessDataSource(groupsPath, (path) =>
+        path === groupsPath ? rootSource : mutableSource(itemNodes()),
+      ),
+      interaction: CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION,
+    });
+    const internals = runtimeInternalsFor(runtime);
+    const fruit = makeRowId(groupsPath, "fruit");
+    const itemsPath = childPath(groupsPath, "fruit", "items");
+    const apple = { rowId: makeRowId(itemsPath, "apple"), colId: "name" };
+    runtime.root.childLevels!.expand(fruit);
+    const unregistered = () => {
+      try {
+        runtime.level(itemsPath);
+        return false;
+      } catch {
+        return true;
+      }
+    };
+
+    const controller = controllerFor(runtime, itemsPath);
+    let removedInside = false;
+    controller.subscribe(() => {
+      if (removedInside) return;
+      removedInside = true;
+      rootSource.publish(
+        groupNodes().filter((node) => node.rowKey !== "fruit"),
+      );
+    });
+    let stale = 0;
+    for (let i = 0; i < 5; i++) {
+      controller.subscribe(() => {
+        if (unregistered()) stale++;
+      });
+    }
+
+    internals.cursorManager.moveCellCursorTo(
+      { path: itemsPath, ...apple },
+      "take",
+    );
+
+    expect(removedInside).toBe(true);
+    expect(unregistered()).toBe(true);
+    expect(stale).toBe(0);
   });
 
   it("preserves a newer user cursor move while removal is in flight", async () => {
@@ -665,16 +967,16 @@ describe("runtime lifecycle acceptance", () => {
     const a = makeRowId(path, "a");
     const b = makeRowId(path, "b");
     const c = makeRowId(path, "c");
-    runtime.root.setRowSelection({ kind: "single", rowId: b });
+    runtime.root.setRowSelection(new Set([b]));
     const cursors = runtimeInternalsFor(runtime).cursorManager;
-    cursors.moveRowCursorTo({ path, rowId: b });
+    cursors.moveRowCursorTo({ path, rowId: b }, "take");
 
     const removal = runtime.rowOperations.remove(
       runtime.rowOperations.selectedDataTargets(),
     );
     expect(cursors.currentRowCursor()).toEqual({ path, rowId: c });
 
-    cursors.moveRowCursorTo({ path, rowId: a });
+    cursors.moveRowCursorTo({ path, rowId: a }, "take");
     source.publish(source.nodes().filter((node) => node.rowKey !== "b"));
     pending.resolve();
 
@@ -682,14 +984,129 @@ describe("runtime lifecycle acceptance", () => {
     expect(cursors.currentRowCursor()).toEqual({ path, rowId: a });
   });
 
+  // The cells drawn as selected, with the cursor cell, form a rectangle: the
+  // removal's continuation is a plain cursor move, so the range goes with it
+  // at once, as it does on a source that removes synchronously (bug 45).
+  it("drops a cell range with the cursor when a pending removal moves the cursor off its row", async () => {
+    const pending = deferred<void>();
+    const source = mutableSource(flatNodes(), {
+      removeNode: () => pending.promise,
+    });
+    const runtime = createGridRuntime({
+      schema: flatSchema,
+      dataSource: dataSourceWithRoot(source),
+      interaction: CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION,
+    });
+    const path = rootPath("rows");
+    const a = makeRowId(path, "a");
+    const b = makeRowId(path, "b");
+    const c = makeRowId(path, "c");
+    const cursors = runtimeInternalsFor(runtime).cursorManager;
+    cursors.moveCellCursorTo({ path, rowId: a, colId: "name" }, "take");
+    cursors.extendCellSelectionTo({ path, rowId: b, colId: "name" }, "take");
+
+    const removal = runtime.root.removeRow("b");
+    expect(cursors.currentCellCursor()).toEqual({ path, rowId: c, colId: "name" });
+    expect(controllerFor(runtime, path).getState().cellSelection).toBeNull();
+
+    source.publish(source.nodes().filter((node) => node.rowKey !== "b"));
+    pending.resolve();
+    await removal;
+    expect(cursors.currentCellCursor()).toEqual({ path, rowId: c, colId: "name" });
+    expect(controllerFor(runtime, path).getState().cellSelection).toBeNull();
+  });
+
+  it("keeps a cell range when a pending removal leaves the cursor's row", async () => {
+    const pending = deferred<void>();
+    const source = mutableSource(flatNodes(), {
+      removeNode: () => pending.promise,
+    });
+    const runtime = createGridRuntime({
+      schema: flatSchema,
+      dataSource: dataSourceWithRoot(source),
+      interaction: CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION,
+    });
+    const path = rootPath("rows");
+    const a = makeRowId(path, "a");
+    const b = makeRowId(path, "b");
+    const cursors = runtimeInternalsFor(runtime).cursorManager;
+    cursors.moveCellCursorTo({ path, rowId: a, colId: "name" }, "take");
+    cursors.extendCellSelectionTo({ path, rowId: b, colId: "name" }, "take");
+
+    const removal = runtime.root.removeRow("c");
+    expect(cursors.currentCellCursor()).toEqual({ path, rowId: b, colId: "name" });
+    expect(controllerFor(runtime, path).getState().cellSelection).toEqual({
+      anchor: { rowId: a, colId: "name" },
+      head: { rowId: b, colId: "name" },
+    });
+
+    source.publish(source.nodes().filter((node) => node.rowKey !== "c"));
+    pending.resolve();
+    await removal;
+    expect(controllerFor(runtime, path).getState().cellSelection).toEqual({
+      anchor: { rowId: a, colId: "name" },
+      head: { rowId: b, colId: "name" },
+    });
+  });
+
+  // A range with an end on a row being removed goes when the removal starts,
+  // as it does on a source that removes synchronously, even though the
+  // cursor stays where it is.
+  it("drops a cell range anchored on a row a pending removal takes while the cursor stays", async () => {
+    const pending = deferred<void>();
+    const source = mutableSource(flatNodes(), {
+      removeNode: () => pending.promise,
+    });
+    const runtime = createGridRuntime({
+      schema: flatSchema,
+      dataSource: dataSourceWithRoot(source),
+      interaction: CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION,
+    });
+    const path = rootPath("rows");
+    const a = makeRowId(path, "a");
+    const b = makeRowId(path, "b");
+    const cursors = runtimeInternalsFor(runtime).cursorManager;
+    cursors.moveCellCursorTo({ path, rowId: a, colId: "name" }, "take");
+    cursors.extendCellSelectionTo({ path, rowId: b, colId: "name" }, "take");
+
+    const removal = runtime.root.removeRow("a");
+    expect(cursors.currentCellCursor()).toEqual({ path, rowId: b, colId: "name" });
+    expect(controllerFor(runtime, path).getState().cellSelection).toBeNull();
+
+    source.publish(source.nodes().filter((node) => node.rowKey !== "a"));
+    pending.resolve();
+    await removal;
+    expect(controllerFor(runtime, path).getState().cellSelection).toBeNull();
+  });
+
+  // Clearing the cell cursor is a cursor move: the level it leaves keeps no
+  // range, so no range is left without its cursor cell.
+  it("drops the cell range of the level the cursor leaves when the cursor is cleared", () => {
+    const source = mutableSource(flatNodes());
+    const runtime = createGridRuntime({
+      schema: flatSchema,
+      dataSource: dataSourceWithRoot(source),
+      interaction: CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION,
+    });
+    const path = rootPath("rows");
+    const cursors = runtimeInternalsFor(runtime).cursorManager;
+    cursors.moveCellCursorTo({ path, rowId: makeRowId(path, "a"), colId: "name" }, "take");
+    cursors.extendCellSelectionTo({ path, rowId: makeRowId(path, "b"), colId: "name" }, "take");
+
+    cursors.clearCellCursor();
+    expect(cursors.currentCellCursor()).toBeNull();
+    expect(controllerFor(runtime, path).getState().cellSelection).toBeNull();
+  });
+
   it("rejects a mismatched create levelName before source or event effects", async () => {
     const source = mutableSource(flatNodes());
-    const mutationCommitted = vi.fn();
+    const saved = vi.fn();
+    const failed = vi.fn();
     const sourceObserver = vi.fn();
     const runtime = createGridRuntime({
       schema: flatSchema,
       dataSource: dataSourceWithRoot(source),
-      on: { mutationCommitted },
+      on: { saved, failed },
     });
     runtime.root.data.subscribe(sourceObserver);
 
@@ -703,10 +1120,13 @@ describe("runtime lifecycle acceptance", () => {
       'node levelName "other-level" does not match level "rows"',
     );
 
-    expect(source.createNode).not.toHaveBeenCalled();
+    expect(source.commit).not.toHaveBeenCalled();
     expect(sourceObserver).not.toHaveBeenCalled();
-    expect(mutationCommitted).not.toHaveBeenCalled();
-    expect(source.nodes().map(({ rowKey }) => rowKey)).toEqual(["a", "b", "c"]);
+    expect(saved).not.toHaveBeenCalled();
+    expect(failed).not.toHaveBeenCalled();
+    expect(
+      runtime.root.displayedRows().rows.map(({ id }) => rowKeyOfRowId(id)),
+    ).toEqual(["a", "b", "c"]);
   });
 
   it("deduplicates a pending loaded-row boundary and lets only the latest origin land", async () => {
@@ -734,7 +1154,7 @@ describe("runtime lifecycle acceptance", () => {
       origin: { path, rowId: b },
       extend: false,
     };
-    cursors.moveRowCursorTo(firstEvent.origin);
+    cursors.moveRowCursorTo(firstEvent.origin, "take");
 
     expect(request(firstEvent)).toBe(true);
     expect(request(firstEvent)).toBe(true);
@@ -744,7 +1164,7 @@ describe("runtime lifecycle acceptance", () => {
       ...firstEvent,
       origin: { path, rowId: a },
     };
-    cursors.moveRowCursorTo(secondEvent.origin);
+    cursors.moveRowCursorTo(secondEvent.origin, "take");
     expect(request(secondEvent)).toBe(true);
     expect(onLoadedRowsBoundary).toHaveBeenCalledTimes(2);
 
@@ -768,6 +1188,59 @@ describe("runtime lifecycle acceptance", () => {
     });
   });
 
+  // Runtime README, "Loaded boundaries": the load's own ready result lands
+  // the cursor. A ready snapshot published while the load waits (a host
+  // write, a filter) is not that result (bug 41, race R11).
+  it("lands a pending loaded-row boundary only on its own result, not on another ready snapshot", async () => {
+    const source = mutableSource(flatNodes());
+    const load = deferred<SourceLoadResult>();
+    const runtime = createGridRuntime({
+      schema: flatSchema,
+      dataSource: dataSourceWithRoot(source),
+      interaction: CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION,
+      onLoadedRowsBoundary: () => load.promise,
+    });
+    const path = rootPath("rows");
+    const origin = { path, rowId: makeRowId(path, "c"), colId: "name" };
+    const cursors = runtimeInternalsFor(runtime).cursorManager;
+    cursors.moveCellCursorTo(origin, "take");
+
+    expect(
+      runtimeInternalsFor(runtime).requestLoadedRowsBoundary({
+        kind: "cell",
+        loadPath: path,
+        direction: "after",
+        origin,
+        colPolicy: "preserve",
+        extend: false,
+      }),
+    ).toBe(true);
+
+    source.publish(
+      source
+        .nodes()
+        .map((node) =>
+          node.rowKey === "a"
+            ? { ...node, columns: { name: "Alpha 2" } }
+            : node,
+        ),
+    );
+    await flushMicrotasks();
+    expect(cursors.currentCellCursor()).toEqual(origin);
+
+    source.publish([
+      { rowKey: "d", levelName: "rows", columns: { name: "Delta" } },
+      { rowKey: "e", levelName: "rows", columns: { name: "Epsilon" } },
+    ]);
+    load.resolve(readyLoadResult(source));
+    await flushMicrotasks();
+    expect(cursors.currentCellCursor()).toEqual({
+      path,
+      rowId: makeRowId(path, "d"),
+      colId: "name",
+    });
+  });
+
   it("clears and reports a rejected loaded-row boundary without a later unrelated landing", async () => {
     const source = mutableSource(flatNodes());
     const load = deferred<SourceLoadResult>();
@@ -783,7 +1256,7 @@ describe("runtime lifecycle acceptance", () => {
     const b = makeRowId(path, "b");
     const origin = { path, rowId: b };
     const cursors = runtimeInternalsFor(runtime).cursorManager;
-    cursors.moveRowCursorTo(origin);
+    cursors.moveRowCursorTo(origin, "take");
 
     expect(
       runtimeInternalsFor(runtime).requestLoadedRowsBoundary({
@@ -802,6 +1275,7 @@ describe("runtime lifecycle acceptance", () => {
     expect(cursors.currentRowCursor()).toEqual(origin);
 
     source.publish([
+      ...flatNodes(),
       { rowKey: "later", levelName: "rows", columns: { name: "Later" } },
     ]);
     expect(cursors.currentRowCursor()).toEqual(origin);
@@ -836,10 +1310,11 @@ describe("runtime lifecycle acceptance", () => {
       controller: vi.fn(),
     };
 
-    runtime.on("mutationCommitted", () => {
+    // The write below is answered in its own task: `saved` fires for it.
+    runtime.on("saved", () => {
       throw errors.event;
     });
-    runtime.on("mutationCommitted", later.event);
+    runtime.on("saved", later.event);
     runtime.root.data.subscribe(() => {
       throw errors.source;
     });
@@ -883,7 +1358,9 @@ describe("runtime lifecycle acceptance", () => {
     ).not.toThrow();
 
     expect(later.event).toHaveBeenCalledOnce();
-    expect(later.source).toHaveBeenCalledOnce();
+    // The level's data publishes for the write, and again for the draft,
+    // which is a write in the data source's log.
+    expect(later.source).toHaveBeenCalledTimes(2);
     expect(later.displayed).toHaveBeenCalledOnce();
     expect(later.draft).toHaveBeenCalledOnce();
     expect(later.registry).toHaveBeenCalledOnce();
@@ -891,7 +1368,13 @@ describe("runtime lifecycle acceptance", () => {
     expect(report.mock.calls.map(([error]) => error)).toEqual(
       expect.arrayContaining(Object.values(errors)),
     );
-    expect(report).toHaveBeenCalledTimes(Object.keys(errors).length);
+    // One report per call of a throwing observer, each paired with a later
+    // observer that was still called.
+    const laterCalls = Object.values(later).reduce(
+      (sum, fn) => sum + fn.mock.calls.length,
+      0,
+    );
+    expect(report).toHaveBeenCalledTimes(laterCalls);
   });
 
   it("keeps duplicate runtime observer registrations independent with idempotent unsubscribe", () => {
@@ -928,45 +1411,32 @@ describe("runtime lifecycle acceptance", () => {
     expect(callback).toHaveBeenCalledTimes(3);
   });
 
-  it("preserves an in-flight draft create result while disposal suppresses events and disposes dependencies once after settlement", async () => {
-    const created = deferred<{
-      readonly node: TreeNode;
-      readonly atIndex: number;
-    }>();
+  // Closing drops what isn't sent, rejects every write promise left at
+  // once, and releases the data source without waiting for the answer.
+  it("rejects an in-flight draft save at disposal, suppresses events, and releases dependencies once without waiting", async () => {
+    const created = deferred<TreeNode>();
     const source = mutableSource(flatNodes(), {
       createNode: () => created.promise,
     });
     const sourceDisposeFailure = new Error("source dispose failed");
-    const ownedSource: WritableLevelSource = {
-      ...source.source,
-      dispose() {
-        source.dispose();
-        throw sourceDisposeFailure;
-      },
-    };
     const dataSourceDispose = vi.fn();
-    const rawPhantoms = createPhantomChannel();
-    const phantomDispose = vi.fn(rawPhantoms.dispose);
-    const phantoms: PhantomChannel = {
-      ...rawPhantoms,
-      dispose: phantomDispose,
-    };
-    const mutationCommitted = vi.fn();
-    const phantomRowCommitted = vi.fn();
+    const saved = vi.fn();
+    const failed = vi.fn();
     const report = vi.fn();
     const runtime = createGridRuntime({
       schema: flatSchema,
-      dataSource: {
-        rootSource: () => ownedSource,
-        resolveChild: () => {
-          throw new Error("No child source was configured.");
-        },
-        canHaveChildRows: () => true,
+      dataSource: harnessDataSource(flatPath, () => source, {
         dispose: dataSourceDispose,
-      },
-      phantoms,
+        extendLevel: (_path, level) => ({
+          ...level,
+          dispose() {
+            level.dispose();
+            throw sourceDisposeFailure;
+          },
+        }),
+      }),
       phantomRows: {},
-      on: { mutationCommitted, phantomRowCommitted },
+      on: { saved, failed },
       onObserverError: report,
     });
     runtime.root.drafts.add("draft", { name: "Draft" });
@@ -974,75 +1444,124 @@ describe("runtime lifecycle acceptance", () => {
     runtime.root.drafts.subscribe(draftObserver);
 
     const commit = runtime.root.drafts.commit("draft");
+    commit.catch(() => {});
+    expect(source.createNode).toHaveBeenCalledOnce();
     expect(draftObserver).toHaveBeenCalledOnce();
     draftObserver.mockClear();
     runtime.dispose();
     runtime.dispose();
 
-    expect(source.dispose).not.toHaveBeenCalled();
-    expect(dataSourceDispose).not.toHaveBeenCalled();
-    expect(phantomDispose).not.toHaveBeenCalled();
-
-    const result = {
-      node: {
-        rowKey: "created",
-        levelName: "rows",
-        columns: { name: "Created" },
-      },
-      atIndex: 3,
-    } as const;
-    created.resolve(result);
-
-    await expect(commit).resolves.toEqual(result);
-    expect(mutationCommitted).not.toHaveBeenCalled();
-    expect(phantomRowCommitted).not.toHaveBeenCalled();
-    expect(draftObserver).not.toHaveBeenCalled();
+    await expect(commit).rejects.toBeInstanceOf(DataSourceClosedError);
     expect(source.dispose).toHaveBeenCalledOnce();
     expect(dataSourceDispose).toHaveBeenCalledOnce();
-    expect(phantomDispose).toHaveBeenCalledOnce();
     expect(report).toHaveBeenCalledWith(sourceDisposeFailure);
 
+    created.resolve({
+      rowKey: "created",
+      levelName: "rows",
+      columns: { name: "Created" },
+    });
+    await flushMicrotasks();
+
+    expect(saved).not.toHaveBeenCalled();
+    expect(failed).not.toHaveBeenCalled();
+    expect(draftObserver).not.toHaveBeenCalled();
     runtime.dispose();
     expect(source.dispose).toHaveBeenCalledOnce();
     expect(dataSourceDispose).toHaveBeenCalledOnce();
-    expect(phantomDispose).toHaveBeenCalledOnce();
+  });
+
+  it("rejects an in-flight removal of an expanded parent at disposal without reporting an observer error", async () => {
+    const removed = deferred<void>();
+    const rootSource = mutableSource(groupNodes(), {
+      removeNode: (rowKey, api) =>
+        removed.promise.then(() =>
+          api.setNodes(api.nodes().filter((node) => node.rowKey !== rowKey)),
+        ),
+    });
+    const childSource = mutableSource(itemNodes());
+    const report = vi.fn();
+    const runtime = createGridRuntime({
+      schema: hierarchySchema,
+      dataSource: hierarchyDataSource(rootSource, childSource),
+      onObserverError: report,
+    });
+    runtime.root.childLevels!.expand(makeRowId(rootPath("groups"), "fruit"));
+    expect(runtime.registeredLevels()).toHaveLength(2);
+
+    const removal = runtime.root.removeRow("fruit");
+    runtime.dispose();
+    await expect(removal).rejects.toBeInstanceOf(DataSourceClosedError);
+    removed.resolve();
+    await flushMicrotasks();
+
+    expect(report).not.toHaveBeenCalled();
+    expect(childSource.dispose).toHaveBeenCalledOnce();
+    expect(rootSource.dispose).toHaveBeenCalledOnce();
+  });
+
+  it("delivers nothing to a level's data listeners after disposal while a fetch and a write settle", async () => {
+    const refetched = deferred<void>();
+    const answered = deferred<void>();
+    let fetching = false;
+    const root = mutableSource(flatNodes(), {
+      fetch: async (api) => {
+        if (fetching) await refetched.promise;
+        return { nodes: api.nodes() };
+      },
+      removeNode: () => answered.promise,
+    });
+    const report = vi.fn();
+    const saved = vi.fn();
+    const runtime = createGridRuntime({
+      schema: flatSchema,
+      dataSource: dataSourceWithRoot(root),
+      onObserverError: report,
+      on: { saved },
+    });
+    await flushMicrotasks();
+    const listener = vi.fn();
+    runtime.root.data.subscribe(listener);
+
+    fetching = true;
+    const refetch = runtime.root.data.query!.refetch!();
+    const removal = runtime.root.removeRow("a").catch(() => {});
+    listener.mockClear();
+    runtime.dispose();
+    answered.resolve();
+    refetched.resolve();
+    await refetch;
+    await removal;
+    await flushMicrotasks();
+
+    expect(listener).not.toHaveBeenCalled();
+    expect(saved).not.toHaveBeenCalled();
+    expect(report).not.toHaveBeenCalled();
+    expect(root.dispose).toHaveBeenCalledOnce();
   });
 
   it("unwinds every acquired dependency when root registration fails", () => {
     const root = mutableSource(flatNodes());
     const failure = new Error("root subscription failed");
-    const source: WritableLevelSource = {
-      ...root.source,
-      subscribe: () => {
-        throw failure;
-      },
-    };
     const dataSourceDispose = vi.fn();
-    const rawPhantoms = createPhantomChannel();
-    const phantomDispose = vi.fn(rawPhantoms.dispose);
-    const phantoms: PhantomChannel = {
-      ...rawPhantoms,
-      dispose: phantomDispose,
-    };
 
     expect(() =>
       createGridRuntime({
         schema: flatSchema,
-        dataSource: {
-          rootSource: () => source,
-          resolveChild: () => {
-            throw new Error("No child source was configured.");
-          },
-          canHaveChildRows: () => true,
+        dataSource: harnessDataSource(flatPath, () => root, {
           dispose: dataSourceDispose,
-        },
-        phantoms,
+          extendLevel: (_path, source) => ({
+            ...source,
+            subscribe: () => {
+              throw failure;
+            },
+          }),
+        }),
       }),
     ).toThrow(failure);
 
     expect(root.dispose).toHaveBeenCalledOnce();
     expect(dataSourceDispose).toHaveBeenCalledOnce();
-    expect(phantomDispose).toHaveBeenCalledOnce();
   });
 
   it("rolls back sibling child registrations when one child factory fails", () => {
@@ -1062,43 +1581,47 @@ describe("runtime lifecycle acceptance", () => {
     };
     const root = mutableSource(groupNodes());
     const items = mutableSource(itemNodes());
+    const notes = mutableSource([]);
     const failure = new Error("notes source failed");
     const cleanupFailure = new Error("items dispose failed");
     const report = vi.fn();
-    const ownedItems: WritableLevelSource = {
-      ...items.source,
-      dispose() {
-        items.dispose();
-        throw cleanupFailure;
-      },
-    };
-    const resolveChild = vi.fn(
-      (
-        _parentPath: GridPath,
-        _parentRowKey: RowKey,
-        childLevelName: string,
-      ) => {
-        if (childLevelName === "items") return ownedItems;
-        throw failure;
-      },
-    );
+    const resolved: string[] = [];
     const runtime = createGridRuntime({
       schema,
-      dataSource: {
-        rootSource: () => root.source,
-        resolveChild,
-        canHaveChildRows: () => true,
-        dispose: () => {},
-      },
+      dataSource: harnessDataSource(
+        groupsPath,
+        (path) =>
+          path === groupsPath
+            ? root
+            : trailingEdge(path)!.childLevelName === "items"
+              ? items
+              : notes,
+        {
+          extendLevel: (path, source) => {
+            if (path === groupsPath) return source;
+            const { childLevelName } = trailingEdge(path)!;
+            resolved.push(childLevelName);
+            if (childLevelName !== "items") {
+              // The factory fails, releasing what it built.
+              source.dispose();
+              throw failure;
+            }
+            return {
+              ...source,
+              dispose() {
+                source.dispose();
+                throw cleanupFailure;
+              },
+            };
+          },
+        },
+      ),
       onObserverError: report,
     });
     const fruit = makeRowId(rootPath("groups"), "fruit");
 
     expect(() => runtime.root.childLevels!.expand(fruit)).toThrow(failure);
-    expect(resolveChild.mock.calls.map(([, , name]) => name)).toEqual([
-      "items",
-      "notes",
-    ]);
+    expect(resolved).toEqual(["items", "notes"]);
     expect(runtime.root.childLevels!.isExpanded(fruit)).toBe(false);
     expect(runtime.registeredLevels().map(({ path }) => path)).toEqual([
       rootPath("groups"),
@@ -1109,43 +1632,33 @@ describe("runtime lifecycle acceptance", () => {
 
   it("installs a source entry before a synchronous subscription notification", () => {
     const root = mutableSource(flatNodes());
-    const source: WritableLevelSource = {
-      ...root.source,
-      subscribe(listener) {
-        const unsubscribe = root.source.subscribe(listener);
-        listener();
-        return unsubscribe;
-      },
-    };
-
     const runtime = createGridRuntime({
       schema: flatSchema,
-      dataSource: {
-        rootSource: () => source,
-        resolveChild: () => {
-          throw new Error("No child source was configured.");
-        },
-        canHaveChildRows: () => true,
-        dispose: () => {},
-      },
+      dataSource: harnessDataSource(flatPath, () => root, {
+        extendLevel: (_path, source) => ({
+          ...source,
+          subscribe(listener) {
+            const unsubscribe = source.subscribe(listener);
+            listener();
+            return unsubscribe;
+          },
+        }),
+      }),
     });
 
     expect(runtime.root.displayedRows().rows).toHaveLength(3);
     runtime.dispose();
   });
 
-  it("defers dependency disposal until every concurrent command settles", async () => {
-    const first = deferred<CreateNodeResult>();
-    const second = deferred<CreateNodeResult>();
+  it("releases dependencies at disposal without waiting for concurrent commands, rejecting each", async () => {
+    const first = deferred<TreeNode>();
+    const second = deferred<TreeNode>();
     const pending = [first, second];
     const root = mutableSource(flatNodes(), {
-      createNode: (node, atIndex) => {
+      createNode: () => {
         const operation = pending.shift();
         if (!operation) throw new Error("Unexpected create command.");
-        return operation.promise.then(() => ({
-          node,
-          atIndex: atIndex ?? flatNodes().length,
-        }));
+        return operation.promise;
       },
     });
     const dataSourceDispose = vi.fn();
@@ -1157,23 +1670,22 @@ describe("runtime lifecycle acceptance", () => {
     runtime.root.drafts.add("draft-2", { name: "Two" });
     const firstCommit = runtime.root.drafts.commit("draft-1");
     const secondCommit = runtime.root.drafts.commit("draft-2");
+    firstCommit.catch(() => {});
+    secondCommit.catch(() => {});
+    // One commit at a time: the second insert waits behind the first.
+    expect(root.createNode).toHaveBeenCalledOnce();
 
     runtime.dispose();
-    expect(root.dispose).not.toHaveBeenCalled();
-    expect(dataSourceDispose).not.toHaveBeenCalled();
+    expect(root.dispose).toHaveBeenCalledOnce();
+    expect(dataSourceDispose).toHaveBeenCalledOnce();
+    await expect(firstCommit).rejects.toBeInstanceOf(DataSourceClosedError);
+    await expect(secondCommit).rejects.toBeInstanceOf(DataSourceClosedError);
 
-    first.resolve({
-      node: { rowKey: "ignored-1", levelName: "rows", columns: {} },
-      atIndex: 0,
-    });
-    await firstCommit;
-    expect(root.dispose).not.toHaveBeenCalled();
-
-    second.resolve({
-      node: { rowKey: "ignored-2", levelName: "rows", columns: {} },
-      atIndex: 0,
-    });
-    await secondCommit;
+    // The answer to the request that was out changes nothing; the unsent
+    // insert was dropped.
+    first.resolve({ rowKey: "saved-1", levelName: "rows", columns: {} });
+    await flushMicrotasks();
+    expect(root.createNode).toHaveBeenCalledOnce();
     expect(root.dispose).toHaveBeenCalledOnce();
     expect(dataSourceDispose).toHaveBeenCalledOnce();
   });

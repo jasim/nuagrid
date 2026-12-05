@@ -13,8 +13,8 @@ describe("ColumnSchema helpers", () => {
       id: "name" as never,
       name: "Name",
     };
-
-    expect(missingRenderer).toBeDefined();
+    // Enforced by `tsc` (pnpm typecheck), not at run time.
+    void missingRenderer;
   });
 
   it("accepts readonly edit gesture arrays", () => {

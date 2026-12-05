@@ -4,6 +4,7 @@ import type { LevelSnapshot, LevelSourceState } from "../data-sources/types";
 
 const baseSnapshot: LevelSnapshot = {
   nodes: [],
+  epoch: 1,
 };
 
 function state(
@@ -17,20 +18,11 @@ function state(
     case "initialLoading":
       return { status, snapshot };
     case "refreshing":
-      return {
-        status,
-        snapshot,
-        previous: baseSnapshot,
-      };
+      return { status, snapshot };
     case "initialError":
       return { status, snapshot, error };
     case "refreshError":
-      return {
-        status,
-        snapshot,
-        previous: baseSnapshot,
-        error,
-      };
+      return { status, snapshot, error };
   }
 }
 
@@ -59,7 +51,14 @@ describe("levelStatusBandModel", () => {
     });
   });
 
-  it("refresh error renders no blocking band", () => {
-    expect(levelStatusBandModel(state("refreshError"), "rows")).toBeNull();
+  it("refresh error says the refresh failed, with the backend message verbatim", () => {
+    const m = levelStatusBandModel(
+      state("refreshError", baseSnapshot, new Error("connection refused")),
+      "rows",
+    );
+    expect(m).toEqual({
+      kind: "error",
+      text: "Couldn't refresh rows: connection refused",
+    });
   });
 });

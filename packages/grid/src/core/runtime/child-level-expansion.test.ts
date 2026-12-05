@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import { createGridRuntime, runtimeInternalsFor } from "./runtime";
-import { inMemoryLevelSource } from "../data-sources/memory/in-memory-level-source";
-import type {
-  GridDataSource,
-  LevelDataSource,
-  LevelSourceState,
-} from "../data-sources/types";
-import { childPath, makeRowId, rootPath } from "../types/identity";
+import { createGridRuntime } from "./runtime";
+import type { GridDataSource } from "../data-sources/types";
+import { syncGridDataSource } from "../sync/level";
+import {
+  childPath,
+  makeRowId,
+  rootPath,
+  trailingEdge,
+  type GridPath,
+} from "../types/identity";
 import type { TreeNode } from "../types/level-row";
 import { ROW_PRIMARY_MASTER_DETAIL } from "../types/interaction";
 import type { GridSchema, LevelSchema } from "../types/schema";
@@ -42,57 +44,56 @@ const journal = (key: string): TreeNode => ({
   columns: { name: key },
 });
 
-// A root source whose rows the test replaces, as a refetch or page change
-// would, and child sources that each hold one line. `canHaveChildRows`
-// answers for every row unless the test passes its own.
+// A data source whose root rows the test replaces, as another client's
+// change or a page change would (the adapter reports the rows changed and
+// the grid fetches them), and whose child levels each hold one line.
+// `canHaveChildRows` answers for every row unless the test passes its own.
 function journalsRig(
   initial: readonly TreeNode[],
   canHaveChildRows: GridDataSource["canHaveChildRows"] = () => true,
 ) {
   let nodes = initial;
-  const subscribers = new Set<() => void>();
-  const state = (): LevelSourceState => ({
-    status: "ready",
-    snapshot: { nodes },
-  });
-  let current = state();
-  const root: LevelDataSource = {
-    state: () => current,
-    subscribe: (fn) => {
-      subscribers.add(fn);
-      return () => subscribers.delete(fn);
-    },
-    dispose: () => subscribers.clear(),
-  };
-  const resolveChild = vi.fn(
-    (_parentPath: string, parentRowKey: string): LevelDataSource =>
-      inMemoryLevelSource({
-        columns: [nameColumn],
-        initialNodes: [
-          {
-            rowKey: `${parentRowKey}-1`,
-            levelName: "lines",
-            columns: { name: `${parentRowKey} line` },
+  let rowsChanged: ((path: GridPath) => void) | null = null;
+  const rootLevel = rootPath("journals");
+  const source = syncGridDataSource({
+    rootPath: rootLevel,
+    level: (path) => {
+      if (path === rootLevel) {
+        return { fetch: () => ({ request: {}, answer: { nodes } }) };
+      }
+      const parentRowKey = trailingEdge(path)!.parentRowKey;
+      return {
+        fetch: () => ({
+          request: {},
+          answer: {
+            nodes: [
+              {
+                rowKey: `${parentRowKey}-1`,
+                levelName: "lines",
+                columns: { name: `${parentRowKey} line` },
+              },
+            ],
           },
-        ],
-        sortMode: "none",
-        filterMode: "none",
-        paginationMode: "none",
-      }),
-  );
-  const dataSource: GridDataSource = {
-    rootSource: () => root,
-    resolveChild,
+        }),
+      };
+    },
     canHaveChildRows,
-    dispose: () => {},
-  };
+    onRowsChanged: (notify) => {
+      rowsChanged = notify;
+      return () => {
+        rowsChanged = null;
+      };
+    },
+    refreshDelay: 0,
+  });
+  const resolveChild = vi.fn(source.resolveChild);
+  const dataSource: GridDataSource = { ...source, resolveChild };
   return {
     dataSource,
     resolveChild,
     publish(next: readonly TreeNode[]) {
       nodes = next;
-      current = state();
-      for (const fn of subscribers) fn();
+      rowsChanged?.(rootLevel);
     },
   };
 }
@@ -333,17 +334,86 @@ describe("child-level expansion", () => {
       schema: withActivation,
       dataSource: rig.dataSource,
     });
-    const internals = runtimeInternalsFor(rt);
-    for (const key of ["J1", "J2"]) {
+    // defaultExpanded expands J2, which has a line; J1 has none to show.
+    for (const [key, expected] of [
+      ["J1", "collapsed"],
+      ["J2", "expanded"],
+    ] as const) {
       const rowId = makeRowId(root, key);
-      const label = internals.cellActivationFor(root, {
-        rowId,
-        colId: "name",
-      })?.label;
-      expect(label).toBe(
-        rt.root.childLevels!.isExpanded(rowId) ? "expanded" : "collapsed",
+      const label = rt.root.cellActivation({ rowId, colId: "name" })?.label;
+      expect(label).toBe(expected);
+      expect(rt.root.childLevels!.isExpanded(rowId)).toBe(
+        expected === "expanded",
       );
     }
-    expect(rt.root.childLevels!.isExpanded(makeRowId(root, "J1"))).toBe(false);
+  });
+});
+
+// The grid's own remove holds a master row's expansion while it is out, so a
+// refused remove brings the row back as it was. Once the remove is answered,
+// the hold ends and the expansion goes with the row: a row of its key that
+// comes later is a new row, collapsed.
+describe("a master row the grid's own remove took", () => {
+  function removableJournals(refuse: boolean) {
+    let nodes: readonly TreeNode[] = [journal("J1"), journal("J2")];
+    let rowsChanged: ((path: GridPath) => void) | null = null;
+    const dataSource = syncGridDataSource({
+      rootPath: root,
+      level: (path) =>
+        path === root
+          ? {
+              fetch: () => ({ request: {}, answer: { nodes } }),
+              commit: (ops) =>
+                ops.map((op) => {
+                  if (refuse) return { status: "rejected", reason: "no" };
+                  if (op.kind === "remove") {
+                    nodes = nodes.filter((n) => n.rowKey !== op.rowKey);
+                  }
+                  return { status: "fulfilled", value: {} };
+                }),
+            }
+          : { fetch: () => ({ request: {}, answer: { nodes: [] } }) },
+      canHaveChildRows: () => true,
+      onRowsChanged: (notify) => {
+        rowsChanged = notify;
+        return () => {
+          rowsChanged = null;
+        };
+      },
+      refreshDelay: 0,
+    });
+    const rt = createGridRuntime({ schema: journalSchema(), dataSource });
+    // Another client adds a row of the key.
+    const addAgain = (key: string) => {
+      nodes = [...nodes, journal(key)];
+      rowsChanged?.(root);
+    };
+    return { rt, addAgain };
+  }
+  const j1 = makeRowId(root, "J1");
+
+  it("loses its expansion once the remove is answered", async () => {
+    const { rt, addAgain } = removableJournals(false);
+    rt.root.childLevels!.expand(j1);
+
+    await rt.root.removeRow("J1");
+    addAgain("J1");
+
+    expect(rt.root.childLevels!.isExpanded(j1)).toBe(false);
+    expect(rt.registeredLevels().map((level) => level.path)).not.toContain(
+      linesOf("J1"),
+    );
+  });
+
+  it("keeps it when the remove is refused, and comes back expanded", async () => {
+    const { rt } = removableJournals(true);
+    rt.root.childLevels!.expand(j1);
+
+    await rt.root.removeRow("J1").catch(() => {});
+
+    expect(rt.root.childLevels!.isExpanded(j1)).toBe(true);
+    expect(rt.registeredLevels().map((level) => level.path)).toContain(
+      linesOf("J1"),
+    );
   });
 });

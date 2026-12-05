@@ -34,6 +34,24 @@ function buildDisplayed(
         source: { rowKey: s.key, columns: {} },
       };
     }
+    if (s.kind === "group") {
+      return {
+        kind: "group",
+        id,
+        rowSelectable,
+        columns: {},
+        group: { colId: "c", key: s.key, label: s.key, count: 0 },
+        tree: {
+          depth: 0,
+          parentId: null,
+          childCount: 0,
+          expanded: false,
+          positionInSet: 1,
+          setSize: 1,
+          context: false,
+        },
+      };
+    }
     if (s.kind === "phantom") {
       return {
         kind: "phantom",
@@ -51,9 +69,8 @@ function buildDisplayed(
       source: { rowKey: s.key, levelName: "rows", columns: {} },
     };
   });
-  const rowById = new Map(rows.map((r) => [r.id, r] as const));
   const rowIndexById = new Map(rows.map((r, i) => [r.id, i] as const));
-  return { rows, rowById, rowIndexById };
+  return { rows, rowIndexById };
 }
 
 describe("level-row-traversal", () => {

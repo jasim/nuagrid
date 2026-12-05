@@ -1,28 +1,30 @@
-import { useSyncExternalStore } from "react";
-import { useStore } from "zustand";
-import type { MouseEvent } from "react";
+import { useCallback, useSyncExternalStore } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import type { GridPath } from "../../types/identity";
-import type { ColumnSchema } from "../../types/schema";
+import type { ColumnSchema, LevelSchema } from "../../types/schema";
 import type { GridPresentation } from "../../types/presentation";
-import type { DisplayedRows, LevelRow } from "../../types/level-row";
-import type { CellSelectionStatus } from "../../types/selection";
-import { selectionContainsCoord } from "../../types/selection";
-import type { ControllerState } from "../../types/controller-state";
+import { treeFactsOf, type LevelRow } from "../../types/level-row";
+import type { GridLevelRuntime } from "../../runtime/grid-level-runtime";
 import type { ColId } from "../../types/identity";
-import { rowSelectionGestureFromModifiers } from "../../interaction/key-handling";
 import { CellShell } from "./CellShell";
+import { TreeCellFrame } from "./TreeCellFrame";
+import type { CellPlacement } from "../column-layout";
 import { useGridRuntime } from "../GridRuntimeProvider";
-import { runtimeInternalsFor } from "../../runtime/runtime";
-import { eventTargetIsWithin } from "../internal/dom-targets";
+import { eventIsShellGesture } from "../internal/dom-targets";
+import { cellStatusOf, levelCellStateFor } from "./cell-state";
 
-// Per-cell view. One narrow subscription on the transient channel:
+// Per-cell view. Two narrow subscriptions, both through the level's shared
+// cell state (`cell-state.ts`), which wakes a cell only when its row's facts
+// change:
 //
-//   - `status` (from the controller — transient channel): one of
-//     "none" | "in-selection" | "focus" | "editing". Derived from the
-//     controller's `liveCellFocus` (focus indicator), `editing`, and
-//     `cellSelection` (remembered range). A focus-only move flips the old
-//     and new focus cells; a non-extending user move may also clear
-//     selected cells.
+//   - `status` (from the controller — transient channel — and the level's
+//     displayed row order): one of "none" | "in-selection" | "focus" |
+//     "editing". Derived from the controller's `liveCellFocus` (focus
+//     indicator), `editing`, and `cellSelection` (remembered range, resolved
+//     against the current row order). A focus-only move flips the old and
+//     new focus cells; a non-extending user move may also clear selected
+//     cells; a reorder under a range moves the marks with it.
+//   - `write` (from the level's source): the cell's write state.
 //
 // Active/ghost is level-scoped and reaches the DOM via `Grid`'s container
 // `data-active` attribute, consumed by CSS — not by a per-cell
@@ -35,6 +37,7 @@ export function GridDataCell({
   colOrder,
   presentation,
   rowHeader = false,
+  placement,
 }: {
   row: LevelRow;
   column: ColumnSchema;
@@ -42,55 +45,62 @@ export function GridDataCell({
   colOrder: readonly ColId[];
   presentation: GridPresentation;
   rowHeader?: boolean;
+  /** Track and frozen offset, on levels with a column layout. */
+  placement?: CellPlacement;
 }) {
   const runtime = useGridRuntime();
-  const level = runtime.level(path);
-  const internals = runtimeInternalsFor(runtime);
-  const controller = internals.controllerFor(path);
+  const cells = levelCellStateFor(runtime, path);
+  const { level, controller } = cells;
 
-  const status = useStore(controller, (s: ControllerState) =>
-    selectCellStatus(s, row.id, column.id, level.displayedRows(), colOrder),
+  // The status reads the displayed order as well as the controller: whether
+  // a cell is inside a range depends on where its row sits between the
+  // range's anchor and head rows. A sort, filter or insert changes that
+  // order without touching the controller, and rows whose content did not
+  // change do not re-render, so the row's facts follow the row sequence too.
+  // The status is a string, so a wake that leaves it unchanged renders
+  // nothing.
+  const rowId = row.id;
+  const subscribeStatus = useCallback(
+    (onChange: () => void) => cells.subscribeRowFacts(rowId, onChange),
+    [cells, rowId],
+  );
+  const status = useSyncExternalStore(subscribeStatus, () =>
+    cellStatusOf(cells.rowFacts(rowId), column.id, colOrder),
   );
 
   // Pointer interaction has two ordered phases. Mouse down establishes the
   // cursor and selection before click or double-click asks the controller to
   // activate or edit cell content. Preventing the browser default keeps DOM
-  // focus from moving into arbitrary rendered content. A cursor change queues
-  // `focusContainer`, and this path's EffectRunner focuses the grid root after
-  // React commits the state change.
+  // focus from moving into arbitrary rendered content, so the press takes
+  // focus for the grid instead; this path's EffectRunner focuses the grid
+  // root after React commits.
   function onMouseDown(e: MouseEvent) {
-    // Without this check, pressing a button in a dialog opened by this cell
-    // moves the grid cursor here and takes focus away from the dialog.
-    if (!eventTargetIsWithin(e.target, e.currentTarget)) return;
-    if (e.button !== 0) return;
-    if (runtime.interaction.mode !== "cell-grid") return;
-    e.preventDefault();
-    const coord = { rowId: row.id, colId: column.id };
-    if (rowHeader) {
-      internals.coordinator.navigateCell(
-        path,
+    // Without this check, pressing a button in a dialog opened by this cell,
+    // or a control in the cell that handles its own input, moves the grid
+    // cursor here and takes focus away from it.
+    if (!eventIsShellGesture(e.target, e.currentTarget)) return;
+    if (
+      controller.handleCellPointer(
+        { rowId: row.id, colId: column.id },
         {
-          type: "rowPressed",
-          target: row.id,
-          origin: { kind: "cell", target: coord },
-          gesture: rowSelectionGestureFromModifiers(e),
+          gesture: "press",
+          button: e.button,
+          altKey: e.altKey,
+          ctrlKey: e.ctrlKey,
+          metaKey: e.metaKey,
+          shiftKey: e.shiftKey,
         },
         presentation,
-      );
-      return;
+      )
+    ) {
+      e.preventDefault();
     }
-    internals.coordinator.navigateCell(
-      path,
-      { type: "cellPressed", target: coord, extend: e.shiftKey },
-      presentation,
-    );
   }
 
   function onClick(event: MouseEvent) {
-    // Without this check, clicking inside a dialog opened by this cell also
-    // activates the cell.
-    if (!eventTargetIsWithin(event.target, event.currentTarget)) return;
-    if (rowHeader) return;
+    // Without this check, clicking inside a dialog opened by this cell, or a
+    // control in the cell, also activates the cell.
+    if (!eventIsShellGesture(event.target, event.currentTarget)) return;
     const coord = { rowId: row.id, colId: column.id };
     if (
       controller.handleCellPointer(
@@ -111,10 +121,10 @@ export function GridDataCell({
   }
 
   function onDoubleClick(event: MouseEvent) {
-    // Without this check, double-clicking inside a dialog opened by this cell
-    // can start editing the cell behind it.
-    if (!eventTargetIsWithin(event.target, event.currentTarget)) return;
-    if (rowHeader) return;
+    // Without this check, double-clicking inside a dialog opened by this cell,
+    // or a control in the cell such as an expand chevron, can start editing
+    // the cell.
+    if (!eventIsShellGesture(event.target, event.currentTarget)) return;
     const coord = { rowId: row.id, colId: column.id };
     if (
       controller.handleCellPointer(
@@ -137,29 +147,38 @@ export function GridDataCell({
   // Only data rows are saved through the source; drafts and summary rows
   // never have a write state.
   const rowKey = row.kind === "data" ? row.source.rowKey : null;
-  const write = useSyncExternalStore(level.data.subscribe, () =>
+  const subscribeWrite = useCallback(
+    (onChange: () => void) =>
+      rowKey === null
+        ? subscribeToNothing()
+        : cells.subscribeRowWrites(rowKey, onChange),
+    [cells, rowKey],
+  );
+  const write = useSyncExternalStore(subscribeWrite, () =>
     rowKey === null
       ? null
-      : (level.data.state().snapshot.cellWrites?.get(rowKey)?.get(column.id) ??
-        null),
+      : (cells.rowWrites(rowKey)?.get(column.id) ?? null),
   );
 
   const value = row.columns[column.id];
   const coord = { rowId: row.id, colId: column.id };
-  const content = column.renderCell({
-    value,
-    row,
-    column,
-    path,
-    rowHeader,
-    activation: internals.cellActivationFor(path, coord),
-  });
+  const renderOwnContent = () =>
+    column.renderCell({
+      value,
+      row,
+      column,
+      path,
+      rowHeader,
+      activation: level.cellActivation(coord),
+    });
+  const content = groupedLevelCell(level, row, column, renderOwnContent);
 
   return (
     <CellShell
       status={status}
       column={column}
       rowHeader={rowHeader}
+      placement={placement}
       write={write}
       onMouseDown={onMouseDown}
       onClick={onClick}
@@ -170,42 +189,69 @@ export function GridDataCell({
   );
 }
 
-function selectCellStatus(
-  s: ControllerState,
-  rowId: LevelRow["id"],
-  colId: ColumnSchema["id"],
-  displayed: DisplayedRows,
-  colOrder: readonly ColId[],
-): CellSelectionStatus {
-  // Editing wins, but only if this path is the cursor's path — `liveCellFocus`
-  // is the per-path mirror of the cursor and is null on every inactive
-  // path, so `editing` chrome cannot accidentally paint on a path the
-  // cursor isn't in.
-  if (
-    s.editing &&
-    s.liveCellFocus &&
-    s.editing.coord.rowId === rowId &&
-    s.editing.coord.colId === colId
-  ) {
-    return "editing";
+// In a grouped level the grid draws the group rows. The label column (the
+// first column after the row header) shows each group row's caret, its
+// indentation by depth, `{Column name}: {label}` and the count, and indents
+// every other row one step past its group. A group row's other cells show the
+// value the source gave the group for the column (its aggregate) with the
+// column's own renderer, or nothing.
+function groupedLevelCell(
+  level: GridLevelRuntime,
+  row: LevelRow,
+  column: ColumnSchema,
+  renderOwnContent: () => ReactNode,
+): ReactNode {
+  const tree = treeFactsOf(row);
+  const labelColumn =
+    tree !== undefined &&
+    level.schema.tree === undefined &&
+    column.id === groupLabelColumnId(level.schema);
+  if (row.kind !== "group") {
+    if (!labelColumn) return renderOwnContent();
+    return (
+      <TreeCellFrame activation={null} row={row}>
+        {renderOwnContent()}
+      </TreeCellFrame>
+    );
   }
-  if (
-    s.liveCellFocus &&
-    s.liveCellFocus.rowId === rowId &&
-    s.liveCellFocus.colId === colId
-  ) {
-    return "focus";
+  if (!labelColumn) {
+    return Object.hasOwn(row.columns, column.id) ? renderOwnContent() : null;
   }
-  if (
-    s.cellSelection &&
-    selectionContainsCoord(
-      s.cellSelection,
-      { rowId, colId },
-      displayed,
-      colOrder,
-    )
-  ) {
-    return "in-selection";
-  }
-  return "none";
+  const groupedBy = level.schema.columns.find(
+    (candidate) => candidate.id === row.group.colId,
+  );
+  const groups = level.groups;
+  return (
+    <TreeCellFrame
+      activation={
+        groups && {
+          label: row.tree.expanded ? "Collapse group" : "Expand group",
+          availability: { kind: "enabled" },
+          run: () => groups.toggle(row.id),
+        }
+      }
+      row={row}
+    >
+      <span data-grid-part="group-label">
+        {groupedBy ? `${groupedBy.name}: ` : ""}
+        {row.group.label}
+      </span>
+      <span data-grid-part="group-count">{row.group.count}</span>
+    </TreeCellFrame>
+  );
+}
+
+// The column a group row writes its label in, and in which rows inside groups
+// are indented: the level's first column that is not its row-header column.
+function groupLabelColumnId(schema: LevelSchema): ColId | undefined {
+  const header = schema.rowHeaderColumn;
+  const headerId = typeof header === "object" ? header.column : undefined;
+  return (
+    schema.columns.find((column) => column.id !== headerId)?.id ??
+    schema.columns[0]?.id
+  );
+}
+
+function subscribeToNothing(): () => void {
+  return () => {};
 }

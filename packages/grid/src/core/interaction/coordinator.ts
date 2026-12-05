@@ -4,11 +4,10 @@
 // latest independent-row-selection lead, and which rows are expanded. These
 // are cross-path decisions because:
 //
-//   - A cursor is a single piece of state across the whole grid. In cell-grid
-//     mode the active path is derived from `cellCursor?.path`; in row-list mode
-//     it is derived from `rowCursor?.path`. Active-ness determines whether a
-//     level is "live" or "ghost" — a visual distinction that belongs to the
-//     grid as a whole.
+//   - A cursor is a single piece of state across the whole grid. The active
+//     path is the path the cursor is on (`CursorManager.currentCursorPath`).
+//     Active-ness determines whether a level is "live" or "ghost" — a visual
+//     distinction that belongs to the grid as a whole.
 //   - Expansion drives which GridLevels mount and how cross-level
 //     keyboard routing works between levels. Toggling expand on path
 //     "orders" affects what the user sees under path
@@ -20,8 +19,9 @@
 // snapshot": render and navigation read the same live inputs and so
 // cannot disagree.
 //
-// Interaction adapters emit either a `CellNavigationIntent` or a
-// `RowNavigationIntent` depending on `interaction.mode`. The coordinator
+// Interaction adapters emit a `CellNavigationIntent` or a
+// `CellRowSelectionIntent` in a cell grid, and a `RowNavigationIntent` in a
+// row list. The coordinator
 // resolves keyboard and pointer intent from the canonical cursors, then
 // dispatches through the cursor manager — the sole writer of global cursors
 // and controller live-focus mirrors. The per-controller reducer is not in
@@ -64,11 +64,12 @@ import type { RowCapabilities } from "../types/capabilities";
 import type {
   CommitTarget,
   CellNavigationIntent,
+  CellRowSelectionIntent,
   RowNavigationIntent,
   RowDirection,
 } from "../types/action";
 import type { RuntimeKernel } from "../runtime/runtime";
-import type { CursorManager, CursorManagerInternal } from "./cursor-manager";
+import type { CursorManagerInternal } from "./cursor-manager";
 import {
   resolveLandingColumn,
   resolveRowSelectableNavigation,
@@ -78,7 +79,10 @@ import {
   presentationColumnOrder,
   type GridPresentation,
 } from "../types/presentation";
-import { firstFocusableRow } from "../types/level-row-traversal";
+import {
+  canHoldCellCursor,
+  firstFocusableRow,
+} from "../types/level-row-traversal";
 import {
   initialExpansion,
   isRowExpanded,
@@ -87,6 +91,7 @@ import {
   withRowExpanded,
   type ExpansionView,
 } from "../types/expansion";
+import { displayedRowById } from "../types/level-row";
 
 export type CoordinatorState = {
   cellCursor: CellCursor | null;
@@ -115,6 +120,9 @@ export interface GridCoordinatorVerbs {
     intent: CellNavigationIntent,
     presentation: GridPresentation,
   ) => void;
+  // A cell grid's row-selection commands: a row press (on a row-header cell
+  // or a row's selector) and the grid-wide clear.
+  selectRows: (fromPath: GridPath, intent: CellRowSelectionIntent) => void;
   navigateRow: (fromPath: GridPath, intent: RowNavigationIntent) => void;
 }
 
@@ -140,6 +148,9 @@ export type GridCoordinatorStore = StoreApi<CoordinatorState> &
       leftRowIds: readonly RowId[],
       isPresent: (rowId: RowId) => boolean,
     ) => void;
+    // Internal: moves a cursor inside the child levels of `rowId` onto the
+    // row, or clears it when the row cannot hold it. Toggles are kept.
+    moveCursorsOntoRow: (path: GridPath, rowId: RowId) => void;
   };
 
 export type CreateCoordinatorArgs = {
@@ -248,6 +259,10 @@ export function createGridCoordinator(
     if (next !== current) writeExpansion(path, next);
   };
 
+  store.moveCursorsOntoRow = (path, rowId) => {
+    moveCursorsOutOfCollapsedRow(store.getState(), path, rowId);
+  };
+
   store.expandAll = (path) => setAllExpanded(path, true);
   store.collapseAll = (path) => setAllExpanded(path, false);
 
@@ -279,10 +294,10 @@ export function createGridCoordinator(
     const next = withRowExpanded(current, rowId, expanded);
     if (next === current) return;
 
-    // Resolve child sources BEFORE we mutate state — readers of
-    // `expansion` (GridLevel) sample `runtime.materializedChildren` on
-    // the next render, and the runtime's beforeExpand is what populates
-    // the registry with the new child paths.
+    // Resolve child sources BEFORE we mutate state — readers of the shown
+    // child levels (`runtime.shownChildLevels`) see the expansion and the
+    // registered children together, and the runtime's beforeExpand is what
+    // populates the registry with the new child paths.
     if (expanded) args.beforeExpand?.(path, current, next);
     const cur = store.getState();
     writeExpansion(path, next);
@@ -291,6 +306,8 @@ export function createGridCoordinator(
 
   // Moves a cursor that was inside a collapsed row's child levels onto the
   // row itself, or clears it. `cur` is the state before the collapse.
+  // Focus inside a child level that unmounts is handled in
+  // react/internal/level-roots.ts.
   function moveCursorsOutOfCollapsedRow(
     cur: CoordinatorState,
     path: GridPath,
@@ -301,7 +318,7 @@ export function createGridCoordinator(
     const cellCursor = cur.cellCursor;
     const rowCursor = cur.rowCursor;
     const collapsedChildPaths = runtime.materializedChildren(path, rowId);
-    const parentRow = runtime.displayedRowsFor(path).rowById.get(rowId);
+    const parentRow = displayedRowById(runtime.displayedRowsFor(path), rowId);
     const parentSchema = runtime.schemaAt(path);
     if (cellCursor) {
       const cellCursorIsInCollapsedSubtree = collapsedChildPaths.some(
@@ -312,13 +329,15 @@ export function createGridCoordinator(
           parentSchema.columns.find((c) => c.id === cellCursor.colId)?.id ??
           parentSchema.columns[0]?.id;
         if (
-          parentRow &&
           parentCol &&
-          args.capabilitiesFor(parentRow.kind).focusable
+          canHoldCellCursor(
+            runtime.displayedRowsFor(path),
+            rowId,
+            args.capabilitiesFor,
+          )
         ) {
-          cursorManager.applyCellCursor({ path, rowId, colId: parentCol });
+          cursorManager.relocateCellCursor({ path, rowId, colId: parentCol });
         } else {
-          cursorManager.clearCellRange(cellCursor.path);
           cursorManager.clearCellCursor();
         }
       }
@@ -333,9 +352,9 @@ export function createGridCoordinator(
       if (
         rowCursorIsInCollapsedSubtree &&
         parentRow &&
-        parentRow.rowSelectable
+        args.capabilitiesFor(parentRow.kind).rowCursor
       ) {
-        cursorManager.applyRowCursor({ path, rowId });
+        cursorManager.relocateRowCursor({ path, rowId });
       } else if (rowCursorIsInCollapsedSubtree) {
         cursorManager.clearRowCursor();
       }
@@ -552,7 +571,6 @@ export function createGridCoordinator(
     if (!move) return null;
     const result = resolveVisibleRowNavigation(
       runtime,
-      coordinatorStore,
       { path: fromPath, rowId: cursor.rowId, colId: cursor.colId },
       move.direction,
       move.colPolicy,
@@ -591,7 +609,7 @@ export function createGridCoordinator(
 
   function clearCellRangesAcrossGrid(
     runtime: RuntimeKernel,
-    cursorManager: CursorManager,
+    cursorManager: CursorManagerInternal,
   ): void {
     if (runtime.interaction.mode !== "cell-grid") return;
     // Controllers and child sources survive collapse. A range in a collapsed
@@ -620,9 +638,9 @@ export function createGridCoordinator(
 
   function applyRowPress(
     runtime: RuntimeKernel,
-    cursorManager: CursorManager,
+    cursorManager: CursorManagerInternal,
     fromPath: GridPath,
-    intent: Extract<CellNavigationIntent, { type: "rowPressed" }>,
+    intent: Extract<CellRowSelectionIntent, { type: "rowPressed" }>,
   ): void {
     // Ordering is observable. Cell ranges disappear before row-selection
     // subscribers run. The origin then establishes the correct logical focus:
@@ -632,10 +650,12 @@ export function createGridCoordinator(
     // cell-to-row transition.
     clearCellRangesAcrossGrid(runtime, cursorManager);
     if (intent.origin.kind === "cell") {
-      cursorManager.moveCellCursorTo({
-        path: fromPath,
-        ...intent.origin.target,
-      });
+      // A mouse press on a row-header cell sends a cell origin; selectRows
+      // has already made a press on a row that cannot hold the cursor inert.
+      cursorManager.moveCellCursorTo(
+        { path: fromPath, ...intent.origin.target },
+        "take",
+      );
     } else {
       cursorManager.clearCellCursor();
     }
@@ -658,10 +678,53 @@ export function createGridCoordinator(
     }
   }
 
+  // A press on a row that cannot hold the cell cursor (a footer) is inert:
+  // the cursor, any cell range and the row selection stay as they were. The
+  // cell's mousedown prevents the browser's own focus move, so the press
+  // focuses the pressed level here, unless an editor is open anywhere in the
+  // grid: the press moves no cursor, so nothing would commit that edit, and
+  // the editor keeps the keyboard.
+  function focusLevelForInertPress(runtime: RuntimeKernel, path: GridPath) {
+    const editorOpen = runtime
+      .registeredPaths()
+      .some((registered) => runtime.controllerFor(registered).getState().editing);
+    if (!editorOpen) runtime.controllerFor(path).focus();
+  }
+
+  store.selectRows = (fromPath, intent) => {
+    const runtime = args.getRuntime();
+    if (intent.type === "clearRowSelection") {
+      clearRowSelectionAcrossGrid(runtime);
+      return;
+    }
+    if (
+      intent.origin.kind === "cell" &&
+      !canHoldCellCursor(
+        runtime.displayedRowsFor(fromPath),
+        intent.target,
+        args.capabilitiesFor,
+      )
+    ) {
+      focusLevelForInertPress(runtime, fromPath);
+      return;
+    }
+    applyRowPress(runtime, args.getCursorManager(), fromPath, intent);
+  };
+
   store.navigateCell = (fromPath, intent, presentation) => {
     const runtime = args.getRuntime();
     const cursorManager = args.getCursorManager();
     if (intent.type === "cellPressed") {
+      if (
+        !canHoldCellCursor(
+          runtime.displayedRowsFor(fromPath),
+          intent.target.rowId,
+          args.capabilitiesFor,
+        )
+      ) {
+        if (intent.focus === "take") focusLevelForInertPress(runtime, fromPath);
+        return;
+      }
       // A cell press starts cell interaction for the whole grid. Explicit row
       // operation targets are cleared before the cursor move publishes new
       // live focus. The cursor manager deliberately does not mutate row
@@ -669,18 +732,18 @@ export function createGridCoordinator(
       clearRowSelectionAcrossGrid(runtime);
       const target = { path: fromPath, ...intent.target };
       if (intent.extend) {
-        cursorManager.extendCellSelectionTo(target);
+        cursorManager.extendCellSelectionTo(target, intent.focus);
       } else {
-        cursorManager.moveCellCursorTo(target);
+        cursorManager.moveCellCursorTo(target, intent.focus);
       }
-      return;
-    }
-    if (intent.type === "rowPressed") {
-      applyRowPress(runtime, cursorManager, fromPath, intent);
       return;
     }
     if (intent.type === "clearCellSelection") {
       cursorManager.clearCellRange(fromPath);
+      return;
+    }
+    if (intent.type === "toggleRowExpansion") {
+      runtime.displayedTreeExpansion.toggle(fromPath, intent.rowId);
       return;
     }
     if (intent.type === "toggleActiveRowSelection") {
@@ -694,10 +757,6 @@ export function createGridCoordinator(
       runtime.rowInteraction.toggleRowSelection(active.path, active.rowId);
       return;
     }
-    if (intent.type === "clearRowSelection") {
-      clearRowSelectionAcrossGrid(runtime);
-      return;
-    }
     const current = cursorManager.currentCellCursor();
     const target = resolveMovement(
       intent,
@@ -709,16 +768,20 @@ export function createGridCoordinator(
     if (!target) return;
     const extend = "extend" in intent && intent.extend;
     if (extend && current && target.path === current.path) {
-      cursorManager.extendCellSelectionTo(target);
+      cursorManager.extendCellSelectionTo(target, "take");
     } else {
-      cursorManager.moveCellCursorTo(target);
+      cursorManager.moveCellCursorTo(target, "take");
     }
     // Navigation may resolve to a cell outside the current viewport. Reveal is
     // requested here, not by the cursor manager, so pointer-originated cursor
     // placement can update focus without unexpectedly moving visible content.
+    // It reveals where the move landed: a save the move set off can take the
+    // target away, its level with it (`applyCellCursor`).
+    const landed = cursorManager.currentCellCursor();
+    if (!landed) return;
     runtime
-      .controllerFor(target.path)
-      .revealCell({ rowId: target.rowId, colId: target.colId });
+      .controllerFor(landed.path)
+      .revealCell({ rowId: landed.rowId, colId: landed.colId });
   };
 
   function resolveRowMovement(
@@ -733,7 +796,7 @@ export function createGridCoordinator(
       // should not land on them.
       const first = runtime
         .displayedRowsFor(fromPath)
-        .rows.find((row) => row.rowSelectable);
+        .rows.find((row) => args.capabilitiesFor(row.kind).rowCursor);
       return first ? { path: fromPath, rowId: first.id } : null;
     }
     if (!rowCursor || rowCursor.path !== fromPath) return null;
@@ -743,7 +806,6 @@ export function createGridCoordinator(
       // selection cannot disagree about which rows are valid.
       const result = resolveRowSelectableNavigation(
         runtime,
-        coordinatorStore,
         rowCursor,
         intent.direction,
       );
@@ -769,7 +831,6 @@ export function createGridCoordinator(
     if (intent.type === "moveActiveRowEdge") {
       return resolveRowSelectableNavigation(
         runtime,
-        coordinatorStore,
         rowCursor,
         intent.edge === "first" ? "first" : "last",
       ).target;
@@ -777,7 +838,6 @@ export function createGridCoordinator(
     if (intent.type === "moveActiveRowDelta") {
       const result = resolveRowSelectableNavigation(
         runtime,
-        coordinatorStore,
         rowCursor,
         {
           delta: intent.delta,
@@ -805,22 +865,23 @@ export function createGridCoordinator(
     return null;
   }
 
-  // Row-list keys in a tree level follow the WAI-ARIA treegrid pattern:
-  // Right expands a collapsed parent and otherwise moves to its first child,
-  // Left collapses an expanded parent and otherwise moves to the parent, and
-  // Space toggles. A leaf does nothing on Right or Space.
+  // Row-list keys in a tree level, and on the group rows of a grouped level,
+  // follow the WAI-ARIA treegrid pattern: Right expands a collapsed parent
+  // and otherwise moves to its first child, Left collapses an expanded parent
+  // and otherwise moves to the parent, and Space toggles. A leaf does nothing
+  // on Right or Space.
   function applyTreeRowIntent(
     runtime: RuntimeKernel,
-    cursorManager: CursorManager,
+    cursorManager: CursorManagerInternal,
     active: RowCursor,
     type: "expandActiveRow" | "collapseActiveRow" | "toggleActiveRowExpansion",
   ): void {
-    const tree = runtime.treeExpansion;
     const { path, rowId } = active;
+    const tree = runtime.displayedTreeExpansion;
     const hasChildren = tree.hasChildren(path, rowId);
     const expanded = tree.isExpanded(path, rowId);
     if (type === "toggleActiveRowExpansion") {
-      if (hasChildren) tree.toggle(path, rowId);
+      tree.toggle(path, rowId);
       return;
     }
     if (type === "expandActiveRow") {
@@ -851,15 +912,14 @@ export function createGridCoordinator(
 
   function moveRowCursorWithinTree(
     runtime: RuntimeKernel,
-    cursorManager: CursorManager,
+    cursorManager: CursorManagerInternal,
     path: GridPath,
     target: RowId | null,
   ): void {
     if (!target) return;
-    if (!runtime.displayedRowsFor(path).rowById.get(target)?.rowSelectable) {
-      return;
-    }
-    cursorManager.moveRowCursorTo({ path, rowId: target });
+    const row = displayedRowById(runtime.displayedRowsFor(path), target);
+    if (!row || !args.capabilitiesFor(row.kind).rowCursor) return;
+    cursorManager.moveRowCursorTo({ path, rowId: target }, "take");
     runtime.controllerFor(path).revealRow(target);
   }
 
@@ -873,18 +933,56 @@ export function createGridCoordinator(
     ) {
       const active = runtime.activeRowFor(fromPath);
       if (!active) return;
+      // Every row of a tree level follows the tree keys, leaves included
+      // (Left on a leaf moves to its parent). In a grouped level only group
+      // rows do; a data row inside a group expands into child levels below.
       if (runtime.schemaAt(active.path).tree !== undefined) {
         applyTreeRowIntent(runtime, cursorManager, active, intent.type);
         return;
       }
-      const row = runtime
-        .displayedRowsFor(active.path)
-        .rowById.get(active.rowId);
-      if (!row || !runtime.rowExpandsIntoChildLevels(active.path, row)) return;
-      const expanded = isRowExpanded(expansionAt(active.path), active.rowId);
+      // A group row is a parent in its level's group tree.
+      const groups = runtime.displayedTreeExpansion;
+      if (groups.hasChildren(active.path, active.rowId)) {
+        applyTreeRowIntent(runtime, cursorManager, active, intent.type);
+        return;
+      }
+      const row = displayedRowById(
+        runtime.displayedRowsFor(active.path),
+        active.rowId,
+      );
+      if (!row) return;
+      const canExpand = runtime.rowExpandsIntoChildLevels(active.path, row);
+      const expanded =
+        canExpand && isRowExpanded(expansionAt(active.path), active.rowId);
+      // Left on a row inside a group whose child levels are not open moves
+      // to its group row, as Left on a tree leaf moves to its parent.
+      if (intent.type === "collapseActiveRow" && !expanded) {
+        moveRowCursorWithinTree(
+          runtime,
+          cursorManager,
+          active.path,
+          groups.parentOf(active.path, active.rowId),
+        );
+        return;
+      }
+      if (!canExpand) return;
       if (intent.type === "expandActiveRow" && expanded) return;
-      if (intent.type === "collapseActiveRow" && !expanded) return;
       store.toggleExpand(active.path, active.rowId);
+      return;
+    }
+    if (intent.type === "rowPressed") {
+      // A press moves the row cursor before a toggle, so a following
+      // Shift-press extends from the toggled row. The toggle command decides
+      // whether the configuration has a stored selection to change.
+      const target = { path: fromPath, rowId: intent.target };
+      if (intent.gesture === "extend") {
+        cursorManager.extendRowSelectionToCursor(target, "take");
+        return;
+      }
+      cursorManager.moveRowCursorTo(target, "take");
+      if (intent.gesture === "toggle") {
+        runtime.rowInteraction.toggleRowSelection(fromPath, intent.target);
+      }
       return;
     }
     if (intent.type === "toggleActiveRowSelection") {
@@ -904,9 +1002,9 @@ export function createGridCoordinator(
       // Keyboard shift-extension is a row-cursor command: it moves the active
       // row and, when the interaction config allows it, extends independent
       // row selection from the old row cursor.
-      cursorManager.extendRowSelectionToCursor(target);
+      cursorManager.extendRowSelectionToCursor(target, "take");
     } else {
-      cursorManager.moveRowCursorTo(target);
+      cursorManager.moveRowCursorTo(target, "take");
     }
     // Same rule as cell navigation: resolved navigation targets should be
     // brought into view, while direct pointer cursor placement remains
@@ -915,11 +1013,4 @@ export function createGridCoordinator(
   };
 
   return store;
-}
-
-// Convenience selector for code that wants the active path. Stored as a
-// derived value of `cellCursor?.path` rather than a separate field — the
-// active path is, by definition, the path the cursor is in.
-export function activePathOf(state: CoordinatorState): GridPath | null {
-  return state.cellCursor?.path ?? state.rowCursor?.path ?? null;
 }

@@ -37,6 +37,7 @@ function makeSource(initialNodes: TreeNode[]) {
       status: "ready",
       snapshot: {
         nodes,
+        epoch: 1,
       },
     }),
     subscribe: (fn) => {
@@ -48,7 +49,6 @@ function makeSource(initialNodes: TreeNode[]) {
     query: {
       refetch: () => unchangedResult(source.state()),
     },
-    onReconcile: () => () => {},
   };
 
   return {

@@ -1,4 +1,4 @@
-import type { GridPath, RowId, RowKey } from "../../types/identity";
+import type { ColId, GridPath, RowId, RowKey } from "../../types/identity";
 import { makeLevelRowId, makeRowId } from "../../types/identity";
 import type {
   LevelOptions,
@@ -53,6 +53,17 @@ type Entry = {
   readonly row: TreeProtoRow;
   readonly parentKey: RowKey | null;
 };
+
+/**
+ * Whether the tree structure `withTree` builds reads any of `colIds`. It
+ * reads each row's `parentKeyField` and no other column.
+ */
+export function treeStructureReads(
+  parentKeyField: string,
+  colIds: readonly ColId[],
+): boolean {
+  return colIds.includes(parentKeyField);
+}
 
 export function withTree(args: WithTreeArgs): WithTreeResult {
   const { path, parentKeyField } = args;

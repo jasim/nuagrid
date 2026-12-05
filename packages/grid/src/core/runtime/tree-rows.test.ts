@@ -2,11 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { createGridRuntime, runtimeInternalsFor } from "./runtime";
 import { inMemoryGridDataSource } from "../data-sources/memory/in-memory-grid-source";
 import type { InMemoryLevelOpts } from "../data-sources/memory/in-memory-grid-source";
-import type {
-  GridDataSource,
-  LevelDataSource,
-  LevelSnapshot,
-} from "../data-sources/types";
+import type { FetchAnswer } from "../data-sources/types";
+import { syncGridDataSource } from "../sync/level";
 import {
   makeLevelRowId,
   makeRowId,
@@ -88,6 +85,7 @@ function createTreeRuntime(
     interaction?: GridInteractionConfig;
     levelOpts?: Partial<InMemoryLevelOpts<string>>;
     onObserverError?: (error: unknown) => void;
+    makeRowKey?: () => string;
   } = {},
 ) {
   const schema = schemaWith(options.level);
@@ -95,6 +93,9 @@ function createTreeRuntime(
     schema,
     interaction: options.interaction ?? CELL_EDITING_GRID,
     onObserverError: options.onObserverError,
+    ...(options.makeRowKey
+      ? { phantomRows: { makeRowKey: options.makeRowKey } }
+      : {}),
     dataSource: inMemoryGridDataSource<string>({
       schema,
       tree: options.nodes ?? accounts,
@@ -280,7 +281,7 @@ describe("tree levels", () => {
     internals.cursorManager.setCellRange(
       path,
       { rowId: id("1"), colId: "name" },
-      { rowId: id("6"), colId: "parent_id" },
+      { rowId: id("6"), colId: "parent_id" }, "take",
     );
     treeOf(rt).collapse(id("4"));
     expect(internals.cursorManager.currentCellCursor()).toEqual({
@@ -297,7 +298,7 @@ describe("tree levels", () => {
   it("moves a row cursor to the collapsed ancestor", () => {
     const rt = createTreeRuntime({ interaction: ROW_PRIMARY_MASTER_DETAIL });
     const internals = runtimeInternalsFor(rt);
-    internals.cursorManager.moveRowCursorTo({ path, rowId: id("6") });
+    internals.cursorManager.moveRowCursorTo({ path, rowId: id("6") }, "take");
     treeOf(rt).collapseAll();
     expect(internals.cursorManager.currentRowCursor()).toEqual({
       path,
@@ -309,10 +310,7 @@ describe("tree levels", () => {
     const rt = createTreeRuntime({
       interaction: CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION,
     });
-    rt.root.setRowSelection({
-      kind: "set",
-      rowIds: new Set([id("2"), id("7")]),
-    });
+    rt.root.setRowSelection(new Set([id("2"), id("7")]));
     treeOf(rt).collapse(id("1"));
     expect(rt.root.selectedRowIds()).toEqual([id("7")]);
   });
@@ -354,7 +352,7 @@ describe("tree levels", () => {
         path,
         rowId: id("7"),
         colId: "parent_id",
-      });
+      }, "take");
       expect(rt.root.focusRow("3")).toBe(true);
       expect(internals.cursorManager.currentCellCursor()).toEqual({
         path,
@@ -392,8 +390,9 @@ describe("tree levels", () => {
       expect(rt.root.focusRow("2")).toBe(true);
       expect(rt.root.focusRow("99")).toBe(false);
       await rt.root.data.query!.filter!.set("federal");
+      const cursor = internals.cursorManager.currentCellCursor();
       expect(rt.root.focusRow("2")).toBe(false);
-      expect(internals.cursorManager.currentCellCursor()?.rowId).toBe(id("2"));
+      expect(internals.cursorManager.currentCellCursor()).toBe(cursor);
     });
   });
 
@@ -406,7 +405,10 @@ describe("tree levels", () => {
       const press = (name: string) =>
         controller.handleKey(key(name), "tabular");
       const focus = (rowKey: string) =>
-        internals.cursorManager.moveRowCursorTo({ path, rowId: id(rowKey) });
+        internals.cursorManager.moveRowCursorTo(
+          { path, rowId: id(rowKey) },
+          "take",
+        );
       return { rt, press, focus, cursor };
     }
 
@@ -474,7 +476,7 @@ describe("tree levels", () => {
       path,
       rowId: id("4"),
       colId: "name",
-    });
+    }, "take");
     internals.controllerFor(path).handleKey(key(" "), "tabular");
     expect(treeOf(rt).isExpanded(id("4"))).toBe(false);
     // Enter still edits the writable tree column.
@@ -549,15 +551,17 @@ describe("tree levels", () => {
 
     it("commits the parent key with the new row", async () => {
       const rt = createTreeRuntime();
-      const inserted = vi.fn();
-      rt.on("mutationCommitted", inserted);
+      const saved = vi.fn();
+      rt.on("saved", saved);
       const draftId = treeOf(rt).addChild(id("7"), { parent_id: 7 });
       const draftKey = rowKeyOfRowId(draftId);
       rt.root.drafts.setCell(draftKey, "name", "Salary");
       await rt.root.drafts.commit(draftKey);
-      expect(inserted.mock.calls[0][0]).toMatchObject({
-        kind: "insert",
-        node: { columns: { name: "Salary", parent_id: 7 } },
+      expect(saved.mock.calls[0][0]).toMatchObject({
+        op: {
+          kind: "insert",
+          node: { columns: { name: "Salary", parent_id: 7 } },
+        },
       });
       // The committed row stays under its parent.
       expect(treeOf(rt).childrenOf(id("7"))).toEqual([id(draftKey)]);
@@ -571,14 +575,25 @@ describe("tree levels", () => {
         path,
         rowId: draftId,
         colId: "name",
-      });
+      }, "take");
       internals.cursorManager.moveCellCursorTo({
         path,
         rowId: id("1"),
         colId: "name",
-      });
+      }, "take");
       expect(rt.root.drafts.get()).toEqual([]);
       expect(treeOf(rt).isExpanded(id("7"))).toBe(false);
+    });
+
+    it("refuses a host key a loaded row holds, adding and revealing nothing (bug 39)", () => {
+      const rt = createTreeRuntime({ makeRowKey: () => "2" });
+      const tree = treeOf(rt);
+      tree.collapse(id("4"));
+      expect(() => tree.addChild(id("4"))).toThrow(
+        /draft rowKey "2" at path "accounts" is taken/,
+      );
+      expect(rt.root.drafts.get()).toEqual([]);
+      expect(tree.isExpanded(id("4"))).toBe(false);
     });
 
     it("rejects a parent that is not a data row of the level", () => {
@@ -592,12 +607,19 @@ describe("tree levels", () => {
       const rt = createTreeRuntime();
       const tree = treeOf(rt);
       tree.collapse(id("4"));
+      const events: unknown[] = [];
+      rt.on("treeExpansionChanged", (event) => {
+        // The rows a host reads already show the revealed match.
+        expect(rt.root.displayedRows().rowIndexById.has(id("6"))).toBe(true);
+        events.push(event);
+      });
       await rt.root.data.query!.filter!.set("federal");
       expect(displayedKeys(rt.root.displayedRows().rows)).toEqual([
         "4",
         "5",
         "6",
       ]);
+      expect(events).toEqual([{ path, rowId: id("4"), expanded: true }]);
       const expenses = rt.root.displayedRow(id("4"));
       expect(expenses?.kind === "data" && expenses.tree?.context).toBe(true);
       const federal = rt.root.displayedRow(id("6"));
@@ -607,15 +629,20 @@ describe("tree levels", () => {
       expect(displayedKeys(rt.root.displayedRows().rows)).toEqual(["4"]);
     });
 
-    it("reveals a new result's matches when its ancestors are unchanged", async () => {
+    // The reveal is a set difference: a row is expanded when it first
+    // becomes a context row, not on every new filter.
+    it("keeps the user's collapse when a new result has the same context rows", async () => {
       const rt = createTreeRuntime({
         nodes: [...accounts, account("8", 5, "State")],
       });
       await rt.root.data.query!.filter!.set("federal");
       treeOf(rt).collapse(id("5"));
       expect(displayedKeys(rt.root.displayedRows().rows)).toEqual(["4", "5"]);
-      // Expenses and Taxes are the context rows of both searches.
+      // Expenses and Taxes are the context rows of both searches, so neither
+      // is revealed again.
       await rt.root.data.query!.filter!.set("state");
+      expect(displayedKeys(rt.root.displayedRows().rows)).toEqual(["4", "5"]);
+      treeOf(rt).expand(id("5"));
       expect(displayedKeys(rt.root.displayedRows().rows)).toEqual([
         "4",
         "5",
@@ -627,6 +654,88 @@ describe("tree levels", () => {
         { colId: "name", direction: "desc" },
       ]);
       expect(displayedKeys(rt.root.displayedRows().rows)).toEqual(["4", "5"]);
+    });
+
+    it("reveals a row that an edit makes a context row for the first time", async () => {
+      const rt = createTreeRuntime();
+      await rt.root.data.query!.filter!.set("s");
+      treeOf(rt).collapse(id("1"));
+      expect(displayedKeys(rt.root.displayedRows().rows)).toEqual([
+        "1",
+        "4",
+        "5",
+        "6",
+      ]);
+      // "Bank" no longer matches, so Assets stays only as Savings' context,
+      // and is revealed to show the match below it.
+      rt.root.writeCell({ rowId: id("1"), colId: "name" }, "Bank");
+      const assets = rt.root.displayedRow(id("1"));
+      expect(assets?.kind === "data" && assets.tree?.context).toBe(true);
+      expect(treeOf(rt).isExpanded(id("1"))).toBe(true);
+      expect(displayedKeys(rt.root.displayedRows().rows)).toEqual([
+        "1",
+        "3",
+        "4",
+        "5",
+        "6",
+      ]);
+      // Collapsed again, it stays collapsed while it remains a context row.
+      treeOf(rt).collapse(id("1"));
+      rt.root.writeCell({ rowId: id("1"), colId: "name" }, "Bank 2");
+      expect(treeOf(rt).isExpanded(id("1"))).toBe(false);
+    });
+
+    it("reveals a new filter's matches once its result is ready, not while it refreshes", async () => {
+      const schema = schemaWith();
+      let filter: string | undefined;
+      let release: (() => void) | undefined;
+      const dataSource = syncGridDataSource({
+        rootPath: path,
+        level: () => ({
+          parentKeyField: "parent_id",
+          fetch: () => {
+            if (filter === undefined) {
+              return { request: { filter }, answer: { nodes: accounts } };
+            }
+            // The filtered result arrives when the test releases it.
+            return {
+              request: { filter },
+              answer: new Promise<FetchAnswer>((resolve) => {
+                release = () =>
+                  resolve({
+                    nodes: accounts.slice(3, 6),
+                    treeContextRowKeys: ["4", "5"],
+                  });
+              }),
+            };
+          },
+          query: {
+            filter: {
+              current: () => filter,
+              set: (next) => {
+                if (next === filter) return "unchanged";
+                filter = next as string | undefined;
+                return "changed";
+              },
+            },
+          },
+        }),
+        canHaveChildRows: () => true,
+        refreshDelay: 0,
+      });
+      const rt = createGridRuntime({ schema, dataSource });
+      treeOf(rt).collapse(id("4"));
+      const loaded = rt.root.data.query!.filter!.set("federal");
+      // The old rows show while the new result loads, as the user left them.
+      expect(rt.root.data.state().status).toBe("refreshing");
+      expect(treeOf(rt).isExpanded(id("4"))).toBe(false);
+      release!();
+      await loaded;
+      expect(displayedKeys(rt.root.displayedRows().rows)).toEqual([
+        "4",
+        "5",
+        "6",
+      ]);
     });
 
     it("keeps a matching parent's subtree unless the level asks for ancestors only", async () => {
@@ -708,6 +817,25 @@ describe("tree levels", () => {
     });
   });
 
+  it("removes only the named row on removeRow of a parent, showing its descendants at top level", async () => {
+    // The source owns the data: the grid neither cascades nor re-parents.
+    const rt = createTreeRuntime();
+    await rt.root.removeRow("4");
+    expect(displayedKeys(rt.root.displayedRows().rows)).toEqual([
+      "1",
+      "2",
+      "3",
+      "5",
+      "6",
+      "7",
+    ]);
+    expect(treeOf(rt).parentOf(id("5"))).toBeNull();
+    expect(treeOf(rt).parentOf(id("6"))).toBe(id("5"));
+    const taxes = rt.root.displayedRow(id("5"));
+    expect(taxes?.kind === "data" && taxes.tree?.depth).toBe(0);
+    expect(rt.root.displayedRow(id("5"))?.columns.parent_id).toBe(4);
+  });
+
   describe("bad data", () => {
     it("shows a parent loop once and reports it once per snapshot", () => {
       const onObserverError = vi.fn();
@@ -740,7 +868,7 @@ describe("tree levels", () => {
       });
       const state = rt.root.data.state();
       expect(state.status).toBe("initialError");
-      expect(state.status === "initialError" && state.error.message).toMatch(
+      expect(state.status === "initialError" && state.error?.message).toMatch(
         /cannot show "subtotal" rows/,
       );
     });
@@ -756,23 +884,20 @@ describe("tree levels", () => {
 
   it("marks context rows from a custom source", () => {
     const schema = schemaWith();
-    const snapshot: LevelSnapshot = {
-      nodes: accounts.slice(3, 6),
-      treeContextRowKeys: ["4", "5"],
-    };
-    const source: LevelDataSource = {
-      state: () => ({ status: "ready", snapshot }),
-      subscribe: () => () => {},
-      dispose: () => {},
-    };
-    const dataSource: GridDataSource = {
-      rootSource: () => source,
-      resolveChild: () => {
-        throw new Error("no children");
-      },
+    const dataSource = syncGridDataSource({
+      rootPath: path,
+      level: () => ({
+        parentKeyField: "parent_id",
+        fetch: () => ({
+          request: {},
+          answer: {
+            nodes: accounts.slice(3, 6),
+            treeContextRowKeys: ["4", "5"],
+          },
+        }),
+      }),
       canHaveChildRows: () => true,
-      dispose: () => {},
-    };
+    });
     const rt = createGridRuntime({ schema, dataSource });
     const contexts = rt.root
       .displayedRows()

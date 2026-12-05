@@ -1,6 +1,7 @@
 // End-to-end runtime coverage over `restGridDataSource` for orders → lines →
-// notes, exercised through load → sort → expand → optimistic
-// edit → reconcile (agreed/diverged/rejected) → host-policy revert → refetch.
+// notes, exercised through load → sort → expand → edit → its answer
+// (saved with the submitted value, saved with the server's value, refused)
+// → refetch.
 //
 // The fake REST transport is a pair of injectable async stubs per level —
 // each level keeps a deferred queue so a test can resolve/reject the n-th
@@ -11,20 +12,20 @@ import { createGridRuntime, runtimeInternalsFor } from "./runtime";
 import type {
   FetchPageRequest,
   FetchPageResponse,
-  PatchCellRequest,
-  PatchCellResponse,
-  ReconcileEvent,
-  RemoveNodeRequest,
+  CommitOp,
+  WriteAnswer,
 } from "../data-sources/types";
 import { inMemoryGridDataSource } from "../data-sources/memory/in-memory-grid-source";
 import { restGridDataSource } from "../data-sources/rest/rest-grid-source";
 import type { RestEndpointFactory } from "../data-sources/rest/rest-grid-source";
-import { sourceOwnedRowQuery } from "../data-sources/rest/rest-level-source";
+import {
+  commitEach,
+  sourceOwnedRowQuery,
+} from "../data-sources/rest/rest-level-source";
 import {
   childPath,
   makeRowId,
   rootPath,
-  type GridPath,
 } from "../types/identity";
 import type { TreeNode } from "../types/level-row";
 import type { GridSchema } from "../types/schema";
@@ -113,6 +114,9 @@ async function flush(): Promise<void> {
   for (let i = 0; i < 5; i++) await Promise.resolve();
 }
 
+type SetOp = Extract<CommitOp, { kind: "set" }>;
+type RemoveOp = Extract<CommitOp, { kind: "remove" }>;
+
 // Per-level transport — hands every call back to the test as a deferred,
 // so tests resolve/reject in whatever order they want.
 type Transport = {
@@ -121,16 +125,16 @@ type Transport = {
     deferred: Deferred<FetchPageResponse>;
   }>;
   patchCalls: Array<{
-    req: PatchCellRequest;
-    deferred: Deferred<PatchCellResponse>;
+    req: SetOp;
+    deferred: Deferred<WriteAnswer>;
   }>;
   removeCalls: Array<{
-    req: RemoveNodeRequest;
+    req: RemoveOp;
     deferred: Deferred<void>;
   }>;
   fetchPage: (req: FetchPageRequest) => Promise<FetchPageResponse>;
-  patchCell: (req: PatchCellRequest) => Promise<PatchCellResponse>;
-  removeNode: (req: RemoveNodeRequest) => Promise<void>;
+  patchCell: (req: SetOp) => Promise<WriteAnswer>;
+  removeNode: (req: RemoveOp) => Promise<void>;
 };
 
 function makeTransport(): Transport {
@@ -147,7 +151,7 @@ function makeTransport(): Transport {
       return d.promise;
     },
     patchCell: async (req) => {
-      const d = deferred<PatchCellResponse>();
+      const d = deferred<WriteAnswer>();
       patchCalls.push({ req, deferred: d });
       return d.promise;
     },
@@ -163,9 +167,11 @@ function makeTransport(): Transport {
 function endpointFor(t: Transport): RestEndpointFactory {
   return () => ({
     fetchPage: t.fetchPage,
-    patchCells: (requests) => Promise.allSettled(requests.map(t.patchCell)),
-    insertNode: async (req) => req.node,
-    removeNode: t.removeNode,
+    commit: commitEach({
+      patchCell: t.patchCell,
+      insertNode: async (op) => op.node,
+      removeNode: t.removeNode,
+    }),
     rowQuery: sourceOwnedRowQuery({ page: 0, pageSize: 50 }),
   });
 }
@@ -214,6 +220,8 @@ describe("GridRuntime over restGridDataSource — full lifecycle", () => {
         lines: endpointFor(lines),
         notes: endpointFor(notes),
       },
+      // Fetch again right after a write is answered.
+      refreshDelay: 0,
     });
 
     const events: Array<{ kind: string; payload: unknown }> = [];
@@ -222,8 +230,8 @@ describe("GridRuntime over restGridDataSource — full lifecycle", () => {
       dataSource,
       ...(interaction ? { interaction: ROW_MULTISELECT_LIST } : {}),
       on: {
-        cellReconciled: (p) =>
-          events.push({ kind: "cellReconciled", payload: p }),
+        saved: (p) => events.push({ kind: "saved", payload: p }),
+        failed: (p) => events.push({ kind: "failed", payload: p }),
         levelStatusChanged: (p) =>
           events.push({ kind: "levelStatusChanged", payload: p }),
       },
@@ -292,7 +300,7 @@ describe("GridRuntime over restGridDataSource — full lifecycle", () => {
     ).toEqual(["L1", "L2"]);
   });
 
-  it("writeCell agreed: server confirms the optimistic value; one cellReconciled { kind: 'agreed' }", async () => {
+  it("writeCell saved: the server confirms the value; one saved event with it", async () => {
     const { runtime, orders, events } = buildRig();
     orders.fetchCalls[0].deferred.resolve({
       nodes: ordersFixture(),
@@ -303,22 +311,29 @@ describe("GridRuntime over restGridDataSource — full lifecycle", () => {
     const coord = { rowId: makeRowId(ordersRoot, "O1"), colId: "amount" };
     runtime.root.writeCell(coord, 150);
     expect(orders.patchCalls).toHaveLength(1);
+    // Nothing fires when the write is made.
+    expect(events.filter((e) => e.kind === "saved")).toEqual([]);
 
-    orders.patchCalls[0].deferred.resolve({ kind: "value", value: 150 });
+    orders.patchCalls[0].deferred.resolve({ values: { amount: 150 } });
     await flush();
 
-    const reconcile = events
-      .filter((e) => e.kind === "cellReconciled")
-      .map((e) => e.payload);
-    expect(reconcile).toEqual([
+    const saved = events.filter((e) => e.kind === "saved").map((e) => e.payload);
+    expect(saved).toEqual([
       {
         path: ordersRoot,
-        event: { kind: "agreed", rowKey: "O1", colId: "amount", value: 150 },
+        op: expect.objectContaining({
+          kind: "set",
+          rowKey: "O1",
+          colId: "amount",
+          value: 150,
+        }),
+        value: 150,
       },
     ]);
+    expect(events.filter((e) => e.kind === "failed")).toEqual([]);
   });
 
-  it("writeCell diverged: snapshot reflects the authoritative value before cellReconciled fires", async () => {
+  it("writeCell saved with the server's value: the snapshot shows it before saved fires", async () => {
     const { runtime, orders, events } = buildRig();
     orders.fetchCalls[0].deferred.resolve({
       nodes: ordersFixture(),
@@ -326,35 +341,37 @@ describe("GridRuntime over restGridDataSource — full lifecycle", () => {
     });
     await flush();
 
+    const shownWhenSaved: unknown[] = [];
+    runtime.on("saved", () => {
+      shownWhenSaved.push(
+        runtime.root.data
+          .state()
+          .snapshot.nodes.find((n) => n.columns.id === "O1")?.columns.amount,
+      );
+    });
+
     const coord = { rowId: makeRowId(ordersRoot, "O1"), colId: "amount" };
     runtime.root.writeCell(coord, 150);
-    orders.patchCalls[0].deferred.resolve({ kind: "value", value: 175 });
+    orders.patchCalls[0].deferred.resolve({ values: { amount: 175 } });
     await flush();
 
     const updated = runtime.root.data
       .state()
       .snapshot.nodes.find((n) => n.columns.id === "O1");
     expect(updated?.columns.amount).toBe(175);
+    expect(shownWhenSaved).toEqual([175]);
 
-    const reconcile = events
-      .filter((e) => e.kind === "cellReconciled")
-      .map((e) => e.payload);
-    expect(reconcile).toEqual([
+    const saved = events.filter((e) => e.kind === "saved").map((e) => e.payload);
+    expect(saved).toEqual([
       {
         path: ordersRoot,
-        event: {
-          kind: "diverged",
-          rowKey: "O1",
-          colId: "amount",
-          optimisticValue: 150,
-          authoritativeValue: 175,
-          priorValue: 100,
-        },
+        op: expect.objectContaining({ kind: "set", rowKey: "O1", value: 150 }),
+        value: 175,
       },
     ]);
   });
 
-  it("writeCell rejected: cellReconciled { kind: 'rejected' }; the cell shows the server's value without a second write", async () => {
+  it("writeCell refused: one failed { mark: 'rejected' }; the cell shows the server's value without a second write", async () => {
     const { runtime, orders, events } = buildRig();
     orders.fetchCalls[0].deferred.resolve({
       nodes: ordersFixture(),
@@ -364,6 +381,7 @@ describe("GridRuntime over restGridDataSource — full lifecycle", () => {
 
     const coord = { rowId: makeRowId(ordersRoot, "O1"), colId: "amount" };
     runtime.root.writeCell(coord, 150);
+    // Under commitEach a host function that throws refuses its op.
     orders.patchCalls[0].deferred.reject(
       new Error("403 Forbidden — column read-only"),
     );
@@ -373,31 +391,28 @@ describe("GridRuntime over restGridDataSource — full lifecycle", () => {
     expect(snap.nodes.find((n) => n.columns.id === "O1")?.columns.amount).toBe(
       100,
     );
-
-    const reconcile = events
-      .filter((e) => e.kind === "cellReconciled")
-      .map((e) => e.payload) as Array<{
-      path: GridPath;
-      event: ReconcileEvent;
-    }>;
-    expect(reconcile).toHaveLength(1);
-    expect(reconcile[0].event).toEqual({
+    // The cell keeps the refusal and the user's value until it is edited
+    // again.
+    expect(snap.cellWrites?.get("O1")?.get("amount")).toEqual({
       kind: "rejected",
-      rowKey: "O1",
-      colId: "amount",
-      optimisticValue: 150,
       reason: "403 Forbidden — column read-only",
-      priorValue: 100,
+      value: 150,
     });
-    expect(
-      runtime.root.data
-        .state()
-        .snapshot.nodes.find((n) => n.columns.id === "O1")?.columns.amount,
-    ).toBe(100);
+
+    const failed = events.filter((e) => e.kind === "failed").map((e) => e.payload);
+    expect(failed).toEqual([
+      {
+        path: ordersRoot,
+        op: expect.objectContaining({ kind: "set", rowKey: "O1", value: 150 }),
+        mark: "rejected",
+        reason: "403 Forbidden — column read-only",
+      },
+    ]);
+    expect(events.filter((e) => e.kind === "saved")).toEqual([]);
     expect(orders.patchCalls).toHaveLength(1);
   });
 
-  it("rejected REST removal preserves the row, selection, and cursor", async () => {
+  it("refused REST removal brings the row back with its refusal", async () => {
     const { runtime, orders } = buildRig(true);
     orders.fetchCalls[0].deferred.resolve({
       nodes: ordersFixture(),
@@ -406,44 +421,45 @@ describe("GridRuntime over restGridDataSource — full lifecycle", () => {
     await flush();
 
     const orderOne = makeRowId(ordersRoot, "O1");
-    runtime.root.setRowSelection({ kind: "single", rowId: orderOne });
+    runtime.root.setRowSelection(new Set([orderOne]));
     runtimeInternalsFor(runtime).cursorManager.moveRowCursorTo({
       path: ordersRoot,
       rowId: orderOne,
-    });
+    }, "take");
     const target = runtime.rowOperations.selectedDataTargets()[0]!;
     const removal = runtime.rowOperations.remove([target]);
 
     expect(orders.removeCalls).toHaveLength(1);
-    expect(orders.removeCalls[0].req).toEqual({ rowKey: "O1" });
+    expect(orders.removeCalls[0].req).toEqual({ kind: "remove", rowKey: "O1" });
+    // The row leaves the view at once, and the cursor moves off it.
     expect(
       runtime.root.data.state().snapshot.nodes.map(({ rowKey }) => rowKey),
-    ).toEqual(["O1", "O2"]);
+    ).toEqual(["O2"]);
+    expect(
+      runtimeInternalsFor(runtime).cursorManager.currentRowCursor(),
+    ).toEqual({ path: ordersRoot, rowId: makeRowId(ordersRoot, "O2") });
 
-    const failure = new Error("delete denied");
-    orders.removeCalls[0].deferred.reject(failure);
-    await flush();
-    expect(orders.fetchCalls).toHaveLength(2);
-    orders.fetchCalls[1].deferred.resolve({
-      nodes: ordersFixture(),
-      totalCount: 2,
-    });
+    orders.removeCalls[0].deferred.reject(new Error("delete denied"));
     const result = await removal;
 
     expect(result).toMatchObject({
       kind: "partial",
       removed: [],
+      refused: [{ target: { row: { id: orderOne } }, reason: "delete denied" }],
       failed: { row: { id: orderOne } },
-      unattempted: [],
-      error: failure,
     });
-    expect(
-      runtime.root.data.state().snapshot.nodes.map(({ rowKey }) => rowKey),
-    ).toEqual(["O1", "O2"]);
-    expect(runtime.root.selectedRowIds()).toEqual([orderOne]);
-    expect(
-      runtimeInternalsFor(runtime).cursorManager.currentRowCursor(),
-    ).toEqual({ path: ordersRoot, rowId: orderOne });
+    expect(result.kind === "partial" && String(result.error)).toContain(
+      "delete denied",
+    );
+    // The refused row is back, marked with the refusal; nothing was sent
+    // again.
+    const snap = runtime.root.data.state().snapshot;
+    expect(snap.nodes.map(({ rowKey }) => rowKey)).toEqual(["O1", "O2"]);
+    expect(snap.rowWrites?.get("O1")).toEqual({
+      kind: "rejected",
+      reason: "delete denied",
+    });
+    expect(orders.removeCalls).toHaveLength(1);
   });
 
   it("refetch issues a new fetchPage; status flips ready → refreshing → ready", async () => {

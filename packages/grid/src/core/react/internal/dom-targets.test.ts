@@ -5,11 +5,13 @@ import { makeRowId, rootPath, type ColId } from "../../types/identity";
 import {
   cellCursorFromEventTarget,
   eventBelongsToGridRoot,
+  eventIsShellGesture,
   findGridCellElement,
   findGridRowElement,
   gridCellIdentityAttrs,
   gridRootIdentityAttrs,
   gridRowIdentityAttrs,
+  ownPointerInputAttrs,
 } from "./dom-targets";
 
 describe("grid DOM targets", () => {
@@ -127,3 +129,44 @@ function applyAttrs(element: HTMLElement, attrs: Record<string, string>): void {
     element.setAttribute(name, value);
   }
 }
+
+describe("eventIsShellGesture", () => {
+  function element(attrs: Record<string, string> = {}) {
+    const node = document.createElement("div");
+    for (const [name, value] of Object.entries(attrs)) {
+      node.setAttribute(name, value);
+    }
+    return node;
+  }
+
+  it("is the shell's gesture for a plain target inside it", () => {
+    const shell = element();
+    const inner = element();
+    shell.append(inner);
+    expect(eventIsShellGesture(inner, shell)).toBe(true);
+  });
+
+  it("is not for a target outside the shell, such as a dialog the shell opened", () => {
+    const shell = element();
+    expect(eventIsShellGesture(element(), shell)).toBe(false);
+  });
+
+  it("is not for a target inside a marked control in the shell", () => {
+    const shell = element();
+    const control = element(ownPointerInputAttrs());
+    const icon = element();
+    control.append(icon);
+    shell.append(control);
+    expect(eventIsShellGesture(icon, shell)).toBe(false);
+    expect(eventIsShellGesture(control, shell)).toBe(false);
+  });
+
+  it("is, when the marked element wraps the shell rather than sits in it", () => {
+    const host = element(ownPointerInputAttrs());
+    const shell = element();
+    const inner = element();
+    shell.append(inner);
+    host.append(shell);
+    expect(eventIsShellGesture(inner, shell)).toBe(true);
+  });
+});

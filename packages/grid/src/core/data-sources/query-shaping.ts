@@ -8,6 +8,8 @@ import { treeParentKey } from "../types/tree";
 // Source shaping runs before display rows exist. These helpers only see
 // `TreeNode` arrays, so rollup payloads stay attached to their owner nodes and
 // footer/phantom/structural rows cannot accidentally enter query shaping.
+
+// Keeps the rows that pass, in their input order.
 export function filterSourceNodes(
   nodes: readonly TreeNode[],
   predicate: RowPredicate | undefined,
@@ -22,10 +24,33 @@ export function sortSourceNodes(
   columns: readonly ColumnSchema[],
 ): readonly TreeNode[] {
   if (!sort || sort.length === 0) return nodes;
-  const copy = nodes.slice();
-  const compare = makeRowComparator(sort, columns);
-  copy.sort((a, b) => compare(a.columns, b.columns));
-  return copy;
+  const order = makeSourceOrder(sort, columns);
+  const positions = Array.from(nodes, (_, index) => index);
+  positions.sort((a, b) => order(nodes[a], a, nodes[b], b));
+  return positions.map((index) => nodes[index]);
+}
+
+/**
+ * The order a sort puts source rows in: by the sort's columns, and rows that
+ * compare equal by their input position. Every row has a single place in it,
+ * so a list is in this order when each pair of neighbours is.
+ */
+export type SourceOrder = (
+  a: TreeNode,
+  aPosition: number,
+  b: TreeNode,
+  bPosition: number,
+) => number;
+
+/** Throws when `sort` names a column the level cannot sort by. */
+export function makeSourceOrder(
+  sort: readonly SortDescriptor[],
+  columns: readonly ColumnSchema[],
+  label?: string,
+): SourceOrder {
+  const compare = makeRowComparator(sort, columns, label);
+  return (a, aPosition, b, bPosition) =>
+    compare(a.columns, b.columns) || aPosition - bPosition;
 }
 
 export function sliceSourceNodes(

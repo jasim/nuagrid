@@ -294,7 +294,7 @@ describe("useGridRuntimeEffect", () => {
         path,
         rowId: makeRowId(path, "one"),
         colId: "name",
-      });
+      }, "take");
     });
 
     expect(container.textContent).toBe("orders");
@@ -324,7 +324,7 @@ describe("useGridRuntimeEffect", () => {
         path,
         rowId,
         colId: "name",
-      });
+      }, "take");
     });
     expect(container.textContent).toBe("orders");
 
@@ -350,7 +350,7 @@ describe("useGridRuntimeEffect", () => {
         path,
         rowId: makeRowId(path, "one"),
         colId: "name",
-      });
+      }, "take");
     }
 
     function ActiveRowProbe() {

@@ -8,15 +8,17 @@ import { inMemoryGridDataSource } from "../data-sources/memory/in-memory-grid-so
 import type {
   GridDataSource,
   LevelDataSource,
-  LevelSnapshot,
   SourceLoadResult,
 } from "../data-sources/types";
+import { syncGridDataSource } from "../sync/level";
 import { childPath, makeRowId, rootPath } from "../types/identity";
 import type { GridPath, RowId } from "../types/identity";
 import type { FooterRow, TreeNode } from "../types/level-row";
 import type { GridSchema } from "../types/schema";
 import type { GridInteractionConfig } from "../types/interaction";
 import {
+  CELL_EDITING_GRID,
+  CELL_EDITING_NO_SELECTION_GRID,
   CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION,
   ROW_MULTISELECT_LIST,
 } from "../types/interaction";
@@ -200,40 +202,35 @@ function setupRowList() {
 function setupPagedBooks() {
   let page = 0;
   const rootPages = [booksTree.slice(0, 2), booksTree.slice(2)];
-  let rootSnapshot: LevelSnapshot = { nodes: rootPages[page] };
-  const rootSubs = new Set<() => void>();
-  const rootSource: LevelDataSource = {
-    state: () => ({ status: "ready", snapshot: rootSnapshot }),
-    subscribe: (fn) => {
-      rootSubs.add(fn);
-      return () => {
-        rootSubs.delete(fn);
-      };
+  // The root level's source, kept to turn its page: a page turn is a query
+  // the host keeps, so it fetches a new subscription.
+  let rootSource: LevelDataSource | undefined;
+  const dataSource = syncGridDataSource(
+    {
+      rootPath: booksRoot,
+      level: (path) => ({
+        request: () => (path === booksRoot ? { page } : {}),
+        fetch: () =>
+          path === booksRoot
+            ? { request: { page }, answer: { nodes: rootPages[page] } }
+            : {
+                request: {},
+                answer: { nodes: booksTree[1].children!.quotes as TreeNode[] },
+              },
+      }),
+      canHaveChildRows: () => true,
     },
-    dispose: () => {
-      rootSubs.clear();
+    {
+      extendLevel: (path, source) => {
+        if (path === booksRoot) rootSource = source;
+        return source;
+      },
     },
-  };
-  const quotesSource: LevelDataSource = {
-    state: () => ({
-      status: "ready",
-      snapshot: { nodes: booksTree[1].children!.quotes as TreeNode[] },
-    }),
-    subscribe: () => () => {},
-    dispose: () => {},
-  };
+  );
   const rt = runtimeInternalsFor(
     createGridRuntime({
       schema: booksSchema,
-      dataSource: {
-        rootSource: () => rootSource,
-        resolveChild: () => quotesSource,
-        canHaveChildRows: () => true,
-        dispose: () => {
-          rootSource.dispose();
-          quotesSource.dispose();
-        },
-      },
+      dataSource,
       onLoadedRowsBoundary: (event) => {
         if (event.loadPath !== booksRoot) {
           return false;
@@ -242,17 +239,11 @@ function setupPagedBooks() {
         if (nextPage < 0 || nextPage >= rootPages.length) {
           return Promise.resolve({
             kind: "unchanged" as const,
-            state: rootSource.state(),
+            state: rootSource!.state(),
           });
         }
         page = nextPage;
-        rootSnapshot = { nodes: rootPages[page] };
-        for (const fn of rootSubs) fn();
-        const state = rootSource.state();
-        if (state.status !== "ready") {
-          return Promise.resolve({ kind: "unchanged" as const, state });
-        }
-        return Promise.resolve({ kind: "ready" as const, state });
+        return rootSource!.query!.refetch!({ newEpoch: true });
       },
     }),
   );
@@ -271,62 +262,46 @@ function pagedRootDataSource(
   ) => Promise<SourceLoadResult> | false;
 } {
   let page = initialPage;
-  const snapshotForPage = (): LevelSnapshot => {
-    return {
-      nodes: pages[page],
-      ...(footerRows ? { footerRows } : {}),
-    };
-  };
-  let snapshot: LevelSnapshot = snapshotForPage();
-  const subscribers = new Set<() => void>();
-  const publish = () => {
-    snapshot = snapshotForPage();
-    for (const subscriber of subscribers) subscriber();
-  };
-  const source: LevelDataSource = {
-    state: () => ({ status: "ready", snapshot }),
-    subscribe: (fn) => {
-      subscribers.add(fn);
-      return () => {
-        subscribers.delete(fn);
-      };
-    },
-    dispose: () => {
-      subscribers.clear();
-    },
-  };
-  return {
-    dataSource: {
-      rootSource: () => source,
-      resolveChild: () => {
-        throw new Error("not used");
-      },
+  // The root level's source, kept to turn its page: a page turn is a query
+  // the host keeps, so it fetches a new subscription.
+  let source: LevelDataSource | undefined;
+  const dataSource = syncGridDataSource(
+    {
+      rootPath: root,
+      level: () => ({
+        request: () => ({ page }),
+        fetch: () => ({
+          request: { page },
+          answer: {
+            nodes: pages[page],
+            ...(footerRows ? { footerRows } : {}),
+          },
+        }),
+      }),
       canHaveChildRows: () => true,
-      dispose: source.dispose,
     },
+    {
+      extendLevel: (path, level) => {
+        if (path === root) source = level;
+        return level;
+      },
+    },
+  );
+  return {
+    dataSource,
     onLoadedRowsBoundary: (event) => {
       if (event.loadPath !== root) return false;
       const nextPage = event.direction === "after" ? page + 1 : page - 1;
       if (nextPage < 0 || nextPage >= pages.length) {
         return Promise.resolve({
           kind: "unchanged" as const,
-          state: source.state(),
+          state: source!.state(),
         });
       }
       page = nextPage;
-      publish();
-      return readyLoadResult(source.state());
+      return source!.query!.refetch!({ newEpoch: true });
     },
   };
-}
-
-function readyLoadResult(
-  state: ReturnType<LevelDataSource["state"]>,
-): Promise<SourceLoadResult> {
-  if (state.status !== "ready") {
-    return Promise.resolve({ kind: "unchanged", state });
-  }
-  return Promise.resolve({ kind: "ready", state });
 }
 
 async function flushMicrotasks(): Promise<void> {
@@ -371,18 +346,21 @@ function focusCell(
   path: GridPath,
   coord: { rowId: RowId; colId: "name" | "qty" },
 ) {
-  rt.cursorManager.setCellRange(path, coord, coord);
+  rt.cursorManager.setCellRange(path, coord, coord, "take");
 }
 
 describe("GridCoordinator", () => {
-  it("cursorManager.apply sets the cursor", () => {
+  it("cursorManager.moveTo sets the cursor", () => {
     const rt = setupExpanded();
-    rt.cursorManager.applyCellCursor({
+    rt.cursorManager.moveCellCursorTo(
+      { path: root, rowId: makeRowId(root, "Fruit"), colId: "name" },
+      "take",
+    );
+    expect(rt.coordinator.getState().cellCursor).toEqual({
       path: root,
       rowId: makeRowId(root, "Fruit"),
       colId: "name",
     });
-    expect(rt.coordinator.getState().cellCursor?.path).toBe(root);
   });
 
   it("cursorManager.moveTo clears the remembered range", () => {
@@ -392,13 +370,13 @@ describe("GridCoordinator", () => {
       colId: "name" as const,
     };
     const head = { rowId: makeRowId(root, "Fruit"), colId: "qty" as const };
-    rt.cursorManager.setCellRange(root, anchor, head);
+    rt.cursorManager.setCellRange(root, anchor, head, "take");
 
     rt.cursorManager.moveCellCursorTo({
       path: root,
       rowId: makeRowId(root, "Veg"),
       colId: "name",
-    });
+    }, "take");
 
     expect(rt.controllerFor(root).getState().cellSelection).toBe(null);
   });
@@ -413,7 +391,7 @@ describe("GridCoordinator", () => {
       {
         type: "cellPressed",
         target: { rowId: makeRowId(root, "Veg"), colId: "qty" },
-        extend: false,
+        extend: false, focus: "take",
       },
       "tabular",
     );
@@ -427,34 +405,105 @@ describe("GridCoordinator", () => {
     });
   });
 
+  function shiftPress(
+    rt: ReturnType<typeof setupExpanded>,
+    rowKey: string,
+    colId: string,
+    extend: boolean,
+  ) {
+    rt.coordinator.navigateCell(
+      root,
+      {
+        type: "cellPressed",
+        target: { rowId: makeRowId(root, rowKey), colId },
+        extend,
+        focus: "take",
+      },
+      "tabular",
+    );
+  }
+
+  it("a Shift+press extends a cell range when the grid has selected cells", () => {
+    const rt = setupExpanded(CELL_EDITING_GRID);
+    shiftPress(rt, "Fruit", "name", false);
+    shiftPress(rt, "Veg", "qty", true);
+
+    expect(rt.controllerFor(root).getState().cellSelection).toEqual({
+      anchor: { rowId: makeRowId(root, "Fruit"), colId: "name" },
+      head: { rowId: makeRowId(root, "Veg"), colId: "qty" },
+    });
+  });
+
+  // Owner question 14d: with `selectedCells: "none"` a Shift+click on a data
+  // cell is a plain click, as Shift+arrows are there.
+  it("a Shift+press is a plain press when selectedCells is none", () => {
+    const rt = setupExpanded(CELL_EDITING_NO_SELECTION_GRID);
+    shiftPress(rt, "Fruit", "name", false);
+    shiftPress(rt, "Veg", "qty", true);
+
+    expect(rt.controllerFor(root).getState().cellSelection).toBe(null);
+    expect(rt.coordinator.getState().cellCursor).toEqual({
+      path: root,
+      rowId: makeRowId(root, "Veg"),
+      colId: "qty",
+    });
+  });
+
+  // The cursor manager owns the rule, so every caller of the command gets it,
+  // not only the pointer and keyboard paths.
+  it("extendCellSelectionTo is a plain cursor move when selectedCells is none", () => {
+    const rt = setupExpanded(CELL_EDITING_NO_SELECTION_GRID);
+    rt.cursorManager.moveCellCursorTo(
+      { path: root, rowId: makeRowId(root, "Fruit"), colId: "name" },
+      "take",
+    );
+    rt.cursorManager.extendCellSelectionTo(
+      { path: root, rowId: makeRowId(root, "Veg"), colId: "qty" },
+      "take",
+    );
+
+    expect(rt.controllerFor(root).getState().cellSelection).toBe(null);
+    expect(rt.coordinator.getState().cellCursor).toEqual({
+      path: root,
+      rowId: makeRowId(root, "Veg"),
+      colId: "qty",
+    });
+  });
+
+  it("setCellRange throws when selectedCells is none", () => {
+    const rt = setupExpanded(CELL_EDITING_NO_SELECTION_GRID);
+    const coord = { rowId: makeRowId(root, "Fruit"), colId: "name" };
+
+    expect(() => rt.cursorManager.setCellRange(root, coord, coord, "take")).toThrow(
+      /selectedCells "none"/,
+    );
+    expect(rt.controllerFor(root).getState().cellSelection).toBe(null);
+  });
+
   it("replacing row selection clears cell ranges and selections in other paths", () => {
     const rt = setupExpanded(CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION);
     rt.cursorManager.setCellRange(
       root,
       { rowId: makeRowId(root, "Fruit"), colId: "name" },
-      { rowId: makeRowId(root, "Fruit"), colId: "qty" },
+      { rowId: makeRowId(root, "Fruit"), colId: "qty" }, "take",
     );
     rt.cursorManager.setCellRange(
       fruitItems,
       { rowId: makeRowId(fruitItems, "Apple"), colId: "name" },
-      { rowId: makeRowId(fruitItems, "Banana"), colId: "qty" },
+      { rowId: makeRowId(fruitItems, "Banana"), colId: "qty" }, "take",
     );
     rt.rowInteraction.selectRow(root, makeRowId(root, "Fruit"));
     rt.rowInteraction.selectRow(fruitItems, makeRowId(fruitItems, "Apple"));
 
-    rt.coordinator.navigateCell(
-      fruitItems,
-      {
-        type: "rowPressed",
-        target: makeRowId(fruitItems, "Banana"),
-        origin: {
-          kind: "cell",
-          target: { rowId: makeRowId(fruitItems, "Banana"), colId: "name" },
-        },
-        gesture: "replace",
+    rt.coordinator.selectRows(fruitItems, {
+      type: "rowPressed",
+      target: makeRowId(fruitItems, "Banana"),
+      origin: {
+        kind: "cell",
+        target: { rowId: makeRowId(fruitItems, "Banana"), colId: "name" },
       },
-      "tabular",
-    );
+      gesture: "replace",
+    });
 
     expect(rt.controllerFor(root).getState().cellSelection).toBe(null);
     expect(rt.controllerFor(fruitItems).getState().cellSelection).toBe(null);
@@ -474,20 +523,16 @@ describe("GridCoordinator", () => {
     rt.cursorManager.setCellRange(
       root,
       { rowId: makeRowId(root, "Fruit"), colId: "name" },
-      { rowId: makeRowId(root, "Fruit"), colId: "qty" },
+      { rowId: makeRowId(root, "Fruit"), colId: "qty" }, "take",
     );
     rt.rowInteraction.selectRow(root, makeRowId(root, "Fruit"));
 
-    rt.coordinator.navigateCell(
-      fruitItems,
-      {
-        type: "rowPressed",
-        target: makeRowId(fruitItems, "Apple"),
-        origin: { kind: "row-control" },
-        gesture: "toggle",
-      },
-      "tabular",
-    );
+    rt.coordinator.selectRows(fruitItems, {
+      type: "rowPressed",
+      target: makeRowId(fruitItems, "Apple"),
+      origin: { kind: "row-control" },
+      gesture: "toggle",
+    });
 
     expect(rt.coordinator.getState().cellCursor).toBe(null);
     expect(rt.controllerFor(root).getState().cellSelection).toBe(null);
@@ -501,7 +546,7 @@ describe("GridCoordinator", () => {
     const rt = setupExpanded(CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION);
     const anchor = { rowId: makeRowId(root, "Fruit"), colId: "name" as const };
     const head = { rowId: makeRowId(root, "Fruit"), colId: "qty" as const };
-    rt.cursorManager.setCellRange(root, anchor, head);
+    rt.cursorManager.setCellRange(root, anchor, head, "take");
 
     expect(
       rt.controllerFor(root).handleKey(
@@ -532,7 +577,7 @@ describe("GridCoordinator", () => {
       colId: "name" as const,
     };
 
-    cellGrid.cursorManager.moveCellCursorTo(cellTarget);
+    cellGrid.cursorManager.moveCellCursorTo(cellTarget, "take");
 
     expect(cellGrid.coordinator.getState().cellCursor).toEqual(cellTarget);
     expect(cellGrid.controllerFor(root).getState().liveCellFocus).toEqual({
@@ -552,7 +597,7 @@ describe("GridCoordinator", () => {
       rowId: makeRowId(root, "Fruit"),
     };
 
-    rowList.cursorManager.moveRowCursorTo(rowTarget);
+    rowList.cursorManager.moveRowCursorTo(rowTarget, "take");
 
     expect(rowList.coordinator.getState().rowCursor).toEqual(rowTarget);
     expect(rowList.controllerFor(root).getState().liveRowFocus).toBe(
@@ -573,7 +618,7 @@ describe("GridCoordinator", () => {
       rowId: makeRowId(root, "Fruit"),
       colId: "name" as const,
     };
-    cellGrid.cursorManager.moveCellCursorTo(firstCell);
+    cellGrid.cursorManager.moveCellCursorTo(firstCell, "take");
     cellGrid.controllerFor(root).flushEffects();
 
     cellGrid.controllerFor(root).handleKey(
@@ -603,7 +648,7 @@ describe("GridCoordinator", () => {
       rowId: makeRowId(root, "Fruit"),
     };
     const secondRowId = makeRowId(root, "Veg");
-    rowList.cursorManager.moveRowCursorTo(firstRow);
+    rowList.cursorManager.moveRowCursorTo(firstRow, "take");
     rowList.controllerFor(root).flushEffects();
 
     rowList.controllerFor(root).handleKey(
@@ -634,7 +679,7 @@ describe("GridCoordinator", () => {
       rowId: makeRowId(root, "Fruit"),
       colId: "name" as const,
     };
-    rt.cursorManager.moveCellCursorTo(first);
+    rt.cursorManager.moveCellCursorTo(first, "take");
     rt.controllerFor(root).flushEffects();
 
     rt.controllerFor(root).handleKey(
@@ -668,7 +713,7 @@ describe("GridCoordinator", () => {
       rowId: makeRowId(root, "Veg"),
       colId: "name" as const,
     };
-    rt.cursorManager.moveCellCursorTo(second);
+    rt.cursorManager.moveCellCursorTo(second, "take");
     rt.controllerFor(root).flushEffects();
 
     rt.controllerFor(root).handleKey(
@@ -701,7 +746,7 @@ describe("GridCoordinator", () => {
       path: duneQuotes,
       rowId: makeRowId(duneQuotes, "quote-2"),
       colId: "text",
-    });
+    }, "take");
     rt.controllerFor(duneQuotes).flushEffects();
 
     rt.controllerFor(duneQuotes).handleKey(
@@ -736,7 +781,7 @@ describe("GridCoordinator", () => {
       rowId: makeRowId(root, "Fruit"),
       colId: "name" as const,
     };
-    rt.cursorManager.moveCellCursorTo(first);
+    rt.cursorManager.moveCellCursorTo(first, "take");
 
     rt.controllerFor(root).handleKey(
       {
@@ -792,7 +837,7 @@ describe("GridCoordinator", () => {
       path: root,
       rowId: makeRowId(root, "Veg"),
       colId: "name",
-    });
+    }, "take");
 
     rt.controllerFor(root).handleKey(
       {
@@ -840,7 +885,7 @@ describe("GridCoordinator", () => {
       rowId: makeRowId(root, "Fruit"),
       colId: "name" as const,
     };
-    rt.cursorManager.moveCellCursorTo(first);
+    rt.cursorManager.moveCellCursorTo(first, "take");
 
     rt.controllerFor(root).handleKey(
       {
@@ -866,7 +911,7 @@ describe("GridCoordinator", () => {
     rt.cursorManager.moveRowCursorTo({
       path: root,
       rowId: makeRowId(root, "Fruit"),
-    });
+    }, "take");
     rt.controllerFor(root).flushEffects();
 
     rt.controllerFor(root).handleKey(
@@ -906,7 +951,7 @@ describe("GridCoordinator", () => {
     rt.cursorManager.moveRowCursorTo({
       path: root,
       rowId: makeRowId(root, "Fruit"),
-    });
+    }, "take");
 
     rt.controllerFor(root).handleKey(
       {
@@ -959,7 +1004,7 @@ describe("GridCoordinator", () => {
     rt.cursorManager.moveRowCursorTo({
       path: root,
       rowId: makeRowId(root, "Veg"),
-    });
+    }, "take");
 
     rt.controllerFor(root).handleKey(
       {
@@ -1003,7 +1048,7 @@ describe("GridCoordinator", () => {
     rt.cursorManager.moveRowCursorTo({
       path: root,
       rowId: makeRowId(root, "Fruit"),
-    });
+    }, "take");
 
     rt.controllerFor(root).handleKey(
       {
@@ -1028,19 +1073,19 @@ describe("GridCoordinator", () => {
     rt.cursorManager.setCellRange(
       root,
       { rowId: makeRowId(root, "Fruit"), colId: "name" },
-      { rowId: makeRowId(root, "Fruit"), colId: "qty" },
+      { rowId: makeRowId(root, "Fruit"), colId: "qty" }, "take",
     );
     rt.cursorManager.setCellRange(
       fruitItems,
       { rowId: makeRowId(fruitItems, "Apple"), colId: "name" },
-      { rowId: makeRowId(fruitItems, "Banana"), colId: "qty" },
+      { rowId: makeRowId(fruitItems, "Banana"), colId: "qty" }, "take",
     );
 
     rt.cursorManager.moveCellCursorTo({
       path: root,
       rowId: makeRowId(root, "Veg"),
       colId: "name",
-    });
+    }, "take");
 
     expect(rt.controllerFor(root).getState().cellSelection).toBe(null);
     expect(rt.controllerFor(fruitItems).getState().cellSelection).toBe(null);
@@ -1053,7 +1098,7 @@ describe("GridCoordinator", () => {
       colId: "name" as const,
     };
     const head = { rowId: makeRowId(root, "Fruit"), colId: "qty" as const };
-    rt.cursorManager.setCellRange(root, anchor, head);
+    rt.cursorManager.setCellRange(root, anchor, head, "take");
     expect(
       rt.controllerFor(root).handleKey(
         {
@@ -1088,7 +1133,7 @@ describe("GridCoordinator", () => {
       rowId: makeRowId(root, "Fruit"),
       colId: "qty" as const,
     };
-    rt.cursorManager.moveCellCursorTo({ path: root, ...anchor });
+    rt.cursorManager.moveCellCursorTo({ path: root, ...anchor }, "take");
     expect(rt.controllerFor(root).getState().cellSelection).toBe(null);
 
     expect(
@@ -1120,10 +1165,10 @@ describe("GridCoordinator", () => {
       rowId: makeRowId(root, "Veg"),
       colId: "qty" as const,
     };
-    rt.cursorManager.moveCellCursorTo({ path: root, ...anchor });
+    rt.cursorManager.moveCellCursorTo({ path: root, ...anchor }, "take");
     expect(rt.controllerFor(root).getState().cellSelection).toBe(null);
 
-    rt.cursorManager.extendCellSelectionTo({ path: root, ...head });
+    rt.cursorManager.extendCellSelectionTo({ path: root, ...head }, "take");
 
     expect(rt.controllerFor(root).getState().cellSelection).toEqual({
       anchor,
@@ -1200,11 +1245,11 @@ describe("GridCoordinator", () => {
     const rt = setupExpanded();
     // Seed cursor on the source path so coordinator.navigate can
     // resolve a target relative to the current cursor.
-    rt.cursorManager.applyCellCursor({
+    rt.cursorManager.moveCellCursorTo({
       path: fruitItems,
       rowId: makeRowId(fruitItems, "Banana"),
       colId: "name",
-    });
+    }, "take");
     rt.coordinator.navigateCell(
       fruitItems,
       {
@@ -1228,11 +1273,11 @@ describe("GridCoordinator", () => {
 
   it("navigate up from first child row dispatches focus on its owning parent row", () => {
     const rt = setupExpanded();
-    rt.cursorManager.applyCellCursor({
+    rt.cursorManager.moveCellCursorTo({
       path: fruitItems,
       rowId: makeRowId(fruitItems, "Apple"),
       colId: "name",
-    });
+    }, "take");
     rt.coordinator.navigateCell(
       fruitItems,
       {
@@ -1253,11 +1298,11 @@ describe("GridCoordinator", () => {
 
   it("navigate up from a parent row dispatches focus on the previous expanded child's last row", () => {
     const rt = setupExpanded();
-    rt.cursorManager.applyCellCursor({
+    rt.cursorManager.moveCellCursorTo({
       path: root,
       rowId: makeRowId(root, "Veg"),
       colId: "name",
-    });
+    }, "take");
     rt.coordinator.navigateCell(
       root,
       {
@@ -1277,11 +1322,11 @@ describe("GridCoordinator", () => {
 
   it("navigate down from a parent row dispatches focus into its expanded child", () => {
     const rt = setupExpanded();
-    rt.cursorManager.applyCellCursor({
+    rt.cursorManager.moveCellCursorTo({
       path: root,
       rowId: makeRowId(root, "Fruit"),
       colId: "name",
-    });
+    }, "take");
     rt.coordinator.navigateCell(
       root,
       {
@@ -1305,11 +1350,11 @@ describe("GridCoordinator", () => {
     //   Fruit → Apple → Banana → Veg → Carrot
     // 'last' must walk to Carrot, not stop at Veg.
     const rt = setupExpanded();
-    rt.cursorManager.applyCellCursor({
+    rt.cursorManager.moveCellCursorTo({
       path: root,
       rowId: makeRowId(root, "Fruit"),
       colId: "name",
-    });
+    }, "take");
     rt.coordinator.navigateCell(
       root,
       {
@@ -1329,11 +1374,11 @@ describe("GridCoordinator", () => {
 
   it("navigate to first from a leaf returns to the root's first row", () => {
     const rt = setupExpanded();
-    rt.cursorManager.applyCellCursor({
+    rt.cursorManager.moveCellCursorTo({
       path: vegItems,
       rowId: makeRowId(vegItems, "Carrot"),
       colId: "name",
-    });
+    }, "take");
     rt.coordinator.navigateCell(
       vegItems,
       {
@@ -1355,11 +1400,11 @@ describe("GridCoordinator", () => {
     // Sequence with both expanded: Fruit, Apple, Banana, Veg, Carrot.
     // From Fruit (idx 0), +3 lands on Veg.
     const rt = setupExpanded();
-    rt.cursorManager.applyCellCursor({
+    rt.cursorManager.moveCellCursorTo({
       path: root,
       rowId: makeRowId(root, "Fruit"),
       colId: "name",
-    });
+    }, "take");
     rt.coordinator.navigateCell(
       root,
       {
@@ -1384,11 +1429,11 @@ describe("GridCoordinator", () => {
     // effects immediately; EffectRunner drains them whenever the target
     // Grid eventually mounts (controllers outlive DOM presence).
     const rt = setupExpanded();
-    rt.cursorManager.applyCellCursor({
+    rt.cursorManager.moveCellCursorTo({
       path: vegItems,
       rowId: makeRowId(vegItems, "Carrot"),
       colId: "name",
-    });
+    }, "take");
     rt.coordinator.navigateCell(
       vegItems,
       {
@@ -1437,11 +1482,11 @@ describe("GridCoordinator", () => {
 
   it("uses Enter for edit and Space for expansion on an editable cell", () => {
     const rt = setupCollapsed();
-    rt.cursorManager.applyCellCursor({
+    rt.cursorManager.moveCellCursorTo({
       path: root,
       rowId: makeRowId(root, "Fruit"),
       colId: "name",
-    });
+    }, "take");
 
     expect(
       rt.controllerFor(root).handleKey(

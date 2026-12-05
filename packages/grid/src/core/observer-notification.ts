@@ -52,7 +52,10 @@ export function reportObserverError(
 export function createObserverList<Args extends readonly unknown[]>(
   onObserverError?: ObserverErrorReporter,
 ): ObserverList<Args> {
-  const registrations: Array<ObserverRegistration<Args>> = [];
+  // A Set keeps subscription order and removes in O(1). Every mounted cell
+  // subscribes, so when many cells unmount at once (a column window moving)
+  // an array's indexOf-and-splice made the unsubscribes quadratic.
+  const registrations = new Set<ObserverRegistration<Args>>();
 
   return {
     subscribe(observer) {
@@ -60,13 +63,12 @@ export function createObserverList<Args extends readonly unknown[]>(
         observer,
         active: true,
       };
-      registrations.push(registration);
+      registrations.add(registration);
 
       return () => {
         if (!registration.active) return;
         registration.active = false;
-        const index = registrations.indexOf(registration);
-        if (index >= 0) registrations.splice(index, 1);
+        registrations.delete(registration);
       };
     },
 
@@ -74,7 +76,7 @@ export function createObserverList<Args extends readonly unknown[]>(
       // A notification turn observes registrations present at its start. An
       // unsubscribe during delivery can still suppress a later registration;
       // a new registration waits until the next turn.
-      for (const registration of registrations.slice()) {
+      for (const registration of Array.from(registrations)) {
         if (!registration.active) continue;
         try {
           registration.observer(...args);
@@ -88,11 +90,11 @@ export function createObserverList<Args extends readonly unknown[]>(
       for (const registration of registrations) {
         registration.active = false;
       }
-      registrations.length = 0;
+      registrations.clear();
     },
 
     size() {
-      return registrations.length;
+      return registrations.size;
     },
   };
 }

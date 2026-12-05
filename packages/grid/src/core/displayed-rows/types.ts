@@ -1,5 +1,5 @@
 import type { LevelSnapshot } from "../data-sources/types";
-import type { GridPath } from "../types/identity";
+import type { GridPath, RowId } from "../types/identity";
 import type {
   DisplayedRows,
   DisplayedRowSequence,
@@ -14,9 +14,12 @@ import type { ExpansionView } from "../types/expansion";
 // type explicit makes the boundary visible: selection/focus/editing belong to
 // the controller, while only row-shape inputs belong in `DisplayedRowsInput`.
 export type DisplayedRowsViewState = {
-  // Tree levels only: which rows are expanded. Collapsing a row removes its
-  // descendants from the displayed rows.
-  readonly treeExpansion?: ExpansionView;
+  // Which parent rows are expanded: rows with children in a tree level, group
+  // rows in a grouped level; other levels do not read it. Collapsing a row
+  // removes the rows under it from the displayed rows. The view is explicit:
+  // the runtime that holds it (`runtime/displayed-tree-expansion.ts`) owns the
+  // level's default, and derivation reads no default of its own.
+  readonly expansion: ExpansionView;
 };
 
 // The complete recipe for one path's renderable body rows.
@@ -27,7 +30,9 @@ export type DisplayedRowsViewState = {
 // runtime, the phantom channel, React, or a controller. That rule keeps
 // invalidation simple: when any one of these ingredients changes, the runtime
 // asks the store to re-read the whole recipe and derive a new `DisplayedRows`
-// snapshot from first principles.
+// snapshot. When the recipe differs from the last one only by a "cells"
+// change of the source nodes (`nodes-change.ts`), the store patches the last
+// result instead, with the same outcome as deriving in full.
 export type DisplayedRowsInput = {
   readonly path: GridPath;
   readonly schema: LevelSchema;
@@ -43,13 +48,13 @@ export type DisplayedRowsInput = {
 export type DisplayedRowsState = {
   readonly displayedRows: DisplayedRows;
   readonly displayedRowSequence: DisplayedRowSequence;
-  // Tree levels only: the whole tree, rows hidden by collapse included.
+  // Tree levels and grouped levels only: the whole tree, rows hidden by
+  // collapse included. In a grouped level the group rows are the parents.
   readonly tree: TreeStructure | null;
 };
 
-// A reason is intentionally diagnostic, not semantic input. The store always
-// recomputes from `DisplayedRowsInput`; it never tries to patch itself from
-// the event that woke it up. This prevents "source changed" and "phantom
-// changed" from becoming two competing mini-derivations.
-export type DisplayedRowsInvalidationReason =
-  { type: "source" } | { type: "phantoms" } | { type: "view" };
+// A patched `DisplayedRowsState`, with the ids of the rows the patch replaced.
+export type PatchedDisplayedRowsState = {
+  readonly state: DisplayedRowsState;
+  readonly rowIds: readonly RowId[];
+};

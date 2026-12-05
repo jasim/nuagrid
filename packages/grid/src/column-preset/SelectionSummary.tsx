@@ -1,5 +1,6 @@
 import type { GridSelectionSummaryContext } from "../core/react";
 import type { LevelRow } from "../core/types/level-row";
+import { capabilitiesFor } from "../core/types/capabilities";
 import type { ColumnSchema } from "../core/types/schema";
 import { finiteNumericValue } from "./numeric";
 import { presetRuntime } from "./preset";
@@ -95,6 +96,9 @@ export function selectionSumForColumn(
   let hasNumber = false;
   let total = 0;
   for (const row of rows) {
+    // A summary cell (`cellValues`) holds totals, not values, so a range sum
+    // leaves it out.
+    if (capabilitiesFor(row.kind).cellValues === "summary") continue;
     const value = finiteNumericValue(row.columns[column.id]);
     if (value === null) continue;
     hasNumber = true;

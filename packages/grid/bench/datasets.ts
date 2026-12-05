@@ -9,7 +9,7 @@ import type { ColId } from "../src/core/types/identity";
 import type { InMemoryGridDataSourceOpts } from "../src/core/data-sources/memory/in-memory-grid-source";
 
 export type BenchDatasetName =
-  "regular" | "medium" | "large" | "wideFlat" | "deepTree";
+  "regular" | "medium" | "large" | "wideFlat" | "deepTree" | "manyExpanded";
 
 export type BenchDatasetConfig = {
   name: BenchDatasetName;
@@ -17,6 +17,8 @@ export type BenchDatasetConfig = {
   depth: number;
   branching: number;
   columns: number;
+  /** Root rows expanded before an interaction bench acts. */
+  expandedRootRows: number;
 };
 
 export type BenchDataset = {
@@ -34,6 +36,7 @@ const DATASETS: Record<BenchDatasetName, BenchDatasetConfig> = {
     depth: 2,
     branching: 3,
     columns: 10,
+    expandedRootRows: 0,
   },
   medium: {
     name: "medium",
@@ -41,6 +44,7 @@ const DATASETS: Record<BenchDatasetName, BenchDatasetConfig> = {
     depth: 3,
     branching: 3,
     columns: 20,
+    expandedRootRows: 0,
   },
   large: {
     name: "large",
@@ -48,6 +52,7 @@ const DATASETS: Record<BenchDatasetName, BenchDatasetConfig> = {
     depth: 3,
     branching: 5,
     columns: 30,
+    expandedRootRows: 0,
   },
   wideFlat: {
     name: "wideFlat",
@@ -55,6 +60,7 @@ const DATASETS: Record<BenchDatasetName, BenchDatasetConfig> = {
     depth: 1,
     branching: 0,
     columns: 50,
+    expandedRootRows: 0,
   },
   deepTree: {
     name: "deepTree",
@@ -62,6 +68,16 @@ const DATASETS: Record<BenchDatasetName, BenchDatasetConfig> = {
     depth: 6,
     branching: 3,
     columns: 16,
+    expandedRootRows: 0,
+  },
+  // A nested grid with one registered level per expanded child.
+  manyExpanded: {
+    name: "manyExpanded",
+    rootRows: 1_000,
+    depth: 2,
+    branching: 3,
+    columns: 12,
+    expandedRootRows: 200,
   },
 };
 

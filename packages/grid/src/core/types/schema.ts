@@ -34,9 +34,9 @@
 // means the cell cannot enter edit mode. Enter may also be declared by
 // `column.activation`: it edits when the focused cell is editable at runtime
 // and otherwise runs the activation as that cell's primary action.
-// `column.activation` declares which gestures run a cell action. Renderers get
-// a narrow activation affordance; keyboard and pointer input are owned by the
-// grid.
+// `column.activation` declares which gestures run a cell action. A cell has it
+// unless the cell is a summary (`cellActivationOf`). Renderers get a narrow
+// activation affordance; keyboard and pointer input are owned by the grid.
 // Delete and Backspace write `null` into the focused cell, and into the other
 // selected cells of its column. Clearing is an edit, so it applies only where
 // an editor could open: the column declares `edit` and the row and source
@@ -52,6 +52,7 @@ import type { ComponentType, ReactNode } from "react";
 import type { CommitTarget } from "./action";
 import type { ColId, Coord, GridPath, RowId } from "./identity";
 import type { LevelOptions, LevelRow, TreeNode } from "./level-row";
+import { capabilitiesFor } from "./capabilities";
 
 export type CellEditGesture = "enter" | "type" | "doubleClick";
 export type NonTypedCellEditGesture = Exclude<CellEditGesture, "type">;
@@ -71,16 +72,44 @@ export const DEFAULT_CELL_EDIT_GESTURES: readonly CellEditGesture[] = [
   "doubleClick",
 ] as const;
 
+/**
+ * What a column's `CellEditBehavior.parseText` (or a column preset's `parse`)
+ * returns: the value the text stands for, or `{ ok: false }` for text that is
+ * not a value of the column, such as "abc" in a number column. A failure has
+ * no value, so there is nothing to write.
+ */
+export type ParseResult =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false };
+
+/**
+ * A cell editor: a React component that receives `CellEditorProps`, and may
+ * say how it treats Tab.
+ */
+export type CellEditor = ComponentType<CellEditorProps> & {
+  /**
+   * The editor handles Tab and Shift+Tab itself, as a rich text editor that
+   * indents does. The grid then leaves both keys to it, browser default
+   * included, and the editor leaves the cell with `commit(value, "next")` or
+   * `commit(value, "prev")`; a Tab it does not prevent moves focus as on any
+   * page. Without it, Tab and Shift+Tab in the open editor commit and move to
+   * the next or previous cell. Set it on the component passed as `editor`,
+   * after any `memo` or other wrapping: a wrapper does not carry it.
+   */
+  readonly handlesTab?: boolean;
+};
+
 export type CellEditBehavior = {
-  readonly editor: ComponentType<CellEditorProps>;
+  readonly editor: CellEditor;
   readonly startsOn: readonly CellEditGesture[];
   /**
    * Turns text into the value this column stores, for text that arrives
    * without an editor, such as a value pasted from a spreadsheet. For
-   * example, a numeric column turns "1,250" into 1250. Pasted text is stored
-   * as-is when this is omitted.
+   * example, a numeric column turns "1,250" into `{ ok: true, value: 1250 }`.
+   * Paste skips a cell whose text returns `{ ok: false }`. Pasted text is
+   * stored as-is when this is omitted.
    */
-  readonly parseText?: (text: string, context: CellTextContext) => unknown;
+  readonly parseText?: (text: string, context: CellTextContext) => ParseResult;
 };
 
 /** The cell a piece of text is parsed for. Editor props also satisfy it. */
@@ -176,11 +205,28 @@ export type CellEditorProps = {
   readonly column: ColumnSchema;
   readonly path: GridPath;
   readonly anchor: HTMLElement;
+  // `commit`, `cancel`, `setValue` and `clearValue` act on the edit this
+  // editor was opened for. Once that edit has ended (closed, replaced by
+  // another edit, or dropped because the runtime was disposed), they do
+  // nothing, so an editor may call them late, from a timer or a promise.
   // `commit` tells the controller where focus should land after the write
-  // (next/prev/down/stay/…). Editors omit it for "stay" semantics; Tab
-  // passes "next"/"prev"; Enter passes "down".
+  // (next/prev/down/stay/…). Editors omit it for "stay" semantics; Enter
+  // passes "down".
   readonly commit: (newValue: unknown, commit?: CommitTarget) => void;
   readonly cancel: () => void;
+  // Reports the value the editor would commit now. The grid closes an edit
+  // on its own on Tab and Shift+Tab (then moves to the next or previous
+  // cell), when the cell cursor moves off the edit, and when the edited row is
+  // collapsed or filtered out of view. It
+  // commits the last reported value, or cancels the edit when there is none.
+  // An editor that holds a pending value reports it when it mounts and on
+  // every change; an editor that commits each choice immediately need not
+  // report. Tab is not a close for an editor that sets
+  // `CellEditor.handlesTab`.
+  readonly setValue: (pendingValue: unknown) => void;
+  // Withdraws the reported value: the editor holds nothing to commit now,
+  // so a grid-initiated close cancels the edit.
+  readonly clearValue: () => void;
 };
 
 export type GridCopyColumn<TRow = LevelRow> = {
@@ -188,11 +234,22 @@ export type GridCopyColumn<TRow = LevelRow> = {
   readonly valueAt: (row: TRow, rowIndex: number) => unknown;
 };
 
+/**
+ * What one selected column gives a copy. A copy without a header line takes
+ * `valueAt`, one field per column, so the cells paste back cell for cell. A
+ * copy with a header line takes `columns`, the column's data columns, which
+ * default to `valueAt` under the header `column.id`.
+ */
+export type GridColumnCopy<TRow = LevelRow> = {
+  readonly valueAt: (row: TRow, rowIndex: number) => unknown;
+  readonly columns?: readonly GridCopyColumn<TRow>[];
+};
+
 export type GridColumnCopyBehavior = (context: {
   readonly path: GridPath;
   readonly column: ColumnSchema;
   readonly rows: readonly LevelRow[];
-}) => readonly GridCopyColumn[] | Promise<readonly GridCopyColumn[]>;
+}) => GridColumnCopy | Promise<GridColumnCopy>;
 
 /** Where a column's cells place their content across the cell's width. */
 export type ColumnAlign = "left" | "right" | "center";
@@ -223,6 +280,69 @@ export type ColumnSchema = {
   readonly activation?: CellActivation;
   readonly copy?: GridColumnCopyBehavior;
   readonly meta?: unknown;
+  /**
+   * Whether a level that can group (`LevelQueryCapabilities.group`) may be
+   * grouped by this column. Default: true. Column presets set it per kind.
+   */
+  readonly groupable?: boolean;
+  /** How rows group by this column. */
+  readonly group?: ColumnGroupBehavior;
+  /**
+   * How a group row summarizes this column, computed by the source from the
+   * group's rows. The group row shows the result with the column's own
+   * `renderCell`. Omitted: the group row's cell is empty.
+   */
+  readonly aggregate?: ColumnAggregate;
+};
+
+/**
+ * How rows group by a column.
+ */
+export type ColumnGroupBehavior = {
+  /**
+   * Maps a cell value to its group key. Rows whose keys are equal
+   * (SameValueZero) share a group; `null`, `undefined` and `""` all mean the
+   * blank group. Default: the value itself. A key must be a string, number,
+   * boolean or bigint, such as a day for a timestamp; any other key throws.
+   */
+  readonly key?: (value: unknown) => unknown;
+  /**
+   * The order of two keys that are not blank, for ordering a column's groups.
+   * Default: the column's `compare` when the column has no `key` (keys are
+   * then values); otherwise groups keep the order their first rows came in.
+   */
+  readonly compare?: (a: unknown, b: unknown) => number;
+  /**
+   * The group row's label for a key that is not blank. The blank group reads
+   * "(Blank)". Default: the key as copy writes a cell value
+   * (`cellToCsvString`).
+   */
+  readonly label?: (key: unknown) => string;
+};
+
+/**
+ * A group aggregate: `"sum"` and `"avg"` of the finite numbers among the
+ * values, `"min"` and `"max"` by the column's `compare` (a grouping source
+ * rejects them on a column without one), `"count"` of the values that are
+ * not blank, or a function of the group's values in display order. Values
+ * are those of the group's data rows; blank values are left out of every
+ * built-in aggregate.
+ */
+export type ColumnAggregate =
+  | "sum"
+  | "avg"
+  | "min"
+  | "max"
+  | "count"
+  | ((values: readonly unknown[]) => unknown);
+
+/** How a grouped level shows its group rows (see `LevelSchema.grouping`). */
+export type LevelGroupingConfig = {
+  /**
+   * Whether group rows start expanded, including groups that appear later.
+   * Default: true.
+   */
+  readonly defaultExpanded?: boolean;
 };
 
 export type RowHeaderColumn<ColumnName extends string = ColId> =
@@ -235,11 +355,24 @@ export function editStartsOn(
   return column.edit?.startsOn.includes(gesture) ?? false;
 }
 
-export function activationStartsOn(
+/**
+ * The cell action of `column` on `row`'s cell: the column's `activation`,
+ * except on a summary cell (`cellValues: "summary"`), which runs none.
+ */
+export function cellActivationOf(
+  row: LevelRow,
   column: ColumnSchema,
+): CellActivation | undefined {
+  return capabilitiesFor(row.kind).cellValues === "own"
+    ? column.activation
+    : undefined;
+}
+
+export function activationStartsOn(
+  activation: CellActivation | undefined,
   gesture: CellActivationGesture,
 ): boolean {
-  return column.activation?.startsOn.includes(gesture) ?? false;
+  return activation?.startsOn.includes(gesture) ?? false;
 }
 
 export function describeCellActivation(
@@ -310,6 +443,21 @@ export type LevelSchema = {
    */
   readonly defaultExpanded?: boolean;
   /**
+   * How group rows behave when the level's source groups its rows
+   * (`LevelQueryCapabilities.group`). `defaultExpanded` here is about group
+   * rows; `LevelSchema.defaultExpanded` is about child levels.
+   */
+  readonly grouping?: LevelGroupingConfig;
+  /**
+   * Columns frozen at the start of the level, counted after the row-header
+   * column. Frozen columns, and the row-header column with them, stay in
+   * view while the rest scroll sideways (`position: sticky` cells with an
+   * opaque background). `0` freezes only the row-header column. Omitted, no
+   * column is frozen, except under virtualization, where the row-header
+   * column always is. Tabular presentation only.
+   */
+  readonly frozenColumns?: number;
+  /**
    * Facts about a data row for styling it by its data. Each returned key is
    * rendered on the row element as `data-app-<key>`; an `undefined` value
    * renders nothing. Footer, subtotal and draft rows are not passed. A key
@@ -331,6 +479,16 @@ export function levelDefaultExpanded(
   schema: Pick<LevelSchema, "defaultExpanded" | "tree">,
 ): boolean {
   return schema.defaultExpanded ?? schema.tree !== undefined;
+}
+
+/**
+ * Whether a level's group rows start expanded:
+ * `LevelSchema.grouping.defaultExpanded`, else `true`.
+ */
+export function groupsDefaultExpanded(
+  schema: Pick<LevelSchema, "grouping">,
+): boolean {
+  return schema.grouping?.defaultExpanded ?? true;
 }
 
 export type GridSchema = {

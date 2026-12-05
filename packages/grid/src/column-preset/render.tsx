@@ -1,17 +1,19 @@
 import type { ReactNode } from "react";
 import type { CellRenderProps } from "../core/types/schema";
 import type { ColumnPresetRuntime } from "./runtime";
-import type {
-  BooleanPreset,
-  ColumnPreset,
-  CurrencyPreset,
-  DatePreset,
-  ForeignKeyPreset,
-  LookupPreset,
-  NumberPreset,
-  PercentagePreset,
-  SelectPreset,
-  TimestampPreset,
+import {
+  isLookupPreset,
+  isSelectPreset,
+  type BooleanPreset,
+  type ColumnPreset,
+  type CurrencyPreset,
+  type DatePreset,
+  type ForeignKeyPreset,
+  type LookupPreset,
+  type NumberPreset,
+  type PercentagePreset,
+  type SelectPreset,
+  type TimestampPreset,
 } from "./preset";
 import { TextCell } from "./cells/TextCell";
 import { NumericCell } from "./cells/NumericCell";
@@ -57,7 +59,7 @@ function renderContent<TMeta = unknown>(
   if (isBooleanPreset(columnPreset)) {
     return (
       <BooleanCell
-        {...propsWithValue(props, props.value === true)}
+        {...props}
         runtime={runtime}
         preset={columnPreset}
       />
@@ -66,10 +68,7 @@ function renderContent<TMeta = unknown>(
   if (isSelectPreset(columnPreset)) {
     return (
       <SelectCell
-        {...propsWithValue(
-          props,
-          selectCellLabel(props.value, runtime, columnPreset),
-        )}
+        {...propsWithValue(props, runtime.valueCodec.format(props.value))}
         runtime={runtime}
         preset={columnPreset}
       />
@@ -126,17 +125,6 @@ function numericCellValue<TMeta>(
   return { value, text };
 }
 
-function selectCellLabel<TMeta>(
-  value: unknown,
-  runtime: ColumnPresetRuntime<TMeta>,
-  preset: SelectPreset,
-): string {
-  return (
-    preset.select.options.find((option) => Object.is(option.value, value))
-      ?.label ?? runtime.valueCodec.format(value)
-  );
-}
-
 function lookupCellValue(value: unknown): {
   value: LookupValue | null;
   empty: boolean;
@@ -168,12 +156,3 @@ function isBooleanPreset(preset: ColumnPreset): preset is BooleanPreset {
   return preset.kind === "boolean";
 }
 
-function isSelectPreset(preset: ColumnPreset): preset is SelectPreset {
-  return preset.kind === "select";
-}
-
-function isLookupPreset(
-  preset: ColumnPreset,
-): preset is LookupPreset | ForeignKeyPreset {
-  return preset.kind === "foreignKey" || preset.kind === "lookupValue";
-}

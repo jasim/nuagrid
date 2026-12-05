@@ -58,6 +58,7 @@
     /* Stacking, within the grid and for the popups it opens */
     --nua-z-row-indicator: 1;
     --nua-z-cell-focus: 2;
+    --nua-z-frozen: 5;
     --nua-z-editor: 10;
     --nua-z-header: 20;
     --nua-z-header-popover: 30;
@@ -75,6 +76,7 @@
     --nua-border-strong: #d4d4d8;
     --nua-border-soft: #eeeeef;
     --nua-row-hover: #f4f4f5;
+    --nua-cell-hover: rgb(182 182 182 / 0.08);
     --nua-selection: #eeeeee;
     --nua-accent: #8b5d3c;
     --nua-focus-ring: rgb(139 93 60 / 0.42);
@@ -101,6 +103,7 @@
       --nua-border-strong: #3d3e32;
       --nua-border-soft: #202119;
       --nua-row-hover: #1a1b13;
+      --nua-cell-hover: rgb(164 164 119 / 0.08);
       --nua-selection: #3a2a1e;
       --nua-accent: #dca86b;
       --nua-focus-ring: rgb(220 168 107 / 0.42);
@@ -128,6 +131,7 @@
     --nua-border-strong: #3d3e32;
     --nua-border-soft: #202119;
     --nua-row-hover: #1a1b13;
+    --nua-cell-hover: rgb(164 164 119 / 0.08);
     --nua-selection: #3a2a1e;
     --nua-accent: #dca86b;
     --nua-focus-ring: rgb(220 168 107 / 0.42);

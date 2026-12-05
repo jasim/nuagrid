@@ -1,12 +1,15 @@
-import type { ComponentType, ReactNode } from "react";
+import type { ReactNode } from "react";
 import type {
   CellActivation,
   CellEditBehavior,
   CellEditGesture,
-  CellEditorProps,
+  CellEditor,
   CellTextContext,
+  ParseResult,
   CellRenderProps,
+  ColumnAggregate,
   ColumnAlign,
+  ColumnGroupBehavior,
   ColumnSchema,
   GridColumnCopyBehavior,
 } from "../core/types/schema";
@@ -79,6 +82,13 @@ export type GridLevelCommands<TFilter = unknown> = {
     sort: readonly SortDescriptor[] | undefined,
   ) => Promise<SourceLoadResult>;
   setFilter?: (filter: TFilter | undefined) => Promise<SourceLoadResult>;
+  /**
+   * Groups the level by columns, outermost first; `[]` or `undefined`
+   * ungroups. Present only when the level's source can group.
+   */
+  setGroupBy?: (
+    by: readonly ColId[] | undefined,
+  ) => Promise<SourceLoadResult>;
   refetch?: () => Promise<SourceLoadResult>;
   createRow: (node: TreeNode, atIndex?: number) => Promise<unknown>;
   removeRow: (rowKey: RowKey) => void | Promise<void>;
@@ -93,6 +103,8 @@ export type HeaderLevelState<TFilter = unknown> = {
   snapshot: LevelSnapshot;
   sort: readonly SortDescriptor[] | undefined;
   filter: TFilter | undefined;
+  /** The columns the level is grouped by, outermost first. */
+  groupBy: readonly ColId[] | undefined;
   canWrite: boolean;
 };
 
@@ -163,7 +175,7 @@ export type ColumnPresetEditOption =
   | "default"
   | "none"
   | {
-      editor?: "default" | ComponentType<CellEditorProps>;
+      editor?: "default" | CellEditor;
       startsOn?: readonly CellEditGesture[];
     };
 
@@ -182,7 +194,7 @@ export type ColumnPresetOptions<TMeta = unknown> = {
   disableBackspaceCellClear?: true;
   sortable?: boolean;
   format?: (value: unknown) => string;
-  parse?: (value: string, context: CellTextContext) => unknown;
+  parse?: (value: string, context: CellTextContext) => ParseResult;
   compare?: (a: unknown, b: unknown) => number;
   renderCell?: (props: PresetCellRenderProps) => ReactNode;
   renderColumnHeader?: (props: ColumnHeaderProps<TMeta>) => ReactNode;
@@ -192,6 +204,37 @@ export type ColumnPresetOptions<TMeta = unknown> = {
   activation?: CellActivation;
   copy?: GridColumnCopyBehavior;
   meta?: TMeta;
+  /**
+   * Whether a level that can group may be grouped by this column. Defaults
+   * by kind: true for text, select, boolean, lookup, foreign key, date and
+   * timestamp columns; false for number, currency, percentage and identifier
+   * columns.
+   */
+  groupable?: boolean;
+  /**
+   * How rows group by this column. Default: the value is the key, and the
+   * group row's label is the key as the cell writes it (a choice's label,
+   * a lookup's display text, a formatted number). Date and timestamp
+   * columns group by day by default; see `groupBy`.
+   */
+  group?: ColumnGroupBehavior;
+  /**
+   * How a group row summarizes this column (`ColumnSchema.aggregate`). Never
+   * on by default: summing a unit price is wrong, so choose it per column.
+   */
+  aggregate?: ColumnAggregate;
+};
+
+/**
+ * The calendar unit a date or timestamp column groups by: a timestamp's day
+ * is read on the display zone's wall clock (`setDisplayTimeZone`). Group keys
+ * read `2024-03-05`, `2024-03`, `2024-Q1` and `2024`.
+ */
+export type TemporalGroupBy = "day" | "month" | "quarter" | "year";
+
+export type DateColumnOptions<TMeta = unknown> = ColumnPresetOptions<TMeta> & {
+  /** Default `"day"`. Ignored when `group.key` is supplied. */
+  groupBy?: TemporalGroupBy;
 };
 
 export type ColumnPresetResolvedEdit = CellEditBehavior | undefined;

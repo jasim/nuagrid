@@ -1,13 +1,14 @@
-import type { PhantomChannel } from "../data-sources/types";
+import type { DraftRows } from "./draft-rows";
 import {
   createDisplayedRowsStore,
   deriveDisplayedRowsState,
+  patchDisplayedRowsState,
   type DisplayedRowsInput,
-  type DisplayedRowsInvalidationReason,
   type DisplayedRowsState,
   type DisplayedRowsStore,
   type DisplayedRowsViewState,
 } from "../displayed-rows";
+import { RESET, type NodesChange } from "../data-sources/nodes-change";
 import type { LevelSnapshot, LevelSourceState } from "../data-sources/types";
 import type { TreeStructure } from "../types/tree";
 import { rowKeyOfRowId, type GridPath, type RowId } from "../types/identity";
@@ -24,12 +25,24 @@ export type DisplayedRowsRuntime = ReturnType<
 >;
 
 export function createDisplayedRowsRuntime(args: {
-  readonly phantoms: PhantomChannel;
+  readonly phantoms: Pick<DraftRows, "get" | "subscribe">;
   readonly assertLive: () => void;
   readonly sourceState: (path: GridPath) => LevelSourceState;
   readonly schemaAt: (path: GridPath) => LevelSchema;
   readonly viewStateAt: (path: GridPath) => DisplayedRowsViewState;
-  readonly beforeNotify: (path: GridPath) => void;
+  // `previous` is the displayed-rows state the change replaced, and
+  // `viewChanged` whether the change was to the view state. Returning true
+  // asks for one more derivation, after which it runs again (see
+  // `createDisplayedRowsStore`).
+  readonly beforeNotify: (
+    path: GridPath,
+    previous: DisplayedRowsState,
+    viewChanged: boolean,
+  ) => boolean;
+  // Runs after every invalidation of the path has finished, whatever caused
+  // it and whether or not the path has a store yet: the rows are derived, and
+  // the store's subscribers have been told.
+  readonly afterInvalidate: (path: GridPath) => void;
   readonly onFault: (error: unknown) => void;
   readonly onObserverError?: (error: unknown) => void;
 }) {
@@ -59,7 +72,18 @@ export function createDisplayedRowsRuntime(args: {
         reportTreeLoop(input, state);
         return state;
       },
-      beforeNotify: () => args.beforeNotify(path),
+      patchDisplayedRowsState: (input, previous, previousInput, change) => {
+        const patched = patchDisplayedRowsState(
+          input,
+          previous,
+          previousInput,
+          change,
+        );
+        if (patched) reportTreeLoop(input, patched.state);
+        return patched;
+      },
+      beforeNotify: (previous, viewChanged) =>
+        args.beforeNotify(path, previous, viewChanged),
       onObserverError: args.onObserverError,
     });
     stores.set(path, store);
@@ -67,7 +91,7 @@ export function createDisplayedRowsRuntime(args: {
       path,
       args.phantoms.subscribe(path, () => {
         try {
-          invalidate(path, { type: "phantoms" });
+          invalidate(path, RESET);
         } catch (error) {
           args.onFault(error);
         }
@@ -113,6 +137,19 @@ export function createDisplayedRowsRuntime(args: {
     return storeFor(path).getTreeStructure();
   }
 
+  // Whether the level holds a row, displayed or not. A level holds its source
+  // rows and drafts. Only a tree level or a grouped level hides rows it holds
+  // (under a collapsed ancestor or group), and its tree structure lists every
+  // row, hidden or not.
+  function holdsRow(path: GridPath, rowId: RowId): boolean {
+    args.assertLive();
+    const store = storeFor(path);
+    return (
+      store.getDisplayedRows().rowIndexById.has(rowId) ||
+      (store.getTreeStructure()?.parentById.has(rowId) ?? false)
+    );
+  }
+
   function subscribeSequence(path: GridPath, listener: () => void) {
     args.assertLive();
     return storeFor(path).subscribeDisplayedRowSequence(listener);
@@ -128,10 +165,15 @@ export function createDisplayedRowsRuntime(args: {
     return storeFor(path).subscribeDisplayedRow(rowId, listener);
   }
 
-  function invalidate(path: GridPath, reason: DisplayedRowsInvalidationReason) {
+  // `change` is how the source nodes changed; "reset" for any other change.
+  function invalidate(path: GridPath, change: NodesChange) {
     // Invalidation is intentionally a no-op until the path has a store. The
     // first read derives directly from the latest source and phantom state.
-    stores.get(path)?.invalidateDisplayedRows(reason);
+    try {
+      stores.get(path)?.invalidateDisplayedRows(change);
+    } finally {
+      args.afterInvalidate(path);
+    }
   }
 
   function unregister(path: GridPath): void {
@@ -163,6 +205,7 @@ export function createDisplayedRowsRuntime(args: {
     sequence,
     row,
     tree,
+    holdsRow,
     subscribeRows,
     subscribeSequence,
     subscribeRow,

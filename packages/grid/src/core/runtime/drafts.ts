@@ -1,186 +1,146 @@
-import type {
-  CreateNodeResult,
-  LevelDataSource,
-  LevelSourceState,
-  PhantomChannel,
-} from "../data-sources/types";
+// Explicit draft commands for one runtime.
+//
+// A draft is an insert in the data source's log, and saving one is the
+// user's save of it (`LevelWrites.saveDraft`): its insert goes out with the
+// values on screen, and the promise settles when the insert is answered, or
+// a fetch shows its key, or when its save is refused or in doubt. A save of
+// a draft whose insert is already out waits on that insert. Automatic
+// append-draft behavior lives in phantom-row-lifecycle.ts, and the drafts
+// a level shows in draft-rows.ts.
+
+import type { LevelDataSource } from "../data-sources/types";
 import type { ColId, GridPath, RowKey } from "../types/identity";
 import type { PhantomRow, TreeNode } from "../types/level-row";
 import type { LevelSchema } from "../types/schema";
-import type { GridEvents } from "./emitter";
+import type { DraftRows } from "./draft-rows";
+
+// A saved draft: the row under its saved key.
+export type SavedRow = { readonly node: TreeNode };
 
 export function createDraftRuntime(args: {
-  readonly phantoms: PhantomChannel;
+  readonly drafts: DraftRows;
   readonly source: (path: GridPath) => LevelDataSource | undefined;
-  readonly sourceState: (path: GridPath) => LevelSourceState;
   readonly schemaAt: (path: GridPath) => LevelSchema;
-  readonly isRegistered: (path: GridPath) => boolean;
   readonly assertLevelLive: (path: GridPath) => void;
   readonly runOperation: <T>(operation: () => Promise<T>) => Promise<T>;
-  readonly createRow: (
+  // The lifecycle's draft write (`setPhantomCells`), which typing reaches too.
+  readonly setDraftCells: (
     path: GridPath,
-    node: TreeNode,
-    atIndex?: number,
-  ) => Promise<CreateNodeResult>;
-  readonly setLifecycleCell: (
-    path: GridPath,
-    rowKey: RowKey,
-    colId: ColId,
-    value: unknown,
-  ) => void;
+    cells: readonly {
+      readonly rowKey: RowKey;
+      readonly colId: ColId;
+      readonly value: unknown;
+    }[],
+  ) => boolean;
   readonly isBlank: (
     path: GridPath,
     columns: Readonly<Record<ColId, unknown>>,
   ) => boolean;
-  readonly emit: <E extends keyof GridEvents>(
-    event: E,
-    payload: GridEvents[E],
-  ) => void;
-  readonly isDisposed: () => boolean;
+  // Adds a draft where the lifecycle places it (owner ruling 29).
+  readonly addDraft: (path: GridPath, phantom: PhantomRow) => void;
+  // Commits an editor open on the draft, with the value it last reported.
+  readonly commitOpenEdit: (path: GridPath, rowKey: RowKey) => void;
+  // Runs `run` behind the inputs queued so far (`Mailbox.behindQueued`).
+  readonly behindQueued: <T>(run: () => T) => T;
 }) {
-  // The key contains both path and row key because draft row keys are local to
-  // a path. The promise is removed after success or failure so a failed draft
-  // can be edited and committed again.
-  const pendingCreates = new Map<string, Promise<CreateNodeResult>>();
-
-  function requireEligibility(path: GridPath): void {
-    // Reading drafts is always possible, but changing them requires a live,
-    // ready, writable level. This keeps author state aligned with a source that
-    // can eventually accept it.
-    args.assertLevelLive(path);
+  function writesOf(path: GridPath) {
     const source = args.source(path)!;
-    const state = args.sourceState(path);
     if (!source.write) {
       throw new Error(
         `GridRuntime: drafts are unavailable for readonly path "${path}".`,
       );
     }
-    if (state.status !== "ready") {
-      throw new Error(
-        `GridRuntime: drafts are unavailable while path "${path}" is ${state.status}.`,
-      );
+    return source.write;
+  }
+
+  function commit(path: GridPath, rowKey: RowKey): Promise<SavedRow> {
+    try {
+      args.assertLevelLive(path);
+      const write = writesOf(path);
+      // A draft is saved with what is on screen: an editor open on it is
+      // committed first, so its value is part of the insert, and the save
+      // reads the draft behind that commit's publish.
+      args.commitOpenEdit(path, rowKey);
+      return args.behindQueued(() => save(path, rowKey, write));
+    } catch (error) {
+      return Promise.reject(error);
     }
   }
 
-  function requireEditingEligibility(path: GridPath): void {
-    // Cell editing implies that the draft can later become a source row.
-    requireEligibility(path);
-    const source = args.source(path)!;
-    if (source.write?.createNode) return;
-    throw new Error(
-      `GridRuntime: drafts require row creation at path "${path}".`,
-    );
-  }
-
-  function commit(
+  function save(
     path: GridPath,
     rowKey: RowKey,
-    atIndex?: number,
-  ): Promise<CreateNodeResult> {
-    if (args.isDisposed()) {
-      return Promise.reject(new Error("GridRuntime has been disposed."));
-    }
-    if (!args.isRegistered(path)) {
-      return Promise.reject(new Error("Grid level is no longer registered."));
-    }
-    const key = `${path}\u0000${rowKey}`;
-    const existing = pendingCreates.get(key);
-    // A blur, Enter key, and explicit save can request the same commit during
-    // one turn. They all observe the same source operation and result.
-    if (existing) return existing;
-    const promise = args.runOperation(async () => {
-      args.assertLevelLive(path);
-      requireEligibility(path);
-      const phantom = args.phantoms
-        .get(path)
-        .find((item) => item.rowKey === rowKey);
+    write: ReturnType<typeof writesOf>,
+  ): Promise<SavedRow> {
+    try {
+      const phantom = args.drafts.get(path).find((item) => item.rowKey === rowKey);
       if (!phantom) {
         throw new Error(
           `GridRuntime.commitPhantomRow: no phantom with rowKey "${rowKey}" at path "${path}".`,
         );
       }
-      if (phantom.state.kind === "saving") {
-        throw new Error(
-          `GridRuntime.commitPhantomRow: phantom with rowKey "${rowKey}" at path "${path}" is already saving.`,
-        );
-      }
-      if (args.isBlank(path, phantom.columns)) {
+      if (args.drafts.isBlankRow(path, rowKey) || args.isBlank(path, phantom.columns)) {
         throw new Error(
           `GridRuntime.commitPhantomRow: phantom with rowKey "${rowKey}" at path "${path}" is blank.`,
         );
       }
-      args.phantoms.setState(path, rowKey, { kind: "saving" });
-      const node: TreeNode = {
-        rowKey,
-        levelName: args.schemaAt(path).name,
-        columns: { ...phantom.columns },
-      };
-      try {
-        const result = await args.createRow(path, node, atIndex);
-        args.phantoms.remove(path, rowKey);
-        if (!args.isDisposed()) {
-          args.emit("phantomRowCommitted", { path, rowKey, ...result });
-        }
-        return result;
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        args.phantoms.setState(path, rowKey, { kind: "failed", reason });
-        if (!args.isDisposed()) {
-          args.emit("phantomRowCreateFailed", { path, rowKey, reason });
-        }
-        throw error;
-      } finally {
-        pendingCreates.delete(key);
-      }
-    });
-    pendingCreates.set(key, promise);
-    return promise;
+      args.drafts.saved(path, rowKey);
+      return args.runOperation(async () => ({ node: await write.saveDraft(rowKey) }));
+    } catch (error) {
+      return Promise.reject(error);
+    }
   }
 
+  // Drafts exist only on a level that displays them: a draft on a level
+  // without `allowPhantoms` would be invisible.
   function add(
     path: GridPath,
     rowKey: RowKey,
     columns: Readonly<Record<ColId, unknown>> = {},
   ): void {
-    requireEligibility(path);
-    args.phantoms.add(path, {
+    args.assertLevelLive(path);
+    writesOf(path);
+    if (args.schemaAt(path).options.allowPhantoms !== true) {
+      throw new Error(
+        `GridRuntime: drafts are unavailable at path "${path}": its level does not set allowPhantoms.`,
+      );
+    }
+    args.addDraft(path, {
       rowKey,
       columns: Object.freeze({ ...columns }),
       state: { kind: "editing" },
     });
   }
 
+  // Writes as typing does, through the same lifecycle write.
   function setCell(
     path: GridPath,
     rowKey: RowKey,
     colId: ColId,
     value: unknown,
-  ) {
-    requireEditingEligibility(path);
-    if (!args.phantoms.get(path).some((draft) => draft.rowKey === rowKey)) {
+  ): boolean {
+    args.assertLevelLive(path);
+    return args.setDraftCells(path, [{ rowKey, colId, value }]);
+  }
+
+  // Discards a draft, sending nothing. Throws when the level has no draft
+  // with the key.
+  function remove(path: GridPath, rowKey: RowKey): void {
+    if (!args.drafts.has(path, rowKey)) {
       throw new Error(
-        `GridRuntime.drafts.setCell: no draft with rowKey "${rowKey}" at path "${path}".`,
+        `GridRuntime: no draft with rowKey "${rowKey}" at path "${path}".`,
       );
     }
-    args.setLifecycleCell(path, rowKey, colId, value);
+    args.drafts.remove(path, rowKey);
   }
 
   return {
-    requireEligibility,
-    requireEditingEligibility,
-    get: (path: GridPath): readonly PhantomRow[] => args.phantoms.get(path),
+    get: (path: GridPath): readonly PhantomRow[] => args.drafts.get(path),
     subscribe: (path: GridPath, listener: () => void) =>
-      args.phantoms.subscribe(path, listener),
+      args.drafts.subscribe(path, listener),
     add,
-    remove: (path: GridPath, rowKey: RowKey) =>
-      args.phantoms.remove(path, rowKey),
+    remove,
     setCell,
     commit,
-    dispose: () => pendingCreates.clear(),
   };
 }
-// Explicit draft commands for one runtime.
-//
-// Drafts stay in the phantom channel until commit creates an authoritative
-// source row. This module owns eligibility checks and promise de-duplication.
-// Automatic append-draft behavior lives in phantom-row-lifecycle.ts.

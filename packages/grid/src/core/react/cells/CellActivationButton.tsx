@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { CellRenderActivation } from "../../types/schema";
+import { ownPointerInputAttrs } from "../internal/dom-targets";
 
 export function CellActivationButton({
   activation,
@@ -14,16 +15,14 @@ export function CellActivationButton({
     <button
       type="button"
       data-grid-part={gridPart}
+      {...ownPointerInputAttrs()}
       aria-label={activation.label}
       title={activation.label}
       disabled={activation.availability.kind === "disabled"}
-      onMouseDown={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-      }}
+      // Keeps DOM focus on the grid root instead of the button.
+      onMouseDown={(event) => event.preventDefault()}
       onClick={(event) => {
         event.preventDefault();
-        event.stopPropagation();
         activation.run();
       }}
     >

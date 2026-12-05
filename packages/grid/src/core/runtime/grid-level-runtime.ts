@@ -1,6 +1,6 @@
+import type { SavedRow } from "./drafts";
 import type {
   CellChange,
-  CreateNodeResult,
   RuntimeLevelDataSource,
 } from "../data-sources/types";
 import type { ColId, Coord, GridPath, RowId, RowKey } from "../types/identity";
@@ -16,7 +16,9 @@ import type {
   RowInteractionSnapshot,
   RowSelection,
 } from "../types/row-selection";
-import type { LevelSchema } from "../types/schema";
+import type { CellRenderActivation, LevelSchema } from "../types/schema";
+import type { GridPresentation } from "../types/presentation";
+import type { Mailbox } from "./mailbox";
 import type { RowOperationTarget } from "./row-operations";
 
 /**
@@ -45,13 +47,45 @@ export type GridLevelTree = {
   /**
    * Adds a draft row under a data row and reveals it. The draft's parent-key
    * field holds the parent's row key unless `columns` supplies a value.
-   * Returns the draft's row id.
+   * Returns the draft's row id. Throws, as `drafts.add` does, on a level
+   * whose options do not set `allowPhantoms`, and when the host's
+   * `phantomRows.makeRowKey` returns a loaded row's key or another draft's.
    */
   addChild(
     parentRowId: RowId,
     columns?: Readonly<Record<ColId, unknown>>,
   ): RowId;
   /** Observes expansion changes on this level. */
+  subscribe(listener: () => void): () => void;
+};
+
+/**
+ * The group rows of a level whose source can group
+ * (`LevelQueryCapabilities.group`). It reads the same way as
+ * `GridLevelTree`: while the level is grouped, its group rows are the
+ * parents of the rows they hold. While it is not grouped, every read is empty
+ * and every command does nothing.
+ */
+export type GridLevelGroups = {
+  /** Reads whether a group row is expanded. Any other row reads `false`. */
+  isExpanded(rowId: RowId): boolean;
+  /** Shows a group's rows. Any other row is left unchanged. */
+  expand(rowId: RowId): void;
+  /** Hides a group's rows and moves a cursor out of them to the group row. */
+  collapse(rowId: RowId): void;
+  /** Applies `expand` or `collapse` from the group's current state. */
+  toggle(rowId: RowId): void;
+  /** Expands every group, including groups that appear later. */
+  expandAll(): void;
+  /** Collapses every group, including groups that appear later. */
+  collapseAll(): void;
+  /** Expands the groups above a row so that the row is displayed. */
+  reveal(rowId: RowId): void;
+  /** Reads the innermost group row above a row, or `null` for none. */
+  groupOf(rowId: RowId): RowId | null;
+  /** Reads the data rows inside a group in display order, hidden ones included. */
+  rowsOf(groupRowId: RowId): readonly RowId[];
+  /** Observes group expansion changes on this level. */
   subscribe(listener: () => void): () => void;
 };
 
@@ -83,6 +117,21 @@ export type GridLevelChildLevels = {
   expandAll(): void;
   /** Collapses every row, including rows that load later. */
   collapseAll(): void;
+  /**
+   * Reads the child levels shown under this level's rows: each displayed row
+   * that is expanded and has registered child levels, mapped to those levels
+   * in schema order. A renderer mounts these levels under their rows.
+   *
+   * The map keeps its identity while its contents stay the same, so it can
+   * be a store snapshot with `subscribeShown`.
+   */
+  shown(): ReadonlyMap<RowId, readonly GridLevelRuntime[]>;
+  /**
+   * Calls `listener` after `shown()` changes, whatever changed it: an expand
+   * or a collapse, rows that came or left, or child levels that registered
+   * or were released.
+   */
+  subscribeShown(listener: () => void): () => void;
   /** Observes expansion changes on this level only. */
   subscribe(listener: () => void): () => void;
 };
@@ -169,12 +218,21 @@ export type GridLevelRuntime = {
   /**
    * Puts the cursor on a loaded data row and scrolls it into view. On a tree
    * level the branches above the row open first, so a row under a collapsed
-   * parent is found too. In a cell grid the cursor lands on `colId`, else on
+   * parent is found too; on a grouped level the groups above the row open. In a cell grid the cursor lands on `colId`, else on
    * the column the cursor already has on this level, else on the first
    * column. Returns false, and leaves the cursor alone, when the level's
    * loaded rows do not include the row.
    */
   focusRow(rowKey: RowKey, options?: { readonly colId?: ColId }): boolean;
+
+  /**
+   * Reads a cell's activation as `column.renderCell` receives it in its
+   * `activation` prop: the column's activation label and availability for
+   * this row, and a `run` that activates the cell as a pointer click does.
+   * `null` when the column has no activation or the level does not display
+   * the row. Throws for a row of another level, as the other row reads do.
+   */
+  cellActivation(coord: Coord): CellRenderActivation | null;
 
   /**
    * Expansion of rows into child levels. `null` unless the level declares
@@ -185,9 +243,27 @@ export type GridLevelRuntime = {
   /** Same-level tree rows. `null` unless the level declares `tree`. */
   readonly tree: GridLevelTree | null;
 
-  /** Writes one data cell, or one draft cell when the row is a draft. */
-  writeCell(coord: Coord, value: unknown): void;
-  /** Sends one source-owned batch and emits one committed-mutation event. */
+  /**
+   * Group rows. `null` unless the level's source can group
+   * (`LevelQueryCapabilities.group`).
+   */
+  readonly groups: GridLevelGroups | null;
+
+  /**
+   * Writes one data cell, or one draft cell when the row is a draft. The
+   * write shows at once and goes to the server in the order it was made;
+   * `saved` or `failed` tells its outcome. Returns true: every draft takes
+   * edits, and one whose insert is out takes the edit as a set queued
+   * behind the insert. Made from a host listener while the runtime is busy,
+   * the write waits its turn and returns true. Throws for a row the level
+   * does not hold, a row with nowhere to write (a rollup, opening, closing,
+   * subtotal or footer row), or a readonly source.
+   */
+  writeCell(coord: Coord, value: unknown): boolean;
+  /**
+   * Sets cells of rows the level shows, as one write: each a set, sent in
+   * order after the writes before it. Throws for a readonly source.
+   */
   applyChanges(changes: readonly CellChange[]): void;
   /**
    * Writes a block of text into the cells at the top-left of the selected
@@ -195,23 +271,31 @@ export type GridLevelRuntime = {
    * grid row, and each string is parsed with the column's `edit.parseText`.
    * Cells that cannot be edited are skipped, and when the selected range is
    * a whole multiple of the block, the block repeats to fill it. For
-   * example, `level.pasteCells([["12", "4"]])` writes 12 and 4 into the
-   * active cell and the cell to its right.
+   * example, `level.pasteCells([["12", "4"]], "tabular")` writes 12 and 4
+   * into the active cell and the cell to its right.
+   *
+   * `presentation` is the one the level is drawn in; the block's fields go
+   * across the columns in the order it shows them, the order Tab walks. In
+   * `"cards"` the title field comes first, so a block pasted on the title
+   * goes on into the field drawn after it.
    */
-  pasteCells(block: readonly (readonly string[])[]): void;
-  /** Creates a source row after validating its level and row identity. */
-  createRow(node: TreeNode, atIndex?: number): Promise<CreateNodeResult>;
+  pasteCells(
+    block: readonly (readonly string[])[],
+    presentation: GridPresentation,
+  ): void;
   /**
-   * Adds a row that was saved elsewhere, such as by a form, to this level's
-   * loaded rows at `atIndex` (the end when omitted), without saving it again
-   * and without reading the rows again. The rows around it keep their places
-   * until the next read, which puts the row where its sort and filters put
-   * it. Returns false when the level's source cannot add rows this way: a
-   * readonly source, one without `write.addSavedNode`, or one whose row
-   * identity is invalid.
+   * Adds a new row and saves it: a draft the host adds, saved at once, which
+   * reaches the server in the order it was made. Resolves with the saved row
+   * once its insert is answered, under its saved key. Rejects, sending
+   * nothing, when a loaded row or a draft of the level holds the row's key,
+   * and rejects when the server refuses the row.
    */
-  addSavedRow(node: TreeNode, atIndex?: number): boolean;
-  /** Removes one current data row and preserves a valid cursor landing. */
+  createRow(node: TreeNode): Promise<SavedRow>;
+  /**
+   * Removes one current data row and preserves a valid cursor landing. The
+   * row leaves at once; the promise settles once the remove is answered,
+   * and rejects when the server refuses it.
+   */
   removeRow(rowKey: RowKey): Promise<void>;
 
   readonly drafts: {
@@ -219,28 +303,47 @@ export type GridLevelRuntime = {
     get(): readonly PhantomRow[];
     /** Observes draft additions, edits, state changes, and removals. */
     subscribe(listener: () => void): () => void;
-    /** Adds an editing draft. The path must be ready and writable. */
-    add(rowKey: RowKey, columns?: Readonly<Record<ColId, unknown>>): void;
-    /** Removes a draft without changing source data. */
-    remove(rowKey: RowKey): void;
-    /** Edits a draft and returns a failed draft to the editing state. */
-    setCell(rowKey: RowKey, colId: ColId, value: unknown): void;
     /**
-     * Creates a source row from a non-blank draft. Concurrent calls for the
-     * same draft share one pending promise.
+     * Adds an editing draft, in the data source's log from the call, blank
+     * or not. A draft is a write, and no write waits for a read: it can be
+     * added while the level loads, refreshes or failed to. Throws unless the
+     * path is writable and its level sets `allowPhantoms`, the option that
+     * displays drafts, and when `rowKey` is taken: a loaded row's key or
+     * another draft's.
      */
-    commit(rowKey: RowKey, atIndex?: number): Promise<CreateNodeResult>;
+    add(rowKey: RowKey, columns?: Readonly<Record<ColId, unknown>>): void;
+    /**
+     * Discards a draft, sending nothing. Throws when the level has no draft
+     * with `rowKey`. A draft whose save may have reached the server shows,
+     * if it was saved, at the next fetch like any server row.
+     */
+    remove(rowKey: RowKey): void;
+    /**
+     * Edits a draft, as typing into it does. A draft whose save is out takes
+     * the edit as a set queued behind its insert. Returns true. Throws when
+     * the level has no draft with `rowKey`.
+     */
+    setCell(rowKey: RowKey, colId: ColId, value: unknown): boolean;
+    /**
+     * Saves a non-blank draft with the values on screen. A draft whose save
+     * is out isn't sent again: the call waits on the insert already out.
+     * Resolves with the saved row once its insert is answered, or a fetch
+     * shows its key; rejects when the insert is refused or in doubt ("may
+     * have been saved"), and rejects at once for a blank draft.
+     */
+    commit(rowKey: RowKey): Promise<SavedRow>;
   };
 };
 
 /** Package-private construction ports. */
 export type GridLevelRuntimePorts = Omit<
   GridLevelRuntime,
-  "path" | "schema" | "data" | "drafts" | "childLevels" | "tree"
+  "path" | "schema" | "data" | "drafts" | "childLevels" | "tree" | "groups"
 > & {
   readonly drafts: GridLevelRuntime["drafts"];
   readonly childLevels: GridLevelChildLevels | null;
   readonly tree: GridLevelTree | null;
+  readonly groups: GridLevelGroups | null;
 };
 
 const disposersByLevel = new WeakMap<GridLevelRuntime, () => void>();
@@ -272,6 +375,9 @@ export function createGridLevelRuntime(args: {
   readonly data: RuntimeLevelDataSource;
   readonly ports: GridLevelRuntimePorts;
   readonly assertLive: () => void;
+  // The runtime's queue (`mailbox.ts`): an intent is one step of it, and a
+  // listener hears of a step once it is done.
+  readonly mailbox: Pick<Mailbox, "command" | "asyncCommand" | "effect">;
   readonly isLive: () => boolean;
   readonly onObserverError: (error: unknown) => void;
 }): GridLevelRuntime {
@@ -295,7 +401,7 @@ export function createGridLevelRuntime(args: {
     return tracked;
   }
 
-  function command<Args extends readonly unknown[], Result>(
+  function read<Args extends readonly unknown[], Result>(
     run: (...values: Args) => Result,
   ): (...values: Args) => Result {
     return (...values) => {
@@ -304,19 +410,48 @@ export function createGridLevelRuntime(args: {
     };
   }
 
+  // An intent is one step of the runtime's queue (`mailbox.ts`): what it
+  // raises, such as the publish of a write it makes, is handled after it.
+  // Made while the runtime is busy (by a host listener), it waits its turn
+  // and answers `whenWaiting`.
+  function command<Args extends readonly unknown[]>(
+    run: (...values: Args) => void,
+  ): (...values: Args) => void;
+  function command<Args extends readonly unknown[], Result>(
+    run: (...values: Args) => Result,
+    whenWaiting: Result,
+  ): (...values: Args) => Result;
+  function command<Args extends readonly unknown[], Result>(
+    run: (...values: Args) => Result,
+    whenWaiting?: Result,
+  ): (...values: Args) => Result {
+    return (...values) => {
+      args.assertLive();
+      return args.mailbox.command(() => run(...values), whenWaiting as Result);
+    };
+  }
+
+  // A port that makes its own step, because it answers at the call what the
+  // step will do (`focusRow`, `tree.addChild`).
+  const stepsItself = read;
+
   function asyncCommand<Args extends readonly unknown[], Result>(
     run: (...values: Args) => Promise<Result>,
   ): (...values: Args) => Promise<Result> {
     return (...values) => {
       try {
         args.assertLive();
-        return run(...values);
+        return args.mailbox.asyncCommand(() => run(...values));
       } catch (error) {
         return Promise.reject(error);
       }
     };
   }
 
+  // The one place a level subscription's delivery is decided: a listener
+  // runs only while this registration is live, and a listener that throws is
+  // reported without interrupting the change that notified it. The ports
+  // hand on their stores' notifications as they are.
   function subscription<Args extends readonly unknown[]>(
     subscribe: (...values: [...Args, listener: () => void]) => () => void,
   ): (...values: [...Args, listener: () => void]) => () => void {
@@ -324,36 +459,47 @@ export function createGridLevelRuntime(args: {
       args.assertLive();
       const listener = values[values.length - 1] as () => void;
       const leading = values.slice(0, -1) as unknown as Args;
-      return trackSubscription(
-        subscribe(...leading, () => {
-          // A source or store can already have copied its observer list when
-          // unregistration begins. Suppress that final queued delivery.
-          if (args.isLive()) listener();
-        }),
-      );
+      let active = true;
+      const unsubscribe = subscribe(...leading, () => {
+        // A wake-up is an effect: it runs once the step is done. By then the
+        // listener can have unsubscribed, or the registration ended.
+        args.mailbox.effect(() => {
+          if (!active || !args.isLive()) return;
+          try {
+            listener();
+          } catch (error) {
+            args.onObserverError(error);
+          }
+        });
+      });
+      return trackSubscription(() => {
+        active = false;
+        unsubscribe();
+      });
     };
   }
 
   const drafts = args.ports.drafts;
   const childLevels = args.ports.childLevels;
   const tree = args.ports.tree;
+  const groups = args.ports.groups;
   const level = Object.freeze({
     path: args.path,
     schema: args.schema,
     data: args.data,
-    displayedRows: command(args.ports.displayedRows),
-    displayedRowSequence: command(args.ports.displayedRowSequence),
-    displayedRow: command(args.ports.displayedRow),
-    dataRowTarget: command(args.ports.dataRowTarget),
+    displayedRows: read(args.ports.displayedRows),
+    displayedRowSequence: read(args.ports.displayedRowSequence),
+    displayedRow: read(args.ports.displayedRow),
+    dataRowTarget: read(args.ports.dataRowTarget),
     subscribeDisplayedRows: subscription(args.ports.subscribeDisplayedRows),
     subscribeDisplayedRowSequence: subscription(
       args.ports.subscribeDisplayedRowSequence,
     ),
     subscribeDisplayedRow: subscription(args.ports.subscribeDisplayedRow),
-    activeRow: command(args.ports.activeRow),
-    selectedRows: command(args.ports.selectedRows),
-    selectedRowIds: command(args.ports.selectedRowIds),
-    rowInteractionSnapshot: command(args.ports.rowInteractionSnapshot),
+    activeRow: read(args.ports.activeRow),
+    selectedRows: read(args.ports.selectedRows),
+    selectedRowIds: read(args.ports.selectedRowIds),
+    rowInteractionSnapshot: read(args.ports.rowInteractionSnapshot),
     subscribeActiveRow: subscription(args.ports.subscribeActiveRow),
     subscribeSelectedRows: subscription(args.ports.subscribeSelectedRows),
     subscribeSelectedRowIds: subscription(args.ports.subscribeSelectedRowIds),
@@ -365,49 +511,67 @@ export function createGridLevelRuntime(args: {
     toggleRowSelection: command(args.ports.toggleRowSelection),
     extendRowSelectionTo: command(args.ports.extendRowSelectionTo),
     clearRowSelection: command(args.ports.clearRowSelection),
-    focusRow: command(args.ports.focusRow),
-    writeCell: command(args.ports.writeCell),
+    focusRow: stepsItself(args.ports.focusRow),
+    cellActivation: read(args.ports.cellActivation),
+    writeCell: command(args.ports.writeCell, true),
     applyChanges: command(args.ports.applyChanges),
     pasteCells: command(args.ports.pasteCells),
     createRow: asyncCommand(args.ports.createRow),
-    addSavedRow: command(args.ports.addSavedRow),
     removeRow: asyncCommand(args.ports.removeRow),
     drafts: Object.freeze({
-      get: command(drafts.get),
+      get: read(drafts.get),
       subscribe: subscription(drafts.subscribe),
       add: command(drafts.add),
       remove: command(drafts.remove),
-      setCell: command(drafts.setCell),
+      setCell: command(drafts.setCell, true),
       commit: asyncCommand(drafts.commit),
     }),
     childLevels: childLevels
       ? Object.freeze({
-          isExpanded: command(childLevels.isExpanded),
+          isExpanded: read(childLevels.isExpanded),
           expand: command(childLevels.expand),
           collapse: command(childLevels.collapse),
           toggle: command(childLevels.toggle),
           expandAll: command(childLevels.expandAll),
           collapseAll: command(childLevels.collapseAll),
+          shown: read(childLevels.shown),
+          subscribeShown: subscription(childLevels.subscribeShown),
           subscribe: subscription(childLevels.subscribe),
         })
       : null,
     tree: tree
       ? Object.freeze({
-          isExpanded: command(tree.isExpanded),
+          isExpanded: read(tree.isExpanded),
           expand: command(tree.expand),
           collapse: command(tree.collapse),
           toggle: command(tree.toggle),
           expandAll: command(tree.expandAll),
           collapseAll: command(tree.collapseAll),
           reveal: command(tree.reveal),
-          parentOf: command(tree.parentOf),
-          childrenOf: command(tree.childrenOf),
-          addChild: command(tree.addChild),
+          parentOf: read(tree.parentOf),
+          childrenOf: read(tree.childrenOf),
+          addChild: stepsItself(tree.addChild),
           subscribe: subscription(tree.subscribe),
+        })
+      : null,
+    groups: groups
+      ? Object.freeze({
+          isExpanded: read(groups.isExpanded),
+          expand: command(groups.expand),
+          collapse: command(groups.collapse),
+          toggle: command(groups.toggle),
+          expandAll: command(groups.expandAll),
+          collapseAll: command(groups.collapseAll),
+          reveal: command(groups.reveal),
+          groupOf: read(groups.groupOf),
+          rowsOf: read(groups.rowsOf),
+          subscribe: subscription(groups.subscribe),
         })
       : null,
   });
   disposersByLevel.set(level, () => {
+    // An ended registration takes no new subscriptions: the bridge rejects it.
+    subscriptionTrackersByLevel.delete(level);
     for (const unsubscribe of Array.from(subscriptions)) unsubscribe();
   });
   subscriptionTrackersByLevel.set(level, trackSubscription);

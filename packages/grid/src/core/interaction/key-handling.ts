@@ -4,6 +4,7 @@ import type { ControllerState } from "../types/controller-state";
 import type { DisplayedRows, LevelRow } from "../types/level-row";
 import type {
   CellNavigationIntent,
+  CellRowSelectionIntent,
   NavigationDirection,
   RowNavigationIntent,
 } from "../types/action";
@@ -14,8 +15,15 @@ import type {
   RowSelectionGesture,
   RowListInteractionConfig,
 } from "../types/interaction";
-import { activationStartsOn, editStartsOn } from "../types/schema";
+import { activationStartsOn, cellActivationOf, editStartsOn } from "../types/schema";
+import { shiftMoveExtendsCellSelection } from "../types/selection";
+import {
+  shiftMoveExtendsRowSelection,
+  storedRowSelectionMode,
+} from "../types/row-selection";
 import type { GridPresentation } from "../types/presentation";
+import { displayedRowById } from "../types/level-row";
+import { capabilitiesFor } from "../types/capabilities";
 
 // Keyboard parsing is intentionally split by interaction domain.
 //
@@ -113,16 +121,26 @@ function isShiftSpace(e: KeyEventLike): boolean {
   return e.key === " " && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
 }
 
-function canToggleRows(
-  config: CellGridInteractionConfig | RowListInteractionConfig,
-): boolean {
-  // Shift+Space mutates stored row selection only when there is such a stored
-  // value. If selection follows active row, it would have nowhere meaningful
-  // to write and the effective selection remains derived from movement.
-  return (
-    config.selectedRows.kind === "enabled" &&
-    config.selectedRows.sync.kind === "independent"
-  );
+// Keys on a row's own selector control in a cell grid, which has no cell
+// coordinate: Shift+Space toggles the row, as Shift+Space on a cell toggles
+// the active row, and Escape clears row selection across the grid. Space
+// with other modifiers, or none, is `"consume"`: it does nothing, and the
+// control keeps it (see `GridController.handleRowSelectorKey`).
+export function keyEventToRowSelectorIntent(
+  e: KeyEventLike,
+  rowId: RowId,
+): CellRowSelectionIntent | "consume" | null {
+  if (e.key === "Escape") return { type: "clearRowSelection" };
+  if (isShiftSpace(e)) {
+    return {
+      type: "rowPressed",
+      target: rowId,
+      origin: { kind: "row-control" },
+      gesture: "toggle",
+    };
+  }
+  if (e.key === " ") return "consume";
+  return null;
 }
 
 export function keyEventToCellIntent(
@@ -133,8 +151,22 @@ export function keyEventToCellIntent(
   schema: readonly ColumnSchema[],
   isCellEditable: (row: LevelRow, column: ColumnSchema) => boolean,
   presentation: CellKeyboardPresentation,
-): CellNavigationIntent | null {
-  if (state.editing) return null;
+  // Rows one PageUp or PageDown moves. A virtualized grid passes the rows
+  // one viewport holds; the default is a fixed 10.
+  pageSize: number = PAGE_SIZE,
+): CellNavigationIntent | { readonly type: "clearRowSelection" } | null {
+  // While an editor is open, the editor owns every key except Tab: Tab never
+  // leaves a cell grid, so the grid closes the edit and moves on. An editor
+  // that says it handles Tab (`CellEditor.handlesTab`) owns Tab too.
+  if (state.editing) {
+    const direction = directionForKey(e);
+    if (direction !== "next" && direction !== "prev") return null;
+    const editedColId = state.editing.coord.colId;
+    const editedColumn = schema.find((c) => c.id === editedColId);
+    return editedColumn?.edit?.editor.handlesTab
+      ? null
+      : { type: "closeEditAndMove", target: direction };
+  }
 
   if (e.key === "Escape") {
     if (state.cellSelection) return { type: "clearCellSelection" };
@@ -148,11 +180,16 @@ export function keyEventToCellIntent(
   }
 
   const focus = state.liveCellFocus;
-  const focusedRow = displayed.rowById.get(focus.rowId as RowId);
+  const focusedRow = displayedRowById(displayed, focus.rowId as RowId);
   const column = schema.find((c) => c.id === focus.colId);
 
+  // Shift+Space toggles only a stored selection. Without one the key is left
+  // unhandled, so the browser keeps its default and no cell range is cleared
+  // for a toggle that would do nothing.
   if (isShiftSpace(e)) {
-    return canToggleRows(config) ? { type: "toggleActiveRowSelection" } : null;
+    return storedRowSelectionMode(config.selectedRows)
+      ? { type: "toggleActiveRowSelection" }
+      : null;
   }
 
   if (direction) {
@@ -171,14 +208,13 @@ export function keyEventToCellIntent(
       };
     }
 
-    // Shift+movement only creates a cell range when this cell-grid actually has
-    // selected cells. In "no cell selection" presets, Shift+arrows still move
-    // the cell cursor but do not write a remembered range.
+    // `extend` reaches apps through LoadedRowsBoundaryEvent, so it is true only
+    // when the move really extends the selection.
     const extend =
       !!e.shiftKey &&
       direction !== "next" &&
       direction !== "prev" &&
-      config.selectedCells.kind === "range";
+      shiftMoveExtendsCellSelection(config);
     switch (direction) {
       case "left":
       case "right":
@@ -205,14 +241,14 @@ export function keyEventToCellIntent(
       case "pageUp":
         return {
           type: "moveRowDelta",
-          delta: -PAGE_SIZE,
+          delta: -pageSize,
           colPolicy: "preserve",
           extend,
         };
       case "pageDown":
         return {
           type: "moveRowDelta",
-          delta: PAGE_SIZE,
+          delta: pageSize,
           colPolicy: "preserve",
           extend,
         };
@@ -224,11 +260,22 @@ export function keyEventToCellIntent(
 
   if (!focusedRow) return null;
 
+  // A group row expands and collapses from any of its cells, on Space and on
+  // Enter: none of its cells can be edited, so Enter has nothing else to do.
+  if (
+    (isPlainSpace(e) || isPlainEnter(e)) &&
+    capabilitiesFor(focusedRow.kind).togglesExpansion
+  ) {
+    return { type: "toggleRowExpansion", rowId: focusedRow.id };
+  }
+
+  const activation = column && cellActivationOf(focusedRow, column);
+
   // Space is the expansion command for a column that exposes row expansion.
   // Resolve it before printable-key editing because the browser reports Space
   // as a one-character key. Shift+Space has already been reserved for row
   // selection above, so these two commands cannot start the same interaction.
-  if (column && isPlainSpace(e) && activationStartsOn(column, "space")) {
+  if (isPlainSpace(e) && activationStartsOn(activation, "space")) {
     return {
       type: "activateCell",
       coord: focus,
@@ -239,9 +286,10 @@ export function keyEventToCellIntent(
   if (isPlainEnter(e)) {
     // Enter means "perform this cell's primary action." Keep this order: a
     // writable data cell opens its editor; the same column on a readonly source
-    // or structural row runs its cell activation; row activation is the final
-    // fallback. Expansion columns intentionally declare both edit and Enter
-    // activation so this decision can follow the focused cell's live state.
+    // or structural row runs the cell's activation, if the cell has one; row
+    // activation is the final fallback. Expansion columns intentionally declare
+    // both edit and Enter activation so this decision can follow the focused
+    // cell's live state.
     if (
       column &&
       isCellEditable(focusedRow, column) &&
@@ -249,7 +297,7 @@ export function keyEventToCellIntent(
     ) {
       return { type: "startEdit", coord: focus, trigger: "enter" };
     }
-    if (column && activationStartsOn(column, "enter")) {
+    if (activationStartsOn(activation, "enter")) {
       return {
         type: "activateCell",
         coord: focus,
@@ -284,12 +332,12 @@ export function keyEventToCellIntent(
 
 export function pointerEventToCellIntent(args: {
   column: ColumnSchema;
-  rowId: RowId;
+  row: LevelRow;
   editable: boolean;
   gesture: "click" | "doubleClick";
 }): CellNavigationIntent | null {
-  const coord = { rowId: args.rowId, colId: args.column.id };
-  if (activationStartsOn(args.column, args.gesture)) {
+  const coord = { rowId: args.row.id, colId: args.column.id };
+  if (activationStartsOn(cellActivationOf(args.row, args.column), args.gesture)) {
     return {
       type: "activateCell",
       coord,
@@ -307,26 +355,31 @@ export function pointerEventToCellIntent(args: {
   return null;
 }
 
+// A primary-button click or double-click on a row; the pointer verbs have
+// already dropped other buttons and handled the press.
 export function pointerEventToRowIntent(args: {
   config: GridInteractionConfig;
   rowId: RowId;
-  pointer: GridPointerInput;
+  gesture: "click" | "doubleClick";
+  modifiers: Pick<
+    GridPointerInput,
+    "altKey" | "ctrlKey" | "metaKey" | "shiftKey"
+  >;
 }): RowNavigationIntent | null {
-  const { pointer } = args;
+  const { modifiers, gesture } = args;
   if (
-    pointer.button !== 0 ||
-    pointer.altKey ||
-    pointer.ctrlKey ||
-    pointer.metaKey ||
-    pointer.shiftKey ||
-    !rowActivationStartsOn(args.config, pointer.gesture)
+    modifiers.altKey ||
+    modifiers.ctrlKey ||
+    modifiers.metaKey ||
+    modifiers.shiftKey ||
+    !rowActivationStartsOn(args.config, gesture)
   ) {
     return null;
   }
   return {
     type: "activateRow",
     rowId: args.rowId,
-    trigger: { kind: "pointer", gesture: pointer.gesture },
+    trigger: { kind: "pointer", gesture },
   };
 }
 
@@ -344,13 +397,17 @@ export function keyEventToRowIntent(
   e: KeyEventLike,
   config: RowListInteractionConfig,
   state: ControllerState,
+  pageSize: number = PAGE_SIZE,
 ): RowNavigationIntent | null {
   if (e.key === "Escape") {
     return state.rowSelection ? { type: "clearRowSelection" } : null;
   }
 
+  // Shift+Space toggles only a stored selection; see keyEventToCellIntent.
   if (isShiftSpace(e)) {
-    return canToggleRows(config) ? { type: "toggleActiveRowSelection" } : null;
+    return storedRowSelectionMode(config.selectedRows)
+      ? { type: "toggleActiveRowSelection" }
+      : null;
   }
 
   const direction = directionForKey(e);
@@ -378,11 +435,9 @@ export function keyEventToRowIntent(
   }
   if (!direction) return null;
 
-  const extend =
-    !!e.shiftKey &&
-    config.activeRow.keyboard.shiftArrows === "extend-selected-rows" &&
-    config.selectedRows.kind === "enabled" &&
-    config.selectedRows.sync.kind === "independent";
+  // `extend` reaches apps through LoadedRowsBoundaryEvent, so it is true only
+  // when the move really extends the selection.
+  const extend = !!e.shiftKey && shiftMoveExtendsRowSelection(config);
 
   switch (direction) {
     case "right":
@@ -401,9 +456,9 @@ export function keyEventToRowIntent(
     case "end":
       return { type: "moveActiveRowEdge", edge: "last", extend };
     case "pageUp":
-      return { type: "moveActiveRowDelta", delta: -PAGE_SIZE, extend };
+      return { type: "moveActiveRowDelta", delta: -pageSize, extend };
     case "pageDown":
-      return { type: "moveActiveRowDelta", delta: PAGE_SIZE, extend };
+      return { type: "moveActiveRowDelta", delta: pageSize, extend };
     default:
       return null;
   }

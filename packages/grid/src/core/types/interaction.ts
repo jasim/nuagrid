@@ -35,6 +35,12 @@
 // Row operation selection
 // ---------------------------------------------------------------------------
 
+// What a row-selection gesture keeps. "multi": a toggle or a Shift gesture
+// keeps the other selected rows. "range": a toggle selects only the toggled
+// row and a Shift gesture selects only its range, so each gesture leaves one
+// run of rows; a later sort or filter can split that run, and a host may store
+// any set. "single": at most one row, and a Shift gesture selects only its
+// head.
 export type RowSelectionMode = "single" | "range" | "multi";
 
 // A row-selection control reduces platform input to one of three stable
@@ -55,9 +61,9 @@ export type SelectedRowsConfig =
   | { readonly kind: "none" }
   | {
       readonly kind: "enabled";
-      // Controls which shapes may be stored after normalization. Even in
-      // "multi", helper functions project the value through displayed-row
-      // order, so callers never depend on Set insertion order.
+      // What each gesture keeps; see `RowSelectionMode`. Helper functions
+      // project the stored value through displayed-row order, so callers
+      // never depend on Set insertion order.
       readonly mode: RowSelectionMode;
       readonly sync: SelectedRowsSync;
     };
@@ -101,9 +107,14 @@ export type RowActivationTrigger =
       readonly gesture: "click" | "doubleClick";
     };
 
-/** Renderer-neutral pointer input used before a semantic activation exists. */
+/**
+ * Renderer-neutral pointer input used before a semantic activation exists.
+ * `"press"` is the primary button going down (a mousedown or pointerdown):
+ * it places the cursor or selects rows. `"click"` and `"doubleClick"` follow
+ * it and activate or edit.
+ */
 export type GridPointerInput = {
-  readonly gesture: "click" | "doubleClick";
+  readonly gesture: "press" | "click" | "doubleClick";
   readonly button: number;
   readonly altKey: boolean;
   readonly ctrlKey: boolean;

@@ -24,19 +24,22 @@
 // itself so we are invoked at most once per `(parentPath, parentRowKey,
 // childLevelName)`.
 //
-// Lifecycle. The runtime owns every returned level source. Grid-source
-// disposal releases only factory-level state and never disposes those sources.
-// `resolveChild` is a pure factory — it returns a fresh source on each call and
-// never caches. The runtime's registry ensures it is invoked at most once per
-// child key.
+// Lifecycle. Every level is the REST adapter's level for its path, and the
+// grid reads them through one kernel (`../../sync`): one log, one clock and
+// one commit in flight for the whole grid. A level's queued changes are sent
+// through the endpoint the factory builds for the path when the commit goes
+// out, so a path renamed to a saved key gets an endpoint built with that key.
 
-import { decomposePath } from "../../types/identity";
+import { decomposePath, rootPath, trailingEdge } from "../../types/identity";
 import type { GridPath, RowKey } from "../../types/identity";
 import type { GridSchema } from "../../types/schema";
 import type { AncestorChain, AncestorEntry } from "./ancestor";
-import { restLevelSource, type RestLevelSourceOpts } from "./rest-level-source";
-import type { GridDataSource, LevelDataSource } from "../types";
+import { restLevelAdapter, type RestLevelSourceOpts } from "./rest-level-source";
+import type { AdapterLevel, GridAdapter, GridDataSource } from "../types";
+import { syncGridDataSource } from "../../sync/level";
 
+// Called for each level built, including a level built again for a path,
+// and to commit to a path whose level isn't open.
 export type RestEndpointFactory<F = unknown> = (ctx: {
   ancestors: AncestorChain;
 }) => RestLevelSourceOpts<F>;
@@ -44,11 +47,42 @@ export type RestEndpointFactory<F = unknown> = (ctx: {
 export type RestGridDataSourceOpts<F = unknown> = {
   schema: GridSchema;
   endpoints: { [levelName: string]: RestEndpointFactory<F> };
+  // How long a level waits after its writes go quiet to fetch again
+  // (default 5000 ms), and at most after it fell behind (default 30000 ms).
+  refreshDelay?: number;
+  refreshMaxWait?: number;
+  // A host that can check a write whose answer was lost, in place of a fetch.
+  resolveUnknown?: GridAdapter["resolveUnknown"];
+  onObserverError?: (error: unknown) => void;
 };
 
 export function restGridDataSource<F = unknown>(
   opts: RestGridDataSourceOpts<F>,
 ): GridDataSource {
+  const adapter = restGridAdapter(opts);
+  const data = syncGridDataSource(adapter, {
+    ...(opts.onObserverError ? { onObserverError: opts.onObserverError } : {}),
+  });
+  return {
+    rootSource: data.rootSource,
+    resolveChild(parentPath, parentRowKey, childLevelName) {
+      chainFor(parentPath, parentRowKey, opts.schema);
+      return data.resolveChild(parentPath, parentRowKey, childLevelName);
+    },
+    canHaveChildRows: data.canHaveChildRows,
+    hasUnsavedWork: data.hasUnsavedWork!,
+    onWrite: data.onWrite!,
+    onRename: data.onRename!,
+    dispose: data.dispose,
+  };
+}
+
+// The REST adapter: the host's endpoints, level by level. `restGridDataSource`
+// is the kernel over it; a wrapper that delays or records the adapter's
+// calls wraps this, and hands it to `syncGridDataSource`.
+export function restGridAdapter<F = unknown>(
+  opts: RestGridDataSourceOpts<F>,
+): GridAdapter {
   const { schema, endpoints } = opts;
 
   if (!schema.levels[schema.rootLevel]) {
@@ -57,12 +91,7 @@ export function restGridDataSource<F = unknown>(
     );
   }
 
-  let rootCached: LevelDataSource | null = null;
-
-  function buildLevel(
-    levelName: string,
-    ancestors: AncestorChain,
-  ): LevelDataSource {
+  function buildLevel(path: GridPath, levelName: string, ancestors: AncestorChain): AdapterLevel {
     const factory = endpoints[levelName];
     if (!factory) {
       throw new Error(
@@ -75,30 +104,28 @@ export function restGridDataSource<F = unknown>(
         `restGridDataSource: schema.levels has no entry for level '${levelName}'`,
       );
     }
-    return restLevelSource<F>(factory({ ancestors }));
+    void path;
+    const levelOpts = factory({ ancestors });
+    return restLevelAdapter<F>({
+      ...levelOpts,
+      ...(levelSchema.tree && levelOpts.parentKeyField === undefined
+        ? { parentKeyField: levelSchema.tree.parentKeyField }
+        : {}),
+    });
   }
 
   return {
-    rootSource() {
-      if (rootCached === null) {
-        rootCached = buildLevel(schema.rootLevel, []);
-      }
-      return rootCached;
+    rootPath: rootPath(schema.rootLevel),
+    level(path) {
+      const edge = trailingEdge(path);
+      if (!edge) return buildLevel(path, schema.rootLevel, []);
+      return buildLevel(path, edge.childLevelName, chainFor(edge.parentPath, edge.parentRowKey, schema));
     },
-
-    resolveChild(parentPath, parentRowKey, childLevelName) {
-      const ancestors = chainFor(parentPath, parentRowKey, schema);
-      return buildLevel(childLevelName, ancestors);
-    },
-
     // A child level's rows are unknown until it is fetched.
-    canHaveChildRows() {
-      return true;
-    },
-
-    dispose() {
-      rootCached = null;
-    },
+    canHaveChildRows: () => true,
+    ...(opts.refreshDelay !== undefined ? { refreshDelay: opts.refreshDelay } : {}),
+    ...(opts.refreshMaxWait !== undefined ? { refreshMaxWait: opts.refreshMaxWait } : {}),
+    ...(opts.resolveUnknown ? { resolveUnknown: opts.resolveUnknown } : {}),
   };
 }
 

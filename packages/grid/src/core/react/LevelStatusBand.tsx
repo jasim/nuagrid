@@ -7,13 +7,15 @@
 // snapshot reference is unchanged. This is the chief reason the band
 // exists as its own component instead of a fragment inside `<Grid>`.
 //
-// Renders nothing for `ready` / `idle`. Loading and error variants are
-// one-line bands above the body. Errors include a "Retry" button wired
-// to `source.query.refetch`; backend error text is surfaced verbatim per
+// Renders nothing for `ready` / `refreshing`. Loading and error variants
+// (initial and refresh errors) are one-line bands above the body. Errors include a "Retry" button wired
+// to the level's `retry` (`GridStatusContext.retry`), which keeps focus in the
+// grid when the button leaves; backend error text is surfaced verbatim per
 // `packages/ui/CLAUDE.md`.
 
 import type { LevelSourceState } from "../data-sources/types";
 import type { GridPath } from "../types/identity";
+import type { GridStatusContext } from "./GridLevel";
 import { useGridRuntime, useLevelSourceState } from "./GridRuntimeProvider";
 
 export type StatusBandModel =
@@ -27,22 +29,36 @@ export function levelStatusBandModel(
 ): StatusBandModel {
   switch (state.status) {
     case "ready":
+    // A refresh keeps the stale rows on screen. The busy cue lives on the
+    // grid root (`aria-busy`), not in a text band.
     case "refreshing":
-    case "refreshError":
       return null;
     case "initialLoading":
       return { kind: "loading", text: `Loading ${levelName}…` };
-    case "initialError": {
-      // Backend error message, verbatim. The framing prefix ("Failed to
-      // load <levelName>: ") is the UI's job; the message after the
-      // colon is the server's words untouched.
-      const message = state.error.message;
-      return { kind: "error", text: `Failed to load ${levelName}: ${message}` };
-    }
+    // Backend error message, verbatim. The framing prefix is the UI's job;
+    // the message after the colon is the server's words untouched.
+    case "initialError":
+      return {
+        kind: "error",
+        text: `Failed to load ${levelName}: ${state.error?.message ?? ""}`,
+      };
+    // The previous rows stay on screen, so the band says the refresh failed
+    // rather than that nothing loaded.
+    case "refreshError":
+      return {
+        kind: "error",
+        text: `Couldn't refresh ${levelName}: ${state.error?.message ?? ""}`,
+      };
   }
 }
 
-export function LevelStatusBand({ path }: { path: GridPath }) {
+export function LevelStatusBand({
+  path,
+  retry,
+}: {
+  path: GridPath;
+  retry: GridStatusContext["retry"];
+}) {
   const runtime = useGridRuntime();
   const level = runtime.level(path);
   const state = useLevelSourceState(path);
@@ -76,7 +92,7 @@ export function LevelStatusBand({ path }: { path: GridPath }) {
         type="button"
         data-grid-part="level-status-retry"
         onClick={() => {
-          void level.data.query?.refetch?.();
+          void retry?.();
         }}
       >
         Retry

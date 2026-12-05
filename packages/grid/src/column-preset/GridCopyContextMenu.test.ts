@@ -197,7 +197,7 @@ describe("GridCopyContextMenu", () => {
     await contextMenu(container.querySelector("span"));
     await clickButton(container, "Copy");
 
-    expect(writeText).toHaveBeenCalledWith("Cash");
+    expect(writeText).toHaveBeenCalledWith("Cash\n");
   });
 
   it("copies the selected range with headers", async () => {
@@ -206,7 +206,7 @@ describe("GridCopyContextMenu", () => {
     runtimeInternalsFor(runtime).cursorManager.setCellRange(
       root,
       { rowId: cashId, colId: "account" },
-      { rowId: revenueId, colId: "debit" },
+      { rowId: revenueId, colId: "debit" }, "take",
     );
     const container = await renderWithRuntime(
       runtime,
@@ -217,7 +217,7 @@ describe("GridCopyContextMenu", () => {
     await clickButton(container, "Copy with headers");
 
     expect(writeText).toHaveBeenCalledWith(
-      "account,debit\nCash,125\nRevenue,0",
+      "account,debit\nCash,125\nRevenue,0\n",
     );
   });
 
@@ -347,6 +347,7 @@ async function renderWithRuntime(
         runtime,
         children: createElement(GridCopyContextMenu, {
           children: child,
+          presentation: "tabular",
           renderExtraItems: options.renderExtraItems,
         }),
       }),

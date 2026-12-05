@@ -3,6 +3,7 @@ import type {
   CellActivation,
   CellEditBehavior,
   CellTextContext,
+  ParseResult,
   CellRenderProps,
 } from "../core/types/schema";
 import type { ColumnHeaderMenuProps, ColumnHeaderProps } from "./types";
@@ -10,7 +11,7 @@ import type { ColumnPreset } from "./preset";
 
 export type ColumnPresetValueCodec = {
   format: (value: unknown) => string;
-  parse?: (value: string, context: CellTextContext) => unknown;
+  parse?: (value: string, context: CellTextContext) => ParseResult;
   compare: (a: unknown, b: unknown) => number;
 };
 

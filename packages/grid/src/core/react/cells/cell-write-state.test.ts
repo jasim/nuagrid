@@ -1,12 +1,18 @@
 // @vitest-environment happy-dom
+//
+// These grids render with `virtualization: false`: happy-dom has no layout,
+// so a virtualized grid (the default) would mount no data columns.
 
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it } from "vitest";
 import { number } from "../../../column-preset/columns";
 import { restGridDataSource } from "../../data-sources/rest/rest-grid-source";
-import { sourceOwnedRowQuery } from "../../data-sources/rest/rest-level-source";
-import type { PatchCellResponse } from "../../data-sources/types";
+import {
+  commitEach,
+  sourceOwnedRowQuery,
+} from "../../data-sources/rest/rest-level-source";
+import type { WriteAnswer } from "../../data-sources/types";
 import { createGridRuntime } from "../../runtime/runtime";
 import { CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION } from "../../types/interaction";
 import { makeRowId, rootPath } from "../../types/identity";
@@ -23,7 +29,7 @@ const path = rootPath("stock");
 describe("data-cell-write", () => {
   it("marks a cell pending while it saves and rejected when it is refused", async () => {
     let settle: {
-      resolve: (r: PatchCellResponse) => void;
+      resolve: (r: WriteAnswer) => void;
       reject: (e: Error) => void;
     } | null = null;
     const schema: GridSchema = {
@@ -50,15 +56,12 @@ describe("data-cell-write", () => {
               ],
             }),
             rowQuery: sourceOwnedRowQuery({ page: 0, pageSize: 50 }),
-            patchCells: (requests) =>
-              Promise.allSettled(
-                requests.map(
-                  () =>
-                    new Promise<PatchCellResponse>((resolve, reject) => {
-                      settle = { resolve, reject };
-                    }),
-                ),
-              ),
+            commit: commitEach({
+              patchCell: () =>
+                new Promise<WriteAnswer>((resolve, reject) => {
+                  settle = { resolve, reject };
+                }),
+            }),
           }),
         },
       }),
@@ -71,7 +74,7 @@ describe("data-cell-write", () => {
       root.render(
         createElement(GridRuntimeProvider, {
           runtime,
-          children: createElement(GridLevel, { path, presentation: "tabular" }),
+          children: createElement(GridLevel, { virtualization: false, path, presentation: "tabular" }),
         }),
       );
     });

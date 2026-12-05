@@ -185,10 +185,12 @@ paginates in the browser, according to each level's `sortMode`, `filterMode`,
 and `paginationMode`, and it applies edits to its own copy of the rows.
 
 `restGridDataSource` takes one endpoint factory per level. An endpoint fetches
-a page of rows for a query, and saves edited cells through `patchCells`, which
-receives every change of a batch and returns one result per change. The grid
-shows the server's value in each cell after a write, and the value the user
-typed while the write is in flight.
+a page of rows for a query, and saves changes through `commit`, which receives
+the cell writes, new rows and deleted rows of one commit and returns one result
+per change; `commitEach` builds it from one call per change. A level sends one
+commit at a time, merges the changes made meanwhile into the next, and fetches
+its rows again once every change is answered. The grid shows the value the user
+typed while its write is out, and the server's value after.
 
 A custom source implements `GridDataSource`. The level-source builders
 `restLevelSource`, `inMemoryLevelSource`, and `inMemoryReadonlyLevelSource` are
@@ -516,12 +518,25 @@ runtime.dispose();
 Both are stable public API. Repeated calls return the same object. After
 `runtime.dispose()`, every cursor command throws. A controller belongs to one
 level registration: collapsing the parent row keeps it, but once the level
-unregisters, its commands throw and its subscriptions stop. Call
-`controllerFor` again after the path is registered anew.
+unregisters, or the runtime is disposed or faults, its commands throw and its
+subscriptions stop, while its input ports (`handleKey`, `handleCellPointer`,
+`handleRowPointer`, and the row selector's) return `false`: an element that
+has not unmounted yet can still report an event, such as the rest of a press
+that ended the level. Call `controllerFor` again after the path is registered
+anew. A write that throws when an edit closes (`commitEdit`, the editor's
+Enter, Tab or blur) or when the Delete key clears a cell, such as one the
+source refuses, is reported through `onObserverError` and not thrown.
 
-To start a grid with draft rows already in place, create the draft channel
-with `createPhantomChannel(initialDraftsByPath)` and pass it as
-`RuntimeArgs.phantoms`.
+Stop rendering the grid before or as you dispose its runtime: reads on a
+disposed runtime throw, and disposal does not re-render the grid. A runtime
+that faults (for example, a source that answers an insert with an invalid row
+key) throws its fault from the grid's next read, which it makes at once, in
+render; wrap `GridRuntimeProvider` in an error boundary to take the grid off
+the page without losing the rest of your tree.
+
+To start a grid with draft rows already in place, pass them as
+`RuntimeArgs.initialDrafts`, a `Map` from each level's `GridPath` to its draft
+rows.
 
 ## Entry points
 

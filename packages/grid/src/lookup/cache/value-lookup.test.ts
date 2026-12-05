@@ -19,10 +19,19 @@ describe("StaticValueLookup", () => {
     });
   });
 
-  it("has nothing to load when all choices are already known", async () => {
+  it("loading a value it does not know adds no entry and notifies no one", async () => {
     const lookup = new StaticValueLookup([{ value: "paid", label: "Paid" }]);
+    const changed = vi.fn();
+    lookup.subscribeToLookupChanges(changed);
 
-    await expect(lookup.loadMissingEntries(["paid"])).resolves.toBeUndefined();
+    await lookup.loadMissingEntries(["paid", "void"]);
+
+    expect(changed).not.toHaveBeenCalled();
+    expect(lookup.entryForValue("void")).toBeUndefined();
+    expect(lookup.entryForValue("paid")).toEqual({
+      value: "paid",
+      label: "Paid",
+    });
   });
 });
 

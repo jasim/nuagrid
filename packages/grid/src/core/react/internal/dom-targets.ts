@@ -59,19 +59,43 @@ export function eventBelongsToGridRoot(
   return elementFromEventTarget(target)?.closest(GRID_ROOT_SELECTOR) === root;
 }
 
+// A cell can open a dialog rendered elsewhere in the document; React still
+// sends the dialog's events through the cell, row and grid that opened it.
+// Only a target inside `currentTarget`'s own DOM subtree belongs to it.
 export function eventTargetIsWithin(
   target: EventTarget | null,
   currentTarget: Node,
 ): boolean {
-  // A cell can open a dialog that is rendered elsewhere in the document.
-  // React still sends the dialog's events through the cell and row that opened
-  // it. This check distinguishes those events from clicks inside the actual
-  // grid element.
   return (
     typeof Node !== "undefined" &&
     target instanceof Node &&
     currentTarget.contains(target)
   );
+}
+
+// A control inside a row or cell that handles its own pointer input (a
+// selection checkbox, an expand chevron, a cell action) marks itself with
+// these attributes. Its presses, clicks and double-clicks are then not row or
+// cell gestures: `eventIsShellGesture` is the one place that decides this, so
+// a control does not need to know which events the row and cell listen to.
+export function ownPointerInputAttrs(): { "data-grid-own-pointer": "" } {
+  return { "data-grid-own-pointer": "" };
+}
+
+const OWN_POINTER_SELECTOR = "[data-grid-own-pointer]";
+
+// Whether a pointer event reaching a row or cell shell (`currentTarget`) is
+// that shell's gesture: its target is within the shell
+// (`eventTargetIsWithin`) and not inside a marked control in the shell. A
+// marked element around the whole grid (outside `currentTarget`) does not
+// count.
+export function eventIsShellGesture(
+  target: EventTarget | null,
+  currentTarget: Node,
+): boolean {
+  if (!eventTargetIsWithin(target, currentTarget)) return false;
+  const control = elementFromEventTarget(target)?.closest(OWN_POINTER_SELECTOR);
+  return !control || !currentTarget.contains(control);
 }
 
 export function findGridRowElement(

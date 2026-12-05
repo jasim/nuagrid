@@ -1,13 +1,20 @@
 import type {
   FilterQueryCapability,
   GridDataSource,
+  GroupQueryCapability,
   LevelDataSource,
   LevelQueryCapabilities,
   SortQueryCapability,
-  WriteCapability,
+  LevelWrites,
 } from "../src/core/data-sources/types";
 import type { GridEvents } from "../src/core/runtime/emitter";
 import type { GridRuntime } from "../src/core/runtime/runtime";
+import { controllerFor } from "../src/core/runtime/runtime-controls";
+
+// The cells a mounted grid renders: each subscribes to its level's controller
+// the way GridDataCell does. Levels fill the window in registry order.
+const VIEWPORT_ROWS = 40;
+const VIEWPORT_COLUMNS = 12;
 
 export type BenchCounters = {
   rootSourceCalls: number;
@@ -16,9 +23,14 @@ export type BenchCounters = {
   sourceSubscribeCalls: number;
   sourceSubscriberFires: number;
   sourceDisposeCalls: number;
+  // Writes are inputs to the data source (`LevelWrites`). The counters keep
+  // the names of the verbs they replace: `edit` calls, `saveDraft` calls
+  // (the verb that sends a new row), and the rows `remove` is given.
   sourceApplyChangesCalls: number;
   sourceCreateNodeCalls: number;
   sourceRemoveNodeCalls: number;
+  // The host-event subscription that replaced `onReconcile`:
+  // `GridDataSource.onWrite`, and the `saved`/`failed` events it delivers.
   reconcileSubscribeCalls: number;
   reconcileSubscriberFires: number;
   runtimeDisplayedSequenceSubscribes: number;
@@ -31,16 +43,24 @@ export type BenchCounters = {
   runtimeSelectedRowFires: number;
   runtimeRowInteractionSubscribes: number;
   runtimeRowInteractionFires: number;
+  controllerCellSubscribes: number;
+  controllerCellFires: number;
+  controllerEffectsSubscribes: number;
+  controllerEffectsFires: number;
+  // Writes made, as the removed `mutationCommitted` event counted them (no
+  // event fires when a write is made now): one per `edit`, `saveDraft` and
+  // `remove` call on the instrumented level sources.
   hostMutationCommittedEvents: number;
+  hostSavedEvents: number;
+  hostFailedEvents: number;
   hostCellSelectionChangedEvents: number;
   hostRowSelectionChangedEvents: number;
-  hostCellReconciledEvents: number;
   hostLevelStatusChangedEvents: number;
-  hostPhantomRowCommittedEvents: number;
-  hostPhantomRowCreateFailedEvents: number;
+  hostPhantomRowKeyMovedEvents: number;
   hostCellActivationErrorEvents: number;
   hostRowActivatedEvents: number;
   hostTreeExpansionChangedEvents: number;
+  hostGroupExpansionChangedEvents: number;
 };
 
 export function createBenchCounters(): BenchCounters {
@@ -66,16 +86,21 @@ export function createBenchCounters(): BenchCounters {
     runtimeSelectedRowFires: 0,
     runtimeRowInteractionSubscribes: 0,
     runtimeRowInteractionFires: 0,
+    controllerCellSubscribes: 0,
+    controllerCellFires: 0,
+    controllerEffectsSubscribes: 0,
+    controllerEffectsFires: 0,
     hostMutationCommittedEvents: 0,
+    hostSavedEvents: 0,
+    hostFailedEvents: 0,
     hostCellSelectionChangedEvents: 0,
     hostRowSelectionChangedEvents: 0,
-    hostCellReconciledEvents: 0,
     hostLevelStatusChangedEvents: 0,
-    hostPhantomRowCommittedEvents: 0,
-    hostPhantomRowCreateFailedEvents: 0,
+    hostPhantomRowKeyMovedEvents: 0,
     hostCellActivationErrorEvents: 0,
     hostRowActivatedEvents: 0,
     hostTreeExpansionChangedEvents: 0,
+    hostGroupExpansionChangedEvents: 0,
   };
 }
 
@@ -98,6 +123,20 @@ export function instrumentGridDataSource(
     canHaveChildRows(parentPath, node, childLevelName) {
       return source.canHaveChildRows(parentPath, node, childLevelName);
     },
+    ...(source.hasUnsavedWork
+      ? { hasUnsavedWork: () => source.hasUnsavedWork!() }
+      : {}),
+    ...(source.onWrite
+      ? {
+          onWrite(fn) {
+            counters.reconcileSubscribeCalls++;
+            return source.onWrite!((event) => {
+              counters.reconcileSubscriberFires++;
+              fn(event);
+            });
+          },
+        }
+      : {}),
     dispose() {
       source.dispose();
     },
@@ -108,8 +147,11 @@ export function eventCounters(counters: BenchCounters): {
   [E in keyof GridEvents]: (payload: GridEvents[E]) => void;
 } {
   return {
-    mutationCommitted: () => {
-      counters.hostMutationCommittedEvents++;
+    saved: () => {
+      counters.hostSavedEvents++;
+    },
+    failed: () => {
+      counters.hostFailedEvents++;
     },
     cellSelectionChanged: () => {
       counters.hostCellSelectionChangedEvents++;
@@ -117,17 +159,11 @@ export function eventCounters(counters: BenchCounters): {
     rowSelectionChanged: () => {
       counters.hostRowSelectionChangedEvents++;
     },
-    cellReconciled: () => {
-      counters.hostCellReconciledEvents++;
-    },
     levelStatusChanged: () => {
       counters.hostLevelStatusChangedEvents++;
     },
-    phantomRowCommitted: () => {
-      counters.hostPhantomRowCommittedEvents++;
-    },
-    phantomRowCreateFailed: () => {
-      counters.hostPhantomRowCreateFailedEvents++;
+    phantomRowKeyMoved: () => {
+      counters.hostPhantomRowKeyMovedEvents++;
     },
     cellActivationError: () => {
       counters.hostCellActivationErrorEvents++;
@@ -138,6 +174,9 @@ export function eventCounters(counters: BenchCounters): {
     treeExpansionChanged: () => {
       counters.hostTreeExpansionChangedEvents++;
     },
+    groupExpansionChanged: () => {
+      counters.hostGroupExpansionChangedEvents++;
+    },
   };
 }
 
@@ -146,7 +185,27 @@ export function attachRuntimeSubscribers(
   counters: BenchCounters,
 ): () => void {
   const unsubs: Array<() => void> = [];
+  let viewportRows = VIEWPORT_ROWS;
   for (const level of runtime.registeredLevels()) {
+    // One effect runner per mounted level.
+    const controller = controllerFor(runtime, level.path);
+    counters.controllerEffectsSubscribes++;
+    unsubs.push(
+      controller.effects.subscribe(() => {
+        counters.controllerEffectsFires++;
+      }),
+    );
+    const rows = level.displayedRowSequence().rows.slice(0, viewportRows);
+    viewportRows -= rows.length;
+    const columns = level.schema.columns.slice(0, VIEWPORT_COLUMNS);
+    for (let cell = 0; cell < rows.length * columns.length; cell++) {
+      counters.controllerCellSubscribes++;
+      unsubs.push(
+        controller.subscribe(() => {
+          counters.controllerCellFires++;
+        }),
+      );
+    }
     counters.runtimeDisplayedSequenceSubscribes++;
     unsubs.push(
       level.subscribeDisplayedRowSequence(() => {
@@ -209,6 +268,8 @@ function instrumentLevelDataSource(
 
   const sourceQuery = source.query;
   const sourceWrite = source.write;
+  // The wrapper hands on the source's own states, and with them their
+  // `nodesChange`, so the runtime takes the same path as without it.
   return {
     ...instrumented,
     ...(sourceQuery ? { query: instrumentQuery(sourceQuery) } : {}),
@@ -219,7 +280,7 @@ function instrumentLevelDataSource(
 function instrumentQuery(
   query: LevelQueryCapabilities,
 ): LevelQueryCapabilities {
-  const { sort, filter, refetch } = query;
+  const { sort, filter, group, refetch } = query;
   return {
     ...(sort
       ? {
@@ -237,38 +298,43 @@ function instrumentQuery(
           } satisfies FilterQueryCapability<unknown>,
         }
       : {}),
-    ...(refetch ? { refetch: () => refetch() } : {}),
+    ...(group
+      ? {
+          group: {
+            current: () => group.current(),
+            set: (by) => group.set(by),
+          } satisfies GroupQueryCapability,
+        }
+      : {}),
+    ...(refetch ? { refetch: (opts) => refetch(opts) } : {}),
   };
 }
 
 function instrumentWrite(
-  write: WriteCapability,
+  write: LevelWrites,
   counters: BenchCounters,
-): WriteCapability {
-  const { addSavedNode, canAppendRow } = write;
+): LevelWrites {
   return {
-    applyChanges(changes) {
+    edit(edits) {
       counters.sourceApplyChangesCalls++;
-      write.applyChanges(changes);
+      counters.hostMutationCommittedEvents++;
+      write.edit(edits);
     },
-    createNode(node, atIndex) {
+    remove(rowKeys) {
+      counters.sourceRemoveNodeCalls += rowKeys.length;
+      counters.hostMutationCommittedEvents++;
+      return write.remove(rowKeys);
+    },
+    addDraft: (node, opts) => write.addDraft(node, opts),
+    saveDraft(rowKey) {
       counters.sourceCreateNodeCalls++;
-      return write.createNode(node, atIndex);
+      counters.hostMutationCommittedEvents++;
+      return write.saveDraft(rowKey);
     },
-    removeNode(rowKey) {
-      counters.sourceRemoveNodeCalls++;
-      return write.removeNode(rowKey);
-    },
-    onReconcile(fn) {
-      counters.reconcileSubscribeCalls++;
-      return write.onReconcile((event) => {
-        counters.reconcileSubscriberFires++;
-        fn(event);
-      });
-    },
-    ...(addSavedNode
-      ? { addSavedNode: (node, atIndex) => addSavedNode(node, atIndex) }
-      : {}),
-    ...(canAppendRow ? { canAppendRow: () => canAppendRow() } : {}),
+    discardDraft: (rowKey) => write.discardDraft(rowKey),
+    retry: (rowKey, colId) => write.retry(rowKey, colId),
+    keepServerValue: (rowKey, colId) => write.keepServerValue(rowKey, colId),
+    editorOpen: (open) => write.editorOpen(open),
+    canAppendRow: () => write.canAppendRow(),
   };
 }

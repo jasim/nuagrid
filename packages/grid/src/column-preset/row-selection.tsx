@@ -5,6 +5,7 @@ import { column } from "./columns";
 import { Checkbox } from "./primitives/checkbox";
 import { useGridRuntime } from "../core/react/GridRuntimeProvider";
 import { useCurrentRowInteractionStatus } from "../core/react/cells/GridRow";
+import { ownPointerInputAttrs } from "../core/react/internal/dom-targets";
 import styles from "./column-preset.module.css";
 
 // Row-selection chrome belongs to ColumnPreset, not the base grid.
@@ -48,10 +49,10 @@ function RowSelectionCell({
     rowInteractionStatus === "cursor-selected";
   const disabled = !row.rowSelectable;
 
+  // `event` is the click Base UI dispatches on its hidden input, not the
+  // user's click; the row-selection cell's marker keeps the user's click from
+  // the row and cell. A disabled checkbox never calls this.
   function onCheckedChange(event: Event) {
-    event.preventDefault();
-    event.stopPropagation();
-    if (disabled) return;
     // Checkbox gestures mutate operation targets only. They intentionally do
     // not move the cell cursor, row cursor, or live focus; keyboard routing
     // remains whatever `runtime.interaction.mode` said at construction time.
@@ -65,15 +66,12 @@ function RowSelectionCell({
   return (
     <div
       className={styles.rowSelectionCell}
-      // The cell and row below this checkbox treat a mouse press as a cursor
-      // gesture, and in a cell grid that gesture also replaces or clears the
-      // row selection. Without stopping the press here, the press selects or
-      // clears rows and the checkbox toggle then undoes it. Preventing the
-      // default keeps DOM focus on the grid root instead of the checkbox.
-      onMouseDown={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-      }}
+      // A checkbox gesture only checks its row: the row and cell below treat
+      // none of its presses, clicks or double-clicks as their own (a cursor
+      // move, a row-selection replace, a row activation).
+      {...ownPointerInputAttrs()}
+      // Keeps DOM focus on the grid root instead of the checkbox.
+      onMouseDown={(event) => event.preventDefault()}
     >
       <Checkbox
         checked={checked}

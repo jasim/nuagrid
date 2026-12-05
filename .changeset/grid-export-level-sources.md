@@ -2,11 +2,10 @@
 "@nuagrid/grid": minor
 ---
 
-`@nuagrid/grid` now exports the level-source builders, so a custom
-`GridDataSource` can build each level from an existing one, such as a REST
-root level with in-memory child levels: `restLevelSource`,
-`inMemoryLevelSource` and `inMemoryReadonlyLevelSource`, with the types
+`@nuagrid/grid` now exports the level-source builders `restLevelSource`,
+`inMemoryLevelSource` and `inMemoryReadonlyLevelSource`, each of which builds
+one level on its own, with its own queue of writes, and the types
 `RestLevelSourceOpts`, `InMemoryLevelSourceOpts`, `InMemoryLevelSource`,
-`InMemoryAggregator`, `PatchCellRequest`, `InsertNodeRequest` and
-`RemoveNodeRequest`. `useLevelSourceState` is exported from the main entry
-as well.
+`InMemoryAggregator` and the REST commit types (`CommitOp`, `CommitResult`,
+`CommitEndpoint`, `WriteAnswer`, `CommitEachEndpoints`), with `commitEach`.
+`useLevelSourceState` is exported from the main entry as well.

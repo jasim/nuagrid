@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { makeRowId, rootPath, type GridPath } from "../types/identity";
 import {
   planCursorContinuation,
+  survivingRowNear,
   type CursorContinuationRow,
 } from "./cursor-continuation";
 
@@ -16,7 +17,7 @@ function row(
     rowId: makeRowId(root, key),
     survivesRemoval: true,
     cellFocusable: true,
-    rowSelectable: true,
+    rowCursor: true,
     colIds: ["name", "qty"],
     ...overrides,
   };
@@ -156,5 +157,42 @@ describe("planCursorContinuation", () => {
         fallbackPath: root,
       }),
     ).toEqual({ kind: "grid", path: root });
+  });
+});
+
+describe("survivingRowNear", () => {
+  const near = (
+    origin: string,
+    previous: string[],
+    current: string[],
+    landable: string[] = current,
+  ) =>
+    survivingRowNear({
+      previous,
+      originIndex: previous.indexOf(origin),
+      current,
+      canLand: (key) => landable.includes(key),
+    });
+
+  it("prefers the next surviving row in the old order", () => {
+    expect(near("b", ["a", "b", "c", "d"], ["a", "d", "c"])).toBe("c");
+  });
+
+  it("falls back to the previous surviving row", () => {
+    expect(near("c", ["a", "b", "c"], ["a", "b"])).toBe("b");
+  });
+
+  it("skips rows the cursor cannot land on", () => {
+    expect(near("a", ["a", "b", "c"], ["b", "c"], ["c"])).toBe("c");
+  });
+
+  it("takes the row at the old position when no old row survives", () => {
+    expect(near("b", ["a", "b", "c"], ["x", "y", "z"])).toBe("y");
+    expect(near("c", ["a", "b", "c"], ["x"])).toBe("x");
+  });
+
+  it("answers null for a level with nowhere to land", () => {
+    expect(near("b", ["a", "b"], [])).toBeNull();
+    expect(near("b", ["a", "b"], ["x"], [])).toBeNull();
   });
 });

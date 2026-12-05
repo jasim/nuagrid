@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   keyEventToCellIntent as parseCellIntent,
   keyEventToRowIntent as parseRowIntent,
@@ -35,8 +35,13 @@ const cols: ColumnSchema[] = [
   testColumn("b", "B"),
   testColumn("c", "C"),
 ];
-const cellEditable = (row: LevelRow, column: ColumnSchema): boolean =>
-  capabilitiesFor(row.kind).editable && column.edit !== undefined;
+// A stand-in for the runtime's `isCellEditable`: here every focused cell
+// whose column has an editor is editable. `keyEventToCellIntent` only asks the
+// predicate; which rows the runtime says no to (opening/closing/rollup rows,
+// readonly sources, a draft that takes no edits) is tested through
+// `createGridRuntime` in runtime/structural-rows.test.ts and its neighbours.
+const cellEditable = (_row: LevelRow, column: ColumnSchema): boolean =>
+  column.edit !== undefined;
 
 function makeRows(
   specs: Array<{ key: string; kind: LevelRow["kind"] }>,
@@ -60,6 +65,24 @@ function makeRows(
         rowSelectable,
         columns: {},
         source: { rowKey: s.key, columns: {} },
+      };
+    }
+    if (s.kind === "group") {
+      return {
+        kind: "group",
+        id,
+        rowSelectable,
+        columns: {},
+        group: { colId: "c", key: s.key, label: s.key, count: 0 },
+        tree: {
+          depth: 0,
+          parentId: null,
+          childCount: 0,
+          expanded: false,
+          positionInSet: 1,
+          setSize: 1,
+          context: false,
+        },
       };
     }
     if (s.kind === "phantom") {
@@ -174,7 +197,7 @@ describe("keyEventToCellIntent", () => {
     { key: "r2", kind: "footer" },
   ]);
 
-  it("returns null in edit mode regardless of key", () => {
+  it("returns null in edit mode for every key but Tab", () => {
     const editing: ControllerState = {
       liveCellFocus: { rowId: makeRowId(path, "r0"), colId: "a" },
       cellSelection: {
@@ -182,8 +205,10 @@ describe("keyEventToCellIntent", () => {
         head: { rowId: makeRowId(path, "r0"), colId: "a" },
       },
       editing: {
+        id: 0,
         coord: { rowId: makeRowId(path, "r0"), colId: "a" },
         editStart: { trigger: "doubleClick" },
+        startValue: undefined,
       },
       liveRowFocus: null,
       rowSelection: null,
@@ -206,6 +231,77 @@ describe("keyEventToCellIntent", () => {
         cellEditable,
       ),
     ).toBe(null);
+    // Tab never leaves a cell grid: the grid closes the edit and moves on.
+    expect(
+      keyEventToCellIntent(ev("Tab"), editing, displayed, cols, cellEditable),
+    ).toEqual({ type: "closeEditAndMove", target: "next" });
+    expect(
+      keyEventToCellIntent(
+        ev("Tab", { shiftKey: true }),
+        editing,
+        displayed,
+        cols,
+        cellEditable,
+      ),
+    ).toEqual({ type: "closeEditAndMove", target: "prev" });
+  });
+
+  it("leaves Tab and Shift+Tab to an editor that handles Tab", () => {
+    const TabEditor = () => null;
+    TabEditor.handlesTab = true;
+    const tabColumns: ColumnSchema[] = [
+      testColumn("a", "A"),
+      {
+        ...testColumn("b", "B"),
+        edit: { editor: TabEditor, startsOn: ["enter"] },
+      },
+    ];
+    const editingAt = (colId: string): ControllerState => {
+      const coord = { rowId: makeRowId(path, "r0"), colId };
+      return {
+        liveCellFocus: coord,
+        cellSelection: { anchor: coord, head: coord },
+        editing: {
+          id: 0,
+          coord,
+          editStart: { trigger: "enter" },
+          startValue: undefined,
+        },
+        liveRowFocus: null,
+        rowSelection: null,
+      };
+    };
+
+    for (const shiftKey of [false, true]) {
+      expect(
+        keyEventToCellIntent(
+          ev("Tab", { shiftKey }),
+          editingAt("b"),
+          displayed,
+          tabColumns,
+          cellEditable,
+        ),
+      ).toBe(null);
+    }
+    // Only the edited column's editor decides; column a's editor does not.
+    expect(
+      keyEventToCellIntent(
+        ev("Tab"),
+        editingAt("a"),
+        displayed,
+        tabColumns,
+        cellEditable,
+      ),
+    ).toEqual({ type: "closeEditAndMove", target: "next" });
+    expect(
+      keyEventToCellIntent(
+        ev("Tab", { shiftKey: true }),
+        editingAt("a"),
+        displayed,
+        tabColumns,
+        cellEditable,
+      ),
+    ).toEqual({ type: "closeEditAndMove", target: "prev" });
   });
 
   it("emits focusFirstCell when there is no live focus and an arrow is pressed", () => {
@@ -250,10 +346,7 @@ describe("keyEventToCellIntent", () => {
     const state = {
       ...focusAt("r0", "a"),
       cellSelection: null,
-      rowSelection: {
-        kind: "single" as const,
-        rowId: makeRowId(path, "r0"),
-      },
+      rowSelection: new Set([makeRowId(path, "r0")]),
     };
 
     expect(
@@ -445,6 +538,60 @@ describe("keyEventToCellIntent", () => {
       coord: { rowId, colId: "a" },
       trigger: { kind: "keyboard", gesture: "enter" },
     });
+  });
+
+  it("passes over a column's activation on summary cells to row activation", () => {
+    const summaryRows = makeRows([
+      { key: "r0", kind: "data" },
+      { key: "r0", kind: "rollup" },
+      { key: "s", kind: "subtotal" },
+    ]);
+    const activationColumns = [
+      {
+        ...testColumn("a", "A"),
+        activation: {
+          startsOn: ["enter", "space"] as const,
+          describe: "Open",
+          run: () => {},
+        },
+      },
+    ];
+    const config = {
+      ...CELL_GRID_WITH_ACTIVE_ROW,
+      activeRow: {
+        kind: "from-active-cell",
+        activation: { startsOn: ["enter"] },
+      },
+    } as const;
+    const at = (rowId: ReturnType<typeof makeRowId>): ControllerState => {
+      const c = { rowId, colId: "a" };
+      return { ...baseState, liveCellFocus: c, cellSelection: { anchor: c, head: c } };
+    };
+    const parse = (key: string, rowId: ReturnType<typeof makeRowId>) =>
+      parseCellIntent(
+        ev(key),
+        config,
+        at(rowId),
+        summaryRows,
+        activationColumns,
+        () => false,
+        "tabular",
+      );
+
+    const data = makeRowId(path, "r0");
+    expect(parse("Enter", data)).toMatchObject({ type: "activateCell" });
+    for (const rowId of [
+      makeLevelRowId(path, "rollup", "r0"),
+      makeLevelRowId(path, "subtotal", "s"),
+    ]) {
+      expect(parse("Enter", rowId)).toEqual({
+        type: "activateRow",
+        rowId,
+        coord: { rowId, colId: "a" },
+        trigger: { kind: "keyboard", gesture: "enter" },
+      });
+      expect(parse(" ", rowId)).toBeNull();
+    }
   });
 
   it("Enter and Space activate cells that own those gestures", () => {
@@ -733,29 +880,32 @@ describe("keyEventToCellIntent", () => {
     ).toBe(null);
   });
 
-  it("does not open an edit on a non-editable row (e.g. opening)", () => {
-    const d = makeRows([
-      { key: "open", kind: "opening" },
-      { key: "r1", kind: "data" },
-    ]);
+  it("asks isCellEditable about the focused cell and opens no edit on a no", () => {
+    const notEditable = vi.fn(
+      (_row: LevelRow, _column: ColumnSchema) => false,
+    );
+    const focused = displayed.rows.find((r) => r.id === makeRowId(path, "r0"));
     expect(
       keyEventToCellIntent(
         ev("Enter"),
-        focusAt("open", "a"),
-        d,
+        focusAt("r0", "a"),
+        displayed,
         cols,
-        cellEditable,
+        notEditable,
       ),
     ).toBe(null);
     expect(
       keyEventToCellIntent(
         ev("z"),
-        focusAt("open", "a"),
-        d,
+        focusAt("r0", "a"),
+        displayed,
         cols,
-        cellEditable,
+        notEditable,
       ),
     ).toBe(null);
+    expect(notEditable).toHaveBeenCalledTimes(2);
+    expect(notEditable).toHaveBeenNthCalledWith(1, focused, cols[0]);
+    expect(notEditable).toHaveBeenNthCalledWith(2, focused, cols[0]);
   });
 
   it("Ctrl+Home is moveGridEdge 'first'", () => {

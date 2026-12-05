@@ -1,26 +1,25 @@
-// Single home for all client-side sort/filter/window/aggregate logic.
-// `inMemoryLevelSource` attaches `write`; `inMemoryReadonlyLevelSource` omits
-// it. Runtime callers read `source.write` to decide whether mutation commands
-// are available, so edit verbs never live on the read surface.
+// The in-memory adapter: rows the host holds in memory, with client-side
+// sort, filter, group, page window and aggregates. It is the single home of
+// that shaping. There is no server: the adapter's rows stand in its place.
 //
-// Identity-stability contract: `snapshot()` returns the same object across
-// no-op reads; on any state change the source allocates a new top-level
-// snapshot, a new `nodes` array reference, and new `footerRows` only when
-// aggregates moved. Mutated nodes are cloned (not mutated in place) so
-// references inside an old snapshot's `nodes` array remain stable for any
-// downstream consumer that still holds it.
+// A level here is an adapter level (`AdapterLevel`), and the grid reads it
+// through the same kernel as a REST level (`../../sync`). Its fetch is the
+// shaping pipeline over the rows, and its commit is the change to the rows.
+// Both answer at once, and its refresh delay is 0, so a write is queued,
+// sent, answered, fetched again and released within one task, and the level
+// publishes once, with the new rows. An open editor holds the refresh, as
+// anywhere, so a commit restates the footer rows in its answer and a total
+// doesn't wait for the editor to close.
 //
-// The runtime owns user-attributable mutation events; this source only
-// mutates data and notifies snapshot subscribers.
-//
-// Reconciliation: the optimistic and authoritative values are equal by
-// construction for an in-memory source, so `onReconcile` never fires.
-// `'diverged'` and `'rejected'` are unreachable here because there is no
-// authoritative async system that can disagree with the local write.
+// A fetch reuses the nodes of the answer before it where they didn't
+// change, and a write that only replaced cell values, keeping each written
+// row where it was under the sort and filter, is shaped in time
+// proportional to the rows written (`patchRecompute`). The level source
+// publishes it as a "cells" change across the landing.
 //
 // Query semantics:
 //   - `sortMode: 'client'` and `filterMode: 'client'` expose matching query
-//     capabilities and apply them before publishing `snapshot.nodes`.
+//     capabilities and apply them before the rows are answered.
 //   - `paginationMode: 'client'` slices rows inside this source. Pagination is
 //     not exposed as a generic grid command.
 //   - `sortMode: 'none'` / `filterMode: 'none'` means the source does not
@@ -29,21 +28,22 @@
 //     throws from construction (`initialSort`) and rejects from `sort.set`,
 //     leaving the current sort in place.
 //   - With `tree`, a client filter keeps each match's ancestors (and, by
-//     default, its descendants) and publishes the ancestors that do not match
+//     default, its descendants) and answers the ancestors that do not match
 //     as `treeContextRowKeys`. Sorting orders siblings at every depth.
+//   - `groupMode: 'client'` exposes a group capability and, while the level
+//     is grouped, groups the filtered and sorted rows (`groupSourceNodes`)
+//     and answers them as `grouping`. It cannot be combined with
+//     `paginationMode: 'client'`, whose groups would cover one page, or
+//     with `tree`, and a `"min"` or `"max"` aggregate needs the column's
+//     `compare`: construction throws.
 //
 // Aggregation: when an `aggregator` is supplied, it runs after
 // sort/filter/window and its rollup payloads are merged into `node.rollup`
-// (without mutating the original input nodes) and `footerRows` is published.
-// Aggregates reflect the *visible* (post-filter, post-window) set, not the
-// universe — the host opts in by passing `aggregator`.
-//
-// Pagination is never a derivation stage. Whether client or server, the source
-// publishes already-windowed nodes. Displayed-row derivation cannot tell the
-// difference and must not try.
+// (without mutating the original input nodes) and `footerRows` is answered.
+// Aggregates reflect the *visible* (post-filter, post-window) set.
 //
 // Input rows are structurally snapshotted on ingress so external mutation of
-// nodes, columns, children, or footers cannot alter published source state.
+// nodes, columns, children, or footers cannot alter the answered rows.
 
 import {
   rowKeyListsEqual,
@@ -58,24 +58,37 @@ import {
   assertTreeNodeCanBeInserted,
   assertUniqueTreeNodeRowKeys,
 } from "../../row-identity";
-import { createObserverList } from "../../observer-notification";
 import type {
+  AdapterLevel,
+  CommitOp,
+  CommitResult,
+  FetchAnswer,
   LevelDataSource,
-  LevelQueryCapabilities,
-  LevelSnapshot,
-  LevelSourceState,
-  ReconcileEvent,
-  SourceLoadResult,
-  WriteCapability,
+  WriteAnswer,
 } from "../types";
+import { syncGridDataSource } from "../../sync/level";
+import { rootPath, type GridPath } from "../../types/identity";
 import {
   filterSourceNodes,
   filterTreeSourceNodes,
+  makeSourceOrder,
   sliceSourceNodes,
   sortSourceNodes,
   type TreeMatchContext,
 } from "../query-shaping";
 import { makeRowComparator } from "../../pipeline/stages/sort-impl";
+import {
+  cellsChangeFrom,
+  patchNodes,
+  RESET,
+  type NodesChange,
+} from "../nodes-change";
+import {
+  assertGroupBy,
+  assertGroupColumns,
+  groupSourceNodes,
+} from "../grouping";
+import type { SnapshotGrouping } from "../../types/group";
 import {
   createStructuralSnapshotCache,
   snapshotFooterRows,
@@ -99,10 +112,13 @@ export type InMemoryLevelSourceOpts<F = unknown> = {
   sortMode: ClientMode;
   filterMode: ClientMode;
   paginationMode: ClientMode;
+  // Default `'none'`: the level exposes no group capability.
+  groupMode?: ClientMode;
   // Honored only when the corresponding mode is `'client'`. With mode
   // `'none'` the verb is ignored and the snapshot omits the field.
   initialSort?: readonly SortDescriptor[];
   initialFilter?: F;
+  initialGroupBy?: readonly ColId[];
   // Names this level in error messages. Default "inMemoryLevelSource".
   label?: string;
   initialPage?: number;
@@ -126,57 +142,61 @@ export type InMemoryLevelSourceOpts<F = unknown> = {
   };
 };
 
-type Core<F> = {
-  read: LevelDataSource;
-  // Edit verbs are present only on writable sources. The readonly factory omits
-  // these verbs; the writable factory attaches this same implementation.
-  write: WriteCapability;
-  // Bulk replacement — primarily for hosts that hand the in-memory source
-  // server-fetched rows. It is implementation-specific, so it stays off the
-  // cross-source `LevelDataSource` contract.
-  replaceNodes: (nodes: readonly TreeNode[]) => void;
-  currentNodes: () => readonly TreeNode[];
+// An in-memory adapter level, and the bulk replacement of its rows, for a
+// host that hands the level server-fetched rows. A replacement is the rows
+// changing outside the grid: the level fetches them again.
+export type InMemoryAdapterLevel = {
+  readonly level: AdapterLevel;
+  readonly replaceNodes: (nodes: readonly TreeNode[]) => void;
 };
 
-// Returned shape for hosts that construct an in-memory source directly and want
-// the `replaceNodes` verb. Cross-source code should depend on
-// `LevelDataSource`; application code that owns this implementation can depend
-// on the extra method.
+// Returned shape for hosts that construct an in-memory level source directly
+// and want the `replaceNodes` verb.
 export type InMemoryLevelSource = LevelDataSource & {
-  write: WriteCapability;
   replaceNodes: (nodes: readonly TreeNode[]) => void;
 };
 
-const currentNodesBySource = new WeakMap<
-  LevelDataSource,
-  () => readonly TreeNode[]
->();
+// The rows of one level, kept here (`localRows`) or elsewhere (the in-memory
+// grid source's tree). `set` says how `next` was made from the rows `get`
+// returned.
+export type InMemoryRows = {
+  readonly get: () => readonly TreeNode[];
+  readonly set: (next: readonly TreeNode[], change: NodesChange) => void;
+};
 
-// Internal integration seam for the hierarchical in-memory grid source. It
-// keeps the cross-source LevelDataSource contract free of implementation-only
-// tree access while letting child resolution read the authoritative base rows
-// of the exact live parent level.
-export function currentInMemorySourceNodes(
-  source: LevelDataSource,
-): readonly TreeNode[] {
-  const currentNodes = currentNodesBySource.get(source);
-  if (!currentNodes) {
-    throw new Error("currentInMemorySourceNodes: source is not in-memory");
-  }
-  return currentNodes();
+function localRows(initial: readonly TreeNode[]): InMemoryRows {
+  let rows = initial;
+  return {
+    get: () => rows,
+    set(next) {
+      rows = next;
+    },
+  };
 }
 
-function buildCore<F>(opts: InMemoryLevelSourceOpts<F>): Core<F> {
+export function inMemoryLevelAdapter<F = unknown>(
+  rows: InMemoryRows,
+  opts: Omit<InMemoryLevelSourceOpts<F>, "initialNodes">,
+  readonly = false,
+): InMemoryAdapterLevel {
   if (opts.filterMode === "client" && !opts.compileFilter) {
     throw new Error(
       "inMemoryLevelSource: compileFilter is required when filterMode is 'client' — the source must compile the host's grammar to a RowPredicate",
     );
   }
 
-  assertUniqueTreeNodeRowKeys(
-    opts.initialNodes,
-    "inMemoryLevelSource initialNodes",
-  );
+  if (opts.groupMode === "client" && opts.paginationMode === "client") {
+    throw new Error(
+      "inMemoryLevelSource: groupMode 'client' cannot be combined with paginationMode 'client' — groups would cover one page only",
+    );
+  }
+  if (opts.groupMode === "client" && opts.tree) {
+    throw new Error(
+      "inMemoryLevelSource: groupMode 'client' cannot be combined with tree — a level is either a tree or grouped",
+    );
+  }
+
+  assertUniqueTreeNodeRowKeys(rows.get(), "inMemoryLevelSource initialNodes");
   const initialPage = opts.initialPage ?? 0;
   const initialPageSize = opts.initialPageSize ?? Number.POSITIVE_INFINITY;
   if (opts.paginationMode === "client") {
@@ -187,14 +207,17 @@ function buildCore<F>(opts: InMemoryLevelSourceOpts<F>): Core<F> {
   if (opts.sortMode === "client" && opts.initialSort) {
     makeRowComparator(opts.initialSort, opts.columns, label);
   }
+  if (opts.groupMode === "client") {
+    assertGroupColumns(opts.columns, label);
+    if (opts.initialGroupBy) {
+      assertGroupBy(opts.initialGroupBy, opts.columns, label);
+    }
+  }
 
-  // Snapshot on ingress so caller-owned nodes and column records cannot mutate
-  // a published source state without a source command and notification.
+  // Rows written by a command are snapshotted on ingress so caller-owned
+  // nodes and column records cannot mutate a published source state without a
+  // source command and notification. `rows` holds snapshots only.
   let structuralSnapshots = createStructuralSnapshotCache();
-  let baseNodes: readonly TreeNode[] = snapshotTreeNodes(
-    opts.initialNodes,
-    structuralSnapshots,
-  );
   const configuredFooterRows = opts.footerRows
     ? snapshotFooterRows(opts.footerRows, structuralSnapshots)
     : undefined;
@@ -202,31 +225,54 @@ function buildCore<F>(opts: InMemoryLevelSourceOpts<F>): Core<F> {
     opts.sortMode === "client" ? opts.initialSort : undefined;
   let filter: F | undefined =
     opts.filterMode === "client" ? opts.initialFilter : undefined;
-  let page = opts.paginationMode === "client" ? initialPage : 0;
-  let pageSize =
+  let groupBy: readonly ColId[] | undefined =
+    opts.groupMode === "client" ? normalizeGroupBy(opts.initialGroupBy) : undefined;
+  const page = opts.paginationMode === "client" ? initialPage : 0;
+  const pageSize =
     opts.paginationMode === "client"
       ? initialPageSize
       : Number.POSITIVE_INFINITY;
+  // Where the page window starts in the shaped rows.
+  const pageStart =
+    opts.paginationMode === "client" && Number.isFinite(pageSize)
+      ? page * pageSize
+      : 0;
 
-  const subscribers = createObserverList<[]>(opts.onObserverError);
-  const reconcileSubscribers = createObserverList<[ReconcileEvent]>(
-    opts.onObserverError,
-  );
-  let disposed = false;
-
-  // Cached published state. Invalidated on any mutation so the next
-  // `snapshot()` rebuilds — and stays stable across no-op reads.
-  let cachedSnapshot: LevelSnapshot | null = null;
-  let cachedState: LevelSourceState | null = null;
-  let cachedRowKeyToBaseIdx: Map<RowKey, number> | null = null;
-  let cachedShapeTotalCount = baseNodes.length;
+  // The last answer, made from `lastBase`. Shaped again when the rows or
+  // the query change.
+  let cachedAnswer: FetchAnswer | null = null;
+  let cachedShapeTotalCount = rows.get().length;
   // Last-published `nodes` and `footerRows` references — held so the next
   // recompute can reuse them when content didn't actually change.
   let lastNodes: readonly TreeNode[] | null = null;
   let lastFooterRows: readonly FooterRow[] | undefined = undefined;
   let lastContextRowKeys: readonly RowKey[] | undefined = undefined;
 
+  // What the last full recompute shaped, kept so a cell write can patch it
+  // instead of shaping every row again (`patchRecompute`).
+  let lastBase: readonly TreeNode[] | null = null;
+  // The rows after filter and sort, before the page window.
+  let lastShaped: readonly TreeNode[] = [];
+  // Base position -> position in `lastShaped`, or -1 when filtered out; and
+  // the reverse.
+  let shapedPosOfBase: Int32Array = new Int32Array(0);
+  let basePosOfShaped: Int32Array = new Int32Array(0);
+  let lastPredicate: RowPredicate | undefined;
+  // Set when the sort or filter changes, so the next recompute shapes anew.
+  let shapeChanged = true;
+  // How the rows changed last: from the rows before to `rows.get()`.
+  let rowsChange: NodesChange = RESET;
+  // Base positions by key, built once per array of rows: when the rows are
+  // shaped in full, so a write finds its row in time proportional to it.
+  let indexed: readonly TreeNode[] | null = null;
+  let indexByKey = new Map<RowKey, number>();
+
   function recompute(): void {
+    const baseNodes = rows.get();
+    if (!patchRecompute(baseNodes)) fullRecompute(baseNodes);
+  }
+
+  function fullRecompute(baseNodes: readonly TreeNode[]): void {
     let pipelineNodes: readonly TreeNode[] = baseNodes;
 
     let predicate: RowPredicate | undefined;
@@ -249,27 +295,38 @@ function buildCore<F>(opts: InMemoryLevelSourceOpts<F>): Core<F> {
     if (opts.sortMode === "client") {
       pipelineNodes = sortSourceNodes(pipelineNodes, sort, opts.columns);
     }
+    let grouping: SnapshotGrouping | undefined;
+    if (groupBy) {
+      const grouped = groupSourceNodes(
+        pipelineNodes,
+        groupBy,
+        opts.columns,
+        sort,
+      );
+      pipelineNodes = grouped.nodes;
+      grouping = grouped.grouping;
+    }
+    const shapedNodes = pipelineNodes;
 
     cachedShapeTotalCount = pipelineNodes.length;
     if (opts.paginationMode === "client") {
-      const start = Number.isFinite(pageSize) ? page * pageSize : 0;
       pipelineNodes = sliceSourceNodes(pipelineNodes, {
-        offset: start,
+        offset: pageStart,
         limit: pageSize,
       });
     }
 
-    // Build the rowKey index against original base references — sort/filter
-    // shuffle the array but the node objects are still `===` to base entries
-    // until the aggregator clones them. applyChanges/removeNode look up base
-    // positions through this map.
-    const rowKeyToBaseIdx = new Map<RowKey, number>();
+    // Base positions of the shaped rows: sort and filter shuffle the array,
+    // but the node objects are still `===` to base entries.
     const baseIdxOf = new Map<TreeNode, number>();
     for (let i = 0; i < baseNodes.length; i++) baseIdxOf.set(baseNodes[i], i);
-    for (let i = 0; i < pipelineNodes.length; i++) {
-      const key = pipelineNodes[i].rowKey;
-      const baseIdx = baseIdxOf.get(pipelineNodes[i]);
-      if (baseIdx !== undefined) rowKeyToBaseIdx.set(key, baseIdx);
+    indexRows(baseNodes);
+    shapedPosOfBase = new Int32Array(baseNodes.length).fill(-1);
+    basePosOfShaped = new Int32Array(shapedNodes.length);
+    for (let i = 0; i < shapedNodes.length; i++) {
+      const baseIdx = baseIdxOf.get(shapedNodes[i])!;
+      shapedPosOfBase[baseIdx] = i;
+      basePosOfShaped[i] = baseIdx;
     }
 
     let publishedNodes: readonly TreeNode[] = pipelineNodes;
@@ -311,237 +368,338 @@ function buildCore<F>(opts: InMemoryLevelSourceOpts<F>): Core<F> {
           : Object.freeze([...contextRowKeys])
         : undefined;
 
-    const snapshot: LevelSnapshot = Object.freeze({
-      nodes: finalNodes,
-      ...(finalFooters ? { footerRows: finalFooters } : {}),
-      ...(finalContextRowKeys
-        ? { treeContextRowKeys: finalContextRowKeys }
-        : {}),
-    });
-
-    cachedSnapshot = snapshot;
-    cachedState = Object.freeze({ status: "ready", snapshot });
-    cachedRowKeyToBaseIdx = rowKeyToBaseIdx;
-    lastNodes = finalNodes;
-    lastFooterRows = finalFooters;
-    lastContextRowKeys = finalContextRowKeys;
+    publish(finalNodes, finalFooters, finalContextRowKeys, grouping, RESET);
+    lastBase = baseNodes;
+    lastShaped = shapedNodes;
+    lastPredicate = predicate;
+    shapeChanged = false;
   }
 
-  function ensureFresh(): void {
-    if (cachedSnapshot === null) recompute();
+  // A write that replaced rows in place, keeping every row key where it was
+  // (a "cells" change, see `nodes-change.ts`), changes the published rows
+  // only where a written row is shown. When each written row still passes
+  // the filter it passed before, and still sits between its neighbours in
+  // the sort, the shape stands: the written rows replace the old ones where
+  // they were, and the published nodes are patched, in time proportional to
+  // the rows written, and published as a "cells" change.
+  // Otherwise, or with an aggregator (whose rollups read every row), a tree
+  // filter (whose context rows read the whole tree), or groups (whose counts
+  // and aggregates read every row of a group), returns false and the caller
+  // recomputes in full.
+  function patchRecompute(baseNodes: readonly TreeNode[]): boolean {
+    if (lastBase === null || lastNodes === null || shapeChanged) return false;
+    if (opts.aggregator || (opts.tree && lastPredicate) || groupBy) {
+      return false;
+    }
+    const change = cellsChangeFrom(rowsChange, lastBase);
+    if (!change) return false;
+    const at = change.at;
+
+    // Where each written row sits in the shaped rows, or -1 when filtered out.
+    const shapedAt: number[] = [];
+    for (const baseIdx of at) {
+      const shapedPos = shapedPosOfBase[baseIdx];
+      const passes = lastPredicate
+        ? lastPredicate(baseNodes[baseIdx].columns)
+        : true;
+      if (passes !== shapedPos >= 0) return false;
+      if (shapedPos >= 0) shapedAt.push(shapedPos);
+    }
+
+    const shaped =
+      lastShaped === lastBase
+        ? baseNodes
+        : patchNodes(
+            lastShaped,
+            shapedAt,
+            (pos) => baseNodes[basePosOfShaped[pos]],
+            change.colIds,
+          ).nodes;
+    if (sort && sort.length > 0 && !stillSorted(shaped, shapedAt)) {
+      return false;
+    }
+
+    const publishedAt: number[] = [];
+    for (const shapedPos of shapedAt) {
+      const index = shapedPos - pageStart;
+      if (index >= 0 && index < lastNodes.length) publishedAt.push(index);
+    }
+    const published = patchNodes(
+      lastNodes,
+      publishedAt,
+      (index) =>
+        snapshotTreeNode(shaped[index + pageStart], structuralSnapshots),
+      change.colIds,
+    );
+
+    publish(
+      published.nodes,
+      lastFooterRows,
+      lastContextRowKeys,
+      undefined,
+      published.change,
+    );
+    lastBase = baseNodes;
+    lastShaped = shaped;
+    return true;
+  }
+
+  // Whether each written row (at `shapedAt`) still orders between its
+  // neighbours under the sort's order (`makeSourceOrder`). Base positions
+  // rank the shaped rows as their filtered positions do, because filtering
+  // keeps input order.
+  function stillSorted(
+    shaped: readonly TreeNode[],
+    shapedAt: readonly number[],
+  ): boolean {
+    const order = makeSourceOrder(sort!, opts.columns, label);
+    const inOrder = (left: number, right: number) =>
+      order(
+        shaped[left],
+        basePosOfShaped[left],
+        shaped[right],
+        basePosOfShaped[right],
+      ) < 0;
+    for (const pos of shapedAt) {
+      if (pos > 0 && !inOrder(pos - 1, pos)) return false;
+      if (pos < shaped.length - 1 && !inOrder(pos, pos + 1)) return false;
+    }
+    return true;
+  }
+
+  function publish(
+    nodes: readonly TreeNode[],
+    footerRows: readonly FooterRow[] | undefined,
+    contextRowKeys: readonly RowKey[] | undefined,
+    // Always undefined on the patch path, which a grouped level never takes.
+    grouping: SnapshotGrouping | undefined,
+    change: NodesChange,
+  ): void {
+    cachedAnswer = Object.freeze({
+      nodes,
+      ...(change.kind === "cells" ? { change } : {}),
+      ...(footerRows ? { footerRows } : {}),
+      ...(contextRowKeys ? { treeContextRowKeys: contextRowKeys } : {}),
+      ...(grouping ? { grouping } : {}),
+      totalCount: cachedShapeTotalCount,
+    });
+    lastNodes = nodes;
+    lastFooterRows = footerRows;
+    lastContextRowKeys = contextRowKeys;
+  }
+
+  function ensureFresh(): FetchAnswer {
+    if (cachedAnswer === null || lastBase !== rows.get()) recompute();
+    return cachedAnswer!;
   }
 
   function invalidate(): void {
-    cachedSnapshot = null;
-    cachedState = null;
-    cachedRowKeyToBaseIdx = null;
+    cachedAnswer = null;
   }
 
-  function notify(): void {
-    if (disposed) return;
-    subscribers.notify();
-  }
-
-  function lookupBaseIdx(rowKey: RowKey): number {
-    ensureFresh();
-    const idx = cachedRowKeyToBaseIdx!.get(rowKey);
-    if (idx === undefined) {
-      throw new Error(`inMemoryLevelSource: no node with rowKey '${rowKey}'`);
-    }
-    return idx;
-  }
-
-  function readyResult(): Promise<SourceLoadResult> {
-    // In-memory commands publish synchronously because all rows are local.
-    // The resolved promise keeps the same caller contract as REST sources:
-    // after `await source.query.sort?.set(...)`, `state()` already exposes the
-    // recomputed ready snapshot.
-    ensureFresh();
-    const state = cachedState!;
-    if (state.status !== "ready") {
-      throw new Error("inMemoryLevelSource: expected ready state");
-    }
-    return Promise.resolve({ kind: "ready", state });
-  }
-
-  function unchangedResult(): Promise<SourceLoadResult> {
-    ensureFresh();
-    return Promise.resolve({ kind: "unchanged", state: cachedState! });
-  }
-
-  function applyOne(rowKey: RowKey, colId: ColId, value: unknown): void {
-    const baseIdx = lookupBaseIdx(rowKey);
-    const node = baseNodes[baseIdx];
-    const next = baseNodes.slice();
-    next[baseIdx] = snapshotTreeNode(
-      {
-        ...node,
-        columns: { ...node.columns, [colId]: value },
-      },
-      structuralSnapshots,
-    );
-    baseNodes = Object.freeze(next);
-  }
-
-  async function setSortQuery(
-    nextSort: readonly SortDescriptor[] | undefined,
-  ): Promise<SourceLoadResult> {
-    if (sort === nextSort) return unchangedResult();
+  function setSortQuery(nextSort: readonly SortDescriptor[] | undefined): "changed" | "unchanged" {
+    if (sort === nextSort) return "unchanged";
     if (nextSort) makeRowComparator(nextSort, opts.columns, label);
     sort = nextSort ? Object.freeze([...nextSort]) : undefined;
+    shapeChanged = true;
     invalidate();
-    notify();
-    return readyResult();
+    return "changed";
   }
 
-  function setFilterQuery(
-    nextFilter: F | undefined,
-  ): Promise<SourceLoadResult> {
-    if (filter === nextFilter) return unchangedResult();
+  function setFilterQuery(nextFilter: F | undefined): "changed" | "unchanged" {
+    if (filter === nextFilter) return "unchanged";
     filter = nextFilter;
+    shapeChanged = true;
     invalidate();
-    notify();
-    return readyResult();
+    return "changed";
   }
 
-  const query: {
-    -readonly [
-      Key in keyof LevelQueryCapabilities
-    ]: LevelQueryCapabilities[Key];
-  } = {};
-  if (opts.sortMode === "client") {
-    query.sort = {
-      current: () => sort,
-      set: setSortQuery,
-    };
-  }
-  if (opts.filterMode === "client") {
-    query.filter = {
-      current: () => filter,
-      set: (next) => setFilterQuery(next as F | undefined),
-    };
+  function setGroupQuery(next: readonly ColId[] | undefined): "changed" | "unchanged" {
+    // Checked before anything changes, so a bad grouping leaves the current
+    // one in place, and the set rejects, as `sort.set` does.
+    if (next) assertGroupBy(next, opts.columns, label);
+    const normalized = normalizeGroupBy(next);
+    if (colIdListsEqual(groupBy, normalized)) return "unchanged";
+    groupBy = normalized;
+    shapeChanged = true;
+    invalidate();
+    return "changed";
   }
 
-  const read: LevelDataSource = {
-    state(): LevelSourceState {
-      ensureFresh();
-      return cachedState!;
-    },
-    subscribe(fn) {
-      return subscribers.subscribe(fn);
-    },
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      subscribers.clear();
-      reconcileSubscribers.clear();
-    },
-    ...(query.sort || query.filter || query.refetch ? { query } : {}),
+  const query: NonNullable<AdapterLevel["query"]> = {
+    ...(opts.sortMode === "client" ? { sort: { current: () => sort, set: setSortQuery } } : {}),
+    ...(opts.filterMode === "client"
+      ? { filter: { current: () => filter, set: (next: unknown) => setFilterQuery(next as F | undefined) } }
+      : {}),
+    ...(opts.groupMode === "client" ? { group: { current: () => groupBy, set: setGroupQuery } } : {}),
   };
 
-  const applyChanges: WriteCapability["applyChanges"] = (changes) => {
-    // Atomic from the grid's view: validate every rowKey resolves before
-    // mutating anything. A throw here leaves baseNodes untouched.
-    for (const c of changes) lookupBaseIdx(c.rowKey);
-    for (const c of changes) applyOne(c.rowKey, c.colId, c.value);
+  function indexRows(base: readonly TreeNode[]): void {
+    if (indexed === base) return;
+    indexByKey = new Map(base.map((n, i) => [n.rowKey, i]));
+    indexed = base;
+  }
+
+  function baseIndex(rowKey: RowKey): number | undefined {
+    indexRows(rows.get());
+    return indexByKey.get(rowKey);
+  }
+
+  // Applies one commit to the rows and answers each op. Sets go in as one
+  // change, so a later fetch can shape them as a "cells" change. The ops of
+  // one commit never conflict (the grid's row rule), so their order inside
+  // the commit doesn't matter.
+  function commit(ops: readonly CommitOp[]): readonly CommitResult[] {
+    const results: (CommitResult | null)[] = ops.map(() => null);
+    const sets: { i: number; baseIdx: number; colId: ColId; value: unknown }[] = [];
+    ops.forEach((op, i) => {
+      if (op.kind !== "set") return;
+      const baseIdx = baseIndex(op.rowKey);
+      if (baseIdx === undefined) {
+        results[i] = { status: "rejected", reason: new Error(`${label}: no row with rowKey '${op.rowKey}'`) };
+        return;
+      }
+      sets.push({ i, baseIdx, colId: op.colId, value: op.value });
+    });
+    if (sets.length > 0) {
+      const writes = new Map<number, Record<ColId, unknown>>();
+      for (const w of sets) writes.set(w.baseIdx, { ...writes.get(w.baseIdx), [w.colId]: w.value });
+      const base = rows.get();
+      const { nodes, change } = patchNodes(
+        base,
+        [...writes.keys()],
+        (baseIdx) =>
+          Object.freeze({
+            ...base[baseIdx],
+            columns: Object.freeze({ ...base[baseIdx].columns, ...writes.get(baseIdx) }),
+          }),
+        [...new Set(sets.map((w) => w.colId))],
+      );
+      setRows(nodes, change);
+      for (const w of sets) results[w.i] = { status: "fulfilled", value: {} };
+    }
+    const inserted = new Map<number, TreeNode>();
+    ops.forEach((op, i) => {
+      if (op.kind === "set") return;
+      try {
+        if (op.kind === "insert") {
+          const created = snapshotTreeNode(op.node, structuralSnapshots);
+          const base = rows.get();
+          assertTreeNodeCanBeInserted(base, created, `${label}: insert`);
+          const idx = op.atIndex === undefined ? base.length : Math.max(0, Math.min(op.atIndex, base.length));
+          const next = base.slice();
+          next.splice(idx, 0, created);
+          setRows(Object.freeze(next), RESET);
+          inserted.set(i, created);
+          results[i] = { status: "fulfilled", value: created };
+        } else {
+          const baseIdx = baseIndex(op.rowKey);
+          if (baseIdx === undefined) throw new Error(`${label}: no row with rowKey '${op.rowKey}'`);
+          const next = rows.get().slice();
+          next.splice(baseIdx, 1);
+          setRows(Object.freeze(next), RESET);
+          results[i] = { status: "fulfilled", value: {} };
+        }
+      } catch (error) {
+        results[i] = { status: "rejected", reason: error };
+      }
+    });
+    // The answer restates the footer, so a total doesn't wait for the
+    // refresh an open editor holds.
+    const footerRows = opts.aggregator || configuredFooterRows ? ensureFresh().footerRows : undefined;
+    return results.map((r, i) => {
+      if (!r || r.status !== "fulfilled" || !footerRows) return r!;
+      const node = inserted.get(i);
+      const answer: WriteAnswer = { ...(r.value as WriteAnswer), footerRows };
+      return { status: "fulfilled", value: node ? { ...answer, node } : answer };
+    });
+  }
+
+  function setRows(next: readonly TreeNode[], change: NodesChange): void {
+    // A cells change keeps every key at its position: the index stands.
+    if (change.kind === "cells" && indexed === change.from) indexed = next;
+    rowsChange = change;
+    rows.set(next, change);
     invalidate();
-    notify();
-  };
+  }
 
-  const createNode: WriteCapability["createNode"] = async (node, atIndex) => {
-    const createdNode = snapshotTreeNode(node, structuralSnapshots);
-    assertTreeNodeCanBeInserted(
-      baseNodes,
-      createdNode,
-      "inMemoryLevelSource.createNode",
-    );
-    const idx = atIndex === undefined ? baseNodes.length : atIndex;
-    const next = baseNodes.slice();
-    next.splice(idx, 0, createdNode);
-    baseNodes = Object.freeze(next);
-    invalidate();
-    notify();
-    return Object.freeze({ node: createdNode, atIndex: idx });
-  };
-
-  const removeNode: WriteCapability["removeNode"] = (rowKey) => {
-    const baseIdx = lookupBaseIdx(rowKey);
-    const next = baseNodes.slice();
-    next.splice(baseIdx, 1);
-    baseNodes = Object.freeze(next);
-    invalidate();
-    notify();
-  };
-
-  const replaceNodes: Core<F>["replaceNodes"] = (nodes) => {
-    assertUniqueTreeNodeRowKeys(nodes, "inMemoryLevelSource.replaceNodes");
+  const replaceNodes = (nodes: readonly TreeNode[]): void => {
+    assertUniqueTreeNodeRowKeys(nodes, `${label}.replaceNodes`);
     structuralSnapshots = createStructuralSnapshotCache();
-    baseNodes = snapshotTreeNodes(nodes, structuralSnapshots);
+    rowsChange = RESET;
+    rows.set(snapshotTreeNodes(nodes, structuralSnapshots), RESET);
     invalidate();
-    notify();
   };
 
-  const onReconcile: WriteCapability["onReconcile"] = (fn) => {
-    // Documented contract: in-memory sources never emit reconcile events
-    // (optimistic === authoritative). We accept the subscription so callers
-    // can wire it uniformly across source kinds, but no event will ever
-    // fire on it.
-    return reconcileSubscribers.subscribe(fn);
-  };
-
-  function canAppendRow(): boolean {
+  function canAppendRow(ctx: { readonly visibleCount: number }): boolean {
     if (opts.paginationMode === "none") return true;
-    ensureFresh();
-    const visibleCount = cachedSnapshot!.nodes.length;
-    if (visibleCount === 0) return page === 0 && cachedShapeTotalCount === 0;
-    if (!Number.isFinite(pageSize)) return true;
-    return page * pageSize + visibleCount >= cachedShapeTotalCount;
+    const totalCount = ensureFresh().totalCount ?? 0;
+    if (ctx.visibleCount === 0) return page === 0 && totalCount === 0;
+    return pageStart + ctx.visibleCount >= totalCount;
   }
 
-  return {
-    read,
-    write: {
-      applyChanges,
-      createNode,
-      removeNode,
-      onReconcile,
-      canAppendRow,
-    },
-    replaceNodes,
-    currentNodes: () => baseNodes,
+  const level: AdapterLevel = {
+    fetch: () => ({
+      request: { sort, filter, groupBy, page, pageSize },
+      ...(sort ? { sort } : {}),
+      answer: ensureFresh(),
+    }),
+    ...(readonly ? {} : { commit }),
+    ...(query.sort || query.filter || query.group ? { query } : {}),
+    canAppendRow,
+    ...(opts.tree ? { parentKeyField: opts.tree.parentKeyField } : {}),
   };
+  return { level, replaceNodes };
 }
 
 export function inMemoryLevelSource<F = unknown>(
   opts: InMemoryLevelSourceOpts<F>,
 ): InMemoryLevelSource {
-  const core = buildCore<F>(opts);
-  // Reproduce the read surface so the writable source has its own, fresh
-  // identity object rather than sharing one with the readonly variant.
-  const source: InMemoryLevelSource = {
-    state: core.read.state,
-    subscribe: core.read.subscribe,
-    ...(core.read.query ? { query: core.read.query } : {}),
-    dispose: core.read.dispose,
-    write: core.write,
-    replaceNodes: core.replaceNodes,
-  };
-  currentNodesBySource.set(source, core.currentNodes);
-  return source;
+  return standalone(opts, false) as InMemoryLevelSource;
 }
 
 export function inMemoryReadonlyLevelSource<F = unknown>(
   opts: InMemoryLevelSourceOpts<F>,
 ): LevelDataSource {
-  const core = buildCore<F>(opts);
-  const source: LevelDataSource = {
-    state: core.read.state,
-    subscribe: core.read.subscribe,
-    ...(core.read.query ? { query: core.read.query } : {}),
-    dispose: core.read.dispose,
-  };
-  currentNodesBySource.set(source, core.currentNodes);
+  const { replaceNodes: _, ...source } = standalone(opts, true);
   return source;
+}
+
+const STANDALONE_PATH: GridPath = rootPath("level");
+
+// A level source on its own: the kernel over one in-memory adapter level.
+function standalone<F>(opts: InMemoryLevelSourceOpts<F>, readonly: boolean): InMemoryLevelSource {
+  const { initialNodes, ...rest } = opts;
+  const rows = localRows(snapshotTreeNodes(initialNodes, createStructuralSnapshotCache()));
+  const adapter = inMemoryLevelAdapter<F>(rows, rest, readonly);
+  let notify: ((path: GridPath) => void) | null = null;
+  const data = syncGridDataSource(
+    {
+      rootPath: STANDALONE_PATH,
+      level: () => adapter.level,
+      canHaveChildRows: () => false,
+      refreshDelay: 0,
+      onRowsChanged: (fn) => {
+        notify = fn;
+        return () => {
+          notify = null;
+        };
+      },
+    },
+    { ...(opts.onObserverError ? { onObserverError: opts.onObserverError } : {}) },
+  );
+  const source = data.rootSource();
+  return {
+    ...source,
+    dispose() {
+      data.dispose();
+      source.dispose();
+    },
+    replaceNodes(nodes) {
+      adapter.replaceNodes(nodes);
+      notify?.(STANDALONE_PATH);
+    },
+  };
 }
 
 function assertPageWindow(page: number, pageSize: number): void {
@@ -549,6 +707,24 @@ function assertPageWindow(page: number, pageSize: number): void {
   if (pageSize !== Number.POSITIVE_INFINITY) {
     assertIntegerAtLeast(pageSize, "pageSize", 1);
   }
+}
+
+// An empty grouping is no grouping.
+function normalizeGroupBy(
+  groupBy: readonly ColId[] | undefined,
+): readonly ColId[] | undefined {
+  return groupBy && groupBy.length > 0
+    ? Object.freeze([...groupBy])
+    : undefined;
+}
+
+function colIdListsEqual(
+  a: readonly ColId[] | undefined,
+  b: readonly ColId[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  return a.every((colId, index) => colId === b[index]);
 }
 
 function nodesEqual(

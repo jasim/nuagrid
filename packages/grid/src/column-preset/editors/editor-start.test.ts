@@ -38,6 +38,8 @@ function props(editStart: CellEditorStart, value: unknown): CellEditorProps {
     anchor: {} as HTMLElement,
     commit: () => {},
     cancel: () => {},
+    setValue: () => {},
+    clearValue: () => {},
   };
 }
 
@@ -54,9 +56,8 @@ function numericInitialValue(
   return initialNumericEditorValue(p.value, p.editStart);
 }
 
-function dateInitialValue(editStart: CellEditorStart, value: unknown): string {
-  const p = props(editStart, value);
-  return initialDateEditorValue(p.value, p.editStart);
+function dateInitialValue(value: unknown): string {
+  return initialDateEditorValue(props({ trigger: "enter" }, value).value);
 }
 
 describe("preset editor start values", () => {
@@ -91,12 +92,10 @@ describe("preset editor start values", () => {
     expect(numericInitialValue({ trigger: "doubleClick" }, 0.15)).toBe("0.15");
   });
 
-  it("initializes date edits from the raw value unless type-started", () => {
-    expect(dateInitialValue({ trigger: "doubleClick" }, "2026-05-15")).toBe(
-      "2026-05-15",
-    );
-    expect(
-      dateInitialValue({ trigger: "type", typedSeed: "2" }, "2026-05-15"),
-    ).toBe("2");
+  // A typed character never seeds a date edit: the date input cannot show
+  // it (bug row 22). Typing opens the editor with the cell's value.
+  it("initializes date edits from the raw value however they start", () => {
+    expect(dateInitialValue("2026-05-15")).toBe("2026-05-15");
+    expect(dateInitialValue(null)).toBe("");
   });
 });

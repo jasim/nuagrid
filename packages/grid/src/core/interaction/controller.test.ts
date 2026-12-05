@@ -39,6 +39,13 @@ const cols: ColumnSchema[] = [
   },
 ];
 
+// A stand-in for the runtime's `isCellEditable`, not a copy of it: the
+// controller only asks the predicate. Which rows the runtime refuses is
+// tested through `createGridRuntime` (runtime/structural-rows.test.ts,
+// rollup-rows.test.ts, saving-draft.test.ts).
+const cellEditable = (_row: LevelRow, column: ColumnSchema): boolean =>
+  column.edit !== undefined;
+
 function makeRows(
   specs: Array<{ key: string; kind: LevelRow["kind"] }>,
 ): DisplayedRows {
@@ -61,6 +68,24 @@ function makeRows(
         rowSelectable,
         columns: {},
         source: { rowKey: s.key, columns: {} },
+      };
+    }
+    if (s.kind === "group") {
+      return {
+        kind: "group",
+        id,
+        rowSelectable,
+        columns: {},
+        group: { colId: "c", key: s.key, label: s.key, count: 0 },
+        tree: {
+          depth: 0,
+          parentId: null,
+          childCount: 0,
+          expanded: false,
+          positionInSet: 1,
+          setSize: 1,
+          context: false,
+        },
       };
     }
     if (s.kind === "phantom") {
@@ -92,7 +117,11 @@ function makeController(
   opts: {
     onNavigate?: (intent: CellNavigationIntent) => void;
     clearCellRange?: (path: GridPath) => void;
-    writeValue?: (coord: Coord, newValue: unknown) => void;
+    writeValue?: (
+      coord: Coord,
+      newValue: unknown,
+      editedCellUnchanged: boolean,
+    ) => void;
   } = {},
 ) {
   return createGridController({
@@ -100,7 +129,7 @@ function makeController(
     interaction: CELL_EDITING_GRID,
     getDisplayed: () => displayed,
     getSchema: () => cols,
-    isWritable: () => true,
+    isCellEditable: cellEditable,
     onNavigateCell: opts.onNavigate,
     clearCellRange: opts.clearCellRange,
     writeValue: opts.writeValue,
@@ -124,7 +153,7 @@ describe("GridController — verbs", () => {
           },
         },
       ],
-      isWritable: () => false,
+      isCellEditable: () => false,
       activateCell,
     });
     const coord = { rowId: makeRowId(path, "r0"), colId: "a" };
@@ -161,7 +190,7 @@ describe("GridController — verbs", () => {
       interaction: ROW_PRIMARY_MASTER_DETAIL,
       getDisplayed: () => displayed,
       getSchema: () => cols,
-      isWritable: () => true,
+      isCellEditable: cellEditable,
       onNavigateRow,
     });
     controller.setLiveRowFocus(makeRowId(path, "r0"));
@@ -205,7 +234,7 @@ describe("GridController — verbs", () => {
       interaction: ROW_PRIMARY_MASTER_DETAIL_WITH_ACTIVATION,
       getDisplayed: () => displayed,
       getSchema: () => cols,
-      isWritable: () => true,
+      isCellEditable: cellEditable,
       onNavigateRow,
       activateRow,
     });
@@ -235,10 +264,66 @@ describe("GridController — verbs", () => {
     const c = makeController();
     c.startEdit({ rowId: makeRowId(path, "r0"), colId: "a" }, "enter");
     expect(c.getState().editing).toEqual({
+      id: expect.any(Number),
       coord: { rowId: makeRowId(path, "r0"), colId: "a" },
       editStart: { trigger: "enter" },
     });
     expect(c.getState().cellSelection).toBe(null);
+    c.cancelEdit();
+    expect(c.getState().editing).toBe(null);
+  });
+
+  it("gives every edit a new id, also one that replaces an open edit on the same cell", () => {
+    const c = makeController();
+    const coord = { rowId: makeRowId(path, "r0"), colId: "a" };
+    c.startEdit(coord, "enter");
+    const first = c.getState().editing!.id;
+    c.startEdit(coord, "doubleClick");
+    expect(c.getState().editing!.id).not.toBe(first);
+  });
+
+  it("an edit's editor callbacks act on that edit and do nothing once it has ended", () => {
+    const writeValue = vi.fn();
+    const c = makeController({ writeValue });
+    const r0 = { rowId: makeRowId(path, "r0"), colId: "a" };
+    const r1 = { rowId: makeRowId(path, "r1"), colId: "a" };
+    c.startEdit(r0, "enter");
+    const first = c.editorCallbacks(c.getState().editing!.id, "tabular");
+    first.setValue("x");
+    expect(c.getState().editing?.pending).toEqual({ value: "x" });
+
+    // Another edit replaces it: the first edit's callbacks do nothing.
+    c.startEdit(r1, "enter");
+    first.setValue("y");
+    first.cancel();
+    first.commit("late");
+    expect(c.getState().editing?.coord).toEqual(r1);
+    expect(c.getState().editing?.pending).toBeUndefined();
+    expect(writeValue).not.toHaveBeenCalled();
+
+    // The second edit's callbacks act until it closes, then do nothing.
+    const second = c.editorCallbacks(c.getState().editing!.id, "tabular");
+    second.commit("v");
+    expect(writeValue).toHaveBeenCalledWith(r1, "v", false);
+    c.startEdit(r0, "enter");
+    second.cancel();
+    expect(c.getState().editing?.coord).toEqual(r0);
+  });
+
+  it("cancelEdit reads no rows, so it closes an edit after the rows became unreadable", () => {
+    let readable = true;
+    const c = createGridController({
+      path,
+      interaction: CELL_EDITING_GRID,
+      getDisplayed: () => {
+        if (!readable) throw new Error("GridRuntime has been disposed.");
+        return displayed;
+      },
+      getSchema: () => cols,
+      isCellEditable: cellEditable,
+    });
+    c.startEdit({ rowId: makeRowId(path, "r0"), colId: "a" }, "enter");
+    readable = false;
     c.cancelEdit();
     expect(c.getState().editing).toBe(null);
   });
@@ -252,17 +337,100 @@ describe("GridController — verbs", () => {
     expect(writeValue).toHaveBeenCalledWith(
       { rowId: makeRowId(path, "r0"), colId: "a" },
       "after",
+      false,
     );
   });
 
-  it("commitEdit queues focusContainer when the editor closes", () => {
-    const writeValue = vi.fn();
-    const c = makeController({ writeValue });
+  it("commitEdit queues no focus effect: the editor overlay returns focus", () => {
+    const c = makeController({ writeValue: vi.fn() });
     c.startEdit({ rowId: makeRowId(path, "r0"), colId: "a" }, "enter");
     c.flushEffects();
     c.commitEdit("v", "stay", "tabular");
-    const types = c.effects.getState().map((e) => e.type);
-    expect(types).toContain("focusContainer");
+    expect(c.effects.getState()).toEqual([]);
+  });
+
+  it("commitEdit closes the editor before it writes", () => {
+    let editingDuringWrite: unknown = "unset";
+    const c = makeController({
+      writeValue: () => {
+        editingDuringWrite = c.getState().editing;
+      },
+    });
+    c.startEdit({ rowId: makeRowId(path, "r0"), colId: "a" }, "enter");
+    c.commitEdit("v", "stay", "tabular");
+    expect(editingDuringWrite).toBe(null);
+  });
+
+  it("commitPendingEdit writes the value the editor last reported", () => {
+    const writeValue = vi.fn();
+    const c = makeController({ writeValue });
+    c.startEdit({ rowId: makeRowId(path, "r0"), colId: "a" }, "enter");
+    c.setEditValue("first");
+    c.setEditValue("second");
+    c.commitPendingEdit();
+    expect(c.getState().editing).toBe(null);
+    expect(writeValue).toHaveBeenCalledTimes(1);
+    expect(writeValue).toHaveBeenCalledWith(
+      { rowId: makeRowId(path, "r0"), colId: "a" },
+      "second",
+      false,
+    );
+  });
+
+  it("commitPendingEdit cancels an edit whose editor never reported", () => {
+    const writeValue = vi.fn();
+    const c = makeController({ writeValue });
+    c.startEdit({ rowId: makeRowId(path, "r0"), colId: "a" }, "enter");
+    c.commitPendingEdit();
+    expect(c.getState().editing).toBe(null);
+    expect(writeValue).not.toHaveBeenCalled();
+  });
+
+  describe("Tab in an open editor", () => {
+    const tab = (shiftKey = false) =>
+      ({
+        key: "Tab",
+        ctrlKey: false,
+        metaKey: false,
+        shiftKey,
+        altKey: false,
+      }) as KeyboardEvent;
+    const coord = { rowId: makeRowId(path, "r0"), colId: "a" };
+
+    it("commits the reported value and moves next", () => {
+      const writeValue = vi.fn();
+      const onNavigate = vi.fn();
+      const c = makeController({ writeValue, onNavigate });
+      c.startEdit(coord, "enter");
+      c.setEditValue("typed");
+
+      expect(c.handleKey(tab(), "tabular")).toBe(true);
+
+      expect(c.getState().editing).toBe(null);
+      expect(writeValue.mock.calls).toEqual([[coord, "typed", false]]);
+      expect(onNavigate).toHaveBeenCalledWith(
+        { type: "commitMove", target: "next" },
+        "tabular",
+      );
+    });
+
+    it("cancels without a write when nothing is reported, and moves prev", () => {
+      const writeValue = vi.fn();
+      const onNavigate = vi.fn();
+      const c = makeController({ writeValue, onNavigate });
+      c.startEdit(coord, "enter");
+      c.setEditValue("withdrawn");
+      c.clearEditValue();
+
+      expect(c.handleKey(tab(true), "tabular")).toBe(true);
+
+      expect(c.getState().editing).toBe(null);
+      expect(writeValue).not.toHaveBeenCalled();
+      expect(onNavigate).toHaveBeenCalledWith(
+        { type: "commitMove", target: "prev" },
+        "tabular",
+      );
+    });
   });
 
   it("focus queues only browser focus without changing grid state", () => {
@@ -328,7 +496,7 @@ describe("GridController — verbs", () => {
           renderCell: ({ value }) => String(value ?? ""),
         },
       ],
-      isWritable: () => true,
+      isCellEditable: cellEditable,
     });
 
     c.startEdit({ rowId: makeRowId(path, "r0"), colId: "a" }, "enter");
@@ -349,7 +517,7 @@ describe("GridController — verbs", () => {
           edit: { editor: TestEditor, startsOn: ["enter"] },
         },
       ],
-      isWritable: () => true,
+      isCellEditable: cellEditable,
     });
 
     c.startEdit({ rowId: makeRowId(path, "r0"), colId: "a" }, "doubleClick");
@@ -357,6 +525,7 @@ describe("GridController — verbs", () => {
 
     c.startEdit({ rowId: makeRowId(path, "r0"), colId: "a" }, "enter");
     expect(c.getState().editing).toEqual({
+      id: expect.any(Number),
       coord: { rowId: makeRowId(path, "r0"), colId: "a" },
       editStart: { trigger: "enter" },
     });

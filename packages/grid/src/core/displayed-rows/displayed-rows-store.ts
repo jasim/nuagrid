@@ -4,10 +4,11 @@ import type {
   DisplayedRowSequence,
   LevelRow,
 } from "../types/level-row";
+import type { NodesChange } from "../data-sources/nodes-change";
 import type {
   DisplayedRowsInput,
-  DisplayedRowsInvalidationReason,
   DisplayedRowsState,
+  PatchedDisplayedRowsState,
 } from "./types";
 import type { TreeStructure } from "../types/tree";
 import {
@@ -15,6 +16,7 @@ import {
   type ObserverErrorReporter,
   type ObserverList,
 } from "../observer-notification";
+import { displayedRowById } from "../types/level-row";
 
 export type CreateDisplayedRowsStoreArgs = {
   readInput(): DisplayedRowsInput;
@@ -22,7 +24,25 @@ export type CreateDisplayedRowsStoreArgs = {
     input: DisplayedRowsInput,
     previous?: DisplayedRowsState,
   ): DisplayedRowsState;
-  beforeNotify?: () => void;
+  // `previous` patched for `change`, or undefined to derive in full.
+  // `previousInput` is the input `previous` was derived from.
+  patchDisplayedRowsState(
+    input: DisplayedRowsInput,
+    previous: DisplayedRowsState,
+    previousInput: DisplayedRowsInput,
+    change: NodesChange,
+  ): PatchedDisplayedRowsState | undefined;
+  // Runs after the new state is installed and before subscribers wake.
+  // `previous` is the state the change replaced, and `viewChanged` whether the
+  // change was to the view state (an expansion) rather than to the rows or
+  // drafts. Returning true says it changed the view state the rows derive
+  // from (it opened a group); the store then derives once more, installs that
+  // state, and calls it again with the same arguments, whose return is not
+  // asked for. Subscribers wake once, after both.
+  beforeNotify?: (
+    previous: DisplayedRowsState,
+    viewChanged: boolean,
+  ) => boolean | void;
   onObserverError?: ObserverErrorReporter;
 };
 
@@ -32,7 +52,12 @@ export type DisplayedRowsStore = {
   getDisplayedRow(rowId: RowId): LevelRow | undefined;
   /** Tree levels only: the whole tree, including rows hidden by collapse. */
   getTreeStructure(): TreeStructure | null;
-  invalidateDisplayedRows(reason: DisplayedRowsInvalidationReason): void;
+  /**
+   * Re-reads the input and derives the rows again. `change` says how the
+   * source nodes changed since the last read; anything other than a source
+   * change is a "reset".
+   */
+  invalidateDisplayedRows(change: NodesChange): void;
   /**
    * Observes the complete displayed-row value.
    *
@@ -55,14 +80,17 @@ export type DisplayedRowsStore = {
 //   - row subscribers care about one `LevelRow` object by id.
 //
 // It does not know where data lives. On invalidation it asks `readInput` for
-// the complete current recipe, runs the pure deriver, then compares object
-// identities to decide which subscribers should wake. That keeps source,
-// phantom, and future view-state changes on one path from leaking into React
-// components that only care about another path or another row.
+// the complete current recipe, patches the last result for a "cells" change
+// of the source nodes or else runs the pure deriver, then compares object
+// identities to decide which subscribers should wake: after a patch, only the
+// subscribers of the rows it replaced. That keeps source, phantom, and future
+// view-state changes on one path from leaking into React components that only
+// care about another path or another row.
 export function createDisplayedRowsStore(
   args: CreateDisplayedRowsStoreArgs,
 ): DisplayedRowsStore {
-  let current = args.deriveDisplayedRowsState(args.readInput(), undefined);
+  let currentInput = args.readInput();
+  let current = args.deriveDisplayedRowsState(currentInput, undefined);
   const displayedRowsSubscribers = createObserverList<[]>(args.onObserverError);
   const displayedRowSequenceSubscribers = createObserverList<[]>(
     args.onObserverError,
@@ -86,17 +114,39 @@ export function createDisplayedRowsStore(
       return current.displayedRowSequence;
     },
     getDisplayedRow(rowId) {
-      return current.displayedRows.rowById.get(rowId);
+      return displayedRowById(current.displayedRows, rowId);
     },
     getTreeStructure() {
       return current.tree;
     },
-    invalidateDisplayedRows(_reason) {
+    invalidateDisplayedRows(change) {
       if (disposed) return;
       const previous = current;
-      const next = args.deriveDisplayedRowsState(args.readInput(), previous);
+      const previousInput = currentInput;
+      let input = args.readInput();
+      const patched = args.patchDisplayedRowsState(
+        input,
+        previous,
+        previousInput,
+        change,
+      );
+      let next = patched
+        ? patched.state
+        : args.deriveDisplayedRowsState(input, previous);
       current = next;
-      args.beforeNotify?.();
+      currentInput = input;
+      // View state is replaced, never mutated, so a new object is a change of
+      // view (an expansion) rather than of rows or drafts.
+      const viewChanged = input.viewState !== previousInput.viewState;
+      let resettled = false;
+      if (args.beforeNotify?.(previous, viewChanged) === true) {
+        input = args.readInput();
+        next = args.deriveDisplayedRowsState(input, current);
+        current = next;
+        currentInput = input;
+        resettled = true;
+        args.beforeNotify(previous, viewChanged);
+      }
 
       if (previous.displayedRows !== next.displayedRows) {
         displayedRowsSubscribers.notify();
@@ -106,10 +156,16 @@ export function createDisplayedRowsStore(
         notifyDisplayedRowSequenceSubscribers();
       }
 
-      for (const rowId of Array.from(displayedRowSubscribersById.keys())) {
+      // A patch replaced only the rows it names; a full derivation may have
+      // replaced any.
+      const rowIds =
+        patched && !resettled
+          ? patched.rowIds
+          : Array.from(displayedRowSubscribersById.keys());
+      for (const rowId of rowIds) {
         if (
-          previous.displayedRows.rowById.get(rowId) !==
-          next.displayedRows.rowById.get(rowId)
+          displayedRowById(previous.displayedRows, rowId) !==
+          displayedRowById(next.displayedRows, rowId)
         ) {
           notifyDisplayedRowSubscribers(rowId);
         }

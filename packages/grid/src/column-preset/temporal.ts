@@ -104,10 +104,53 @@ export function formatTemporalForDisplay(
   precision: TemporalDisplayPrecision,
   zone: TimeZone,
 ): string | null {
+  const date = readPlainDate(value);
+  if (date !== null) return formatPlainDate(date);
   try {
-    return PLAIN_DATE_SHAPE.test(value)
-      ? formatPlainDate(parsePlainDate(value))
-      : formatInstantForDisplay(value, precision, zone);
+    return formatInstantForDisplay(value, precision, zone);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The canonical value that `text` names in a timestamp column, or `null` when
+ * it names no moment that exists. Every value it returns is a UTC instant in
+ * the canonical shape, `Instant.toString()`: `2026-08-23T11:08:00Z`.
+ *
+ * It takes an ISO date-time with `Z` or an offset; and a date-time with no
+ * offset, such as `2026-08-23 16:38` (the default timestamp format), read
+ * on the wall clock of `zone`. A wall-clock time that `zone` skips, in a
+ * daylight saving gap, names no moment; one it repeats names the earlier one.
+ * It refuses a plain date, which names a day rather than a moment, and any
+ * bracketed annotation (`[Asia/Tokyo]`, `[u-ca=hebrew]`): Temporal would read
+ * the offset or the wall clock and drop the annotation's zone, so the stored
+ * moment could differ from the one the text names.
+ */
+export function parseTimestampText(text: string, zone: TimeZone): string | null {
+  if (text.includes("[")) return null;
+  return instantText(text) ?? wallClockInstantText(text, zone);
+}
+
+// Text that names an instant by itself (`Z` or an offset).
+function instantText(text: string): string | null {
+  try {
+    return Temporal.Instant.from(text).toString();
+  } catch {
+    return null;
+  }
+}
+
+// A date-time with no offset, on the wall clock of `zone`, as the UTC instant
+// it names. A plain date is refused: `PlainDateTime.from` would read it as
+// midnight.
+function wallClockInstantText(text: string, zone: TimeZone): string | null {
+  if (PLAIN_DATE_SHAPE.test(text)) return null;
+  try {
+    const wallClock = Temporal.PlainDateTime.from(text, { overflow: "reject" });
+    const moment = wallClock.toZonedDateTime(zone);
+    if (!moment.toPlainDateTime().equals(wallClock)) return null;
+    return moment.toInstant().toString();
   } catch {
     return null;
   }
@@ -156,8 +199,50 @@ function wallClockIn(value: string, zone: TimeZone): Temporal.ZonedDateTime {
   return Temporal.Instant.from(value).toZonedDateTimeISO(zone);
 }
 
-function parsePlainDate(value: string): Temporal.PlainDate {
-  return Temporal.PlainDate.from(value, { overflow: "reject" });
+/**
+ * The group key of a date or timestamp value for a calendar unit: the day
+ * (`2024-03-05`), month (`2024-03`), quarter (`2024-Q1`) or year (`2024`)
+ * it falls in, a timestamp's on the wall clock of `zone`. A value that is
+ * neither a date nor an instant is its own key.
+ */
+export function temporalGroupKey(
+  value: unknown,
+  unit: "day" | "month" | "quarter" | "year",
+  zone: TimeZone,
+): unknown {
+  if (typeof value !== "string") return value;
+  let date = readPlainDate(value);
+  if (date === null) {
+    try {
+      date = wallClockIn(value, zone).toPlainDate();
+    } catch {
+      return value;
+    }
+  }
+  switch (unit) {
+    case "day":
+      return date.toString();
+    case "month":
+      return date.toPlainYearMonth().toString();
+    case "quarter":
+      return `${date.year}-Q${Math.ceil(date.month / 3)}`;
+    case "year":
+      return String(date.year);
+  }
+}
+
+/**
+ * The calendar date `text` names, or `null` when it is not a canonical date
+ * that exists: `YYYY-MM-DD`, with `2024-02-30` refused. The one definition of
+ * a canonical date, for display, grouping and parsing alike.
+ */
+export function readPlainDate(text: string): Temporal.PlainDate | null {
+  if (!PLAIN_DATE_SHAPE.test(text)) return null;
+  try {
+    return Temporal.PlainDate.from(text, { overflow: "reject" });
+  } catch {
+    return null;
+  }
 }
 
 function formatPlainDate(date: Temporal.PlainDate): string {

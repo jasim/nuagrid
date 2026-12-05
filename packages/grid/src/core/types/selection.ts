@@ -1,5 +1,6 @@
 import type { ColId, Coord, RowId } from "./identity";
 import type { DisplayedRows, LevelRow } from "./level-row";
+import type { GridInteractionConfig } from "./interaction";
 import type { ColumnSchema } from "./schema";
 
 export type CellSelectionState = {
@@ -16,6 +17,15 @@ export type CellSelectionStatus = "none" | "in-selection" | "focus" | "editing";
 // `data-cell-status`; the active/ghost distinction reaches descendant cells
 // via the CSS cascade. Transient-channel changes never invalidate active-ness
 // selectors and vice versa.
+
+// Whether a Shift move of the cell cursor (Shift+arrow or Shift+click)
+// extends a stored cell range. Otherwise it is a plain cursor move: a grid
+// with `selectedCells: "none"` never stores a cell range.
+export function shiftMoveExtendsCellSelection(
+  config: GridInteractionConfig,
+): boolean {
+  return config.selectedCells.kind === "range";
+}
 
 export function makeSelection(coord: Coord): CellSelectionState {
   return { anchor: coord, head: coord };
@@ -36,13 +46,32 @@ export function selectionContainsCoord(
   displayed: DisplayedRows,
   colOrder: readonly ColId[],
 ): boolean {
-  const rowBounds = selectionRowBounds(selection, displayed);
-  const ci = displayed.rowIndexById.get(coord.rowId);
-  if (!rowBounds || ci == null) return false;
-  if (ci < rowBounds.first || ci > rowBounds.last) return false;
+  return (
+    selectionCoversRow(selection, coord.rowId, displayed) &&
+    selectionCoversColumn(selection, coord.colId, colOrder)
+  );
+}
 
+/** Whether a row lies between the selection's anchor and head rows. */
+export function selectionCoversRow(
+  selection: CellSelectionState,
+  rowId: RowId,
+  displayed: DisplayedRows,
+): boolean {
+  const rowBounds = selectionRowBounds(selection, displayed);
+  const ri = displayed.rowIndexById.get(rowId);
+  if (!rowBounds || ri == null) return false;
+  return ri >= rowBounds.first && ri <= rowBounds.last;
+}
+
+/** Whether a column lies between the selection's anchor and head columns. */
+export function selectionCoversColumn(
+  selection: CellSelectionState,
+  colId: ColId,
+  colOrder: readonly ColId[],
+): boolean {
   const columnBounds = selectionColumnBounds(selection, colOrder);
-  const cc = colOrder.indexOf(coord.colId);
+  const cc = colOrder.indexOf(colId);
   if (!columnBounds || cc < 0) return false;
   return cc >= columnBounds.first && cc <= columnBounds.last;
 }
@@ -124,6 +153,17 @@ function selectionColumnBounds(
   const anchor = colOrder.indexOf(selection.anchor.colId);
   const head = colOrder.indexOf(selection.head.colId);
   return anchor < 0 || head < 0 ? null : orderedBounds(anchor, head);
+}
+
+/**
+ * Whether two selections cover the same columns under any column order: they
+ * read the same fields in `selectionColumnBounds`.
+ */
+export function sameSelectionColumns(
+  a: CellSelectionState,
+  b: CellSelectionState,
+): boolean {
+  return a.anchor.colId === b.anchor.colId && a.head.colId === b.head.colId;
 }
 
 function orderedBounds(a: number, b: number): IndexBounds {

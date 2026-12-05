@@ -25,8 +25,8 @@
 //
 // The encoding also means cross-level child resolution (e.g.
 // `runtime.materializedChildren`) can resolve via `rowKeyOfRowId(rowId)`
-// (O(1) string slice) + map lookup instead of scanning row ids — a strict
-// speedup on the per-row-render hot path.
+// (O(1) string slice) + map lookup instead of scanning row ids, for each
+// expanded row whenever the shown child levels are recomputed.
 
 import type { Brand } from "./brand";
 import type { LevelRowKind } from "./level-row";
@@ -281,6 +281,7 @@ function isLevelRowKind(value: string): value is LevelRowKind {
     case "subtotal":
     case "footer":
     case "phantom":
+    case "group":
       return true;
     default:
       return false;

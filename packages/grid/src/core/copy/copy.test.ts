@@ -28,8 +28,12 @@ import {
   gridRootIdentityAttrs,
   gridRowIdentityAttrs,
 } from "../react/internal/dom-targets";
-import { serializeGridCopyTargetToCsv } from "./index";
-import { prepareGridCopyTarget } from "./target";
+import {
+  parseClipboardTable,
+  serializeGridCopyTargetToCsv,
+  serializeGridCopyTargetToTsv,
+} from "./index";
+import { prepareGridCopyTarget, type GridCopyTarget } from "./target";
 
 const root = rootPath("accounts");
 const cashId = makeRowId(root, "cash");
@@ -115,11 +119,12 @@ describe("serializeGridCopyTargetToCsv", () => {
         runtime,
         {
           path: root,
+          presentation: "tabular",
           selection: makeSelection({ rowId: cashId, colId: "account" }),
         },
         { includeHeaders: false },
       ),
-    ).toBe("Cash");
+    ).toBe("Cash\n");
   });
 
   it("serializes a multi-cell range in visible order", async () => {
@@ -130,6 +135,7 @@ describe("serializeGridCopyTargetToCsv", () => {
         runtime,
         {
           path: root,
+          presentation: "tabular",
           selection: {
             anchor: { rowId: cashId, colId: "account" },
             head: { rowId: revenueId, colId: "debit" },
@@ -137,7 +143,7 @@ describe("serializeGridCopyTargetToCsv", () => {
         },
         { includeHeaders: false },
       ),
-    ).toBe("Cash,125\nRevenue,0");
+    ).toBe("Cash,125\nRevenue,0\n");
   });
 
   it("prepends stable source column headers", async () => {
@@ -148,6 +154,7 @@ describe("serializeGridCopyTargetToCsv", () => {
         runtime,
         {
           path: root,
+          presentation: "tabular",
           selection: {
             anchor: { rowId: cashId, colId: "account" },
             head: { rowId: revenueId, colId: "debit" },
@@ -155,7 +162,7 @@ describe("serializeGridCopyTargetToCsv", () => {
         },
         { includeHeaders: true },
       ),
-    ).toBe("account,debit\nCash,125\nRevenue,0");
+    ).toBe("account,debit\nCash,125\nRevenue,0\n");
   });
 
   it("normalizes reversed row ranges", async () => {
@@ -166,6 +173,7 @@ describe("serializeGridCopyTargetToCsv", () => {
         runtime,
         {
           path: root,
+          presentation: "tabular",
           selection: {
             anchor: { rowId: revenueId, colId: "account" },
             head: { rowId: cashId, colId: "account" },
@@ -173,7 +181,7 @@ describe("serializeGridCopyTargetToCsv", () => {
         },
         { includeHeaders: false },
       ),
-    ).toBe("Cash\nRevenue");
+    ).toBe("Cash\nRevenue\n");
   });
 
   it("normalizes reversed column ranges", async () => {
@@ -184,6 +192,7 @@ describe("serializeGridCopyTargetToCsv", () => {
         runtime,
         {
           path: root,
+          presentation: "tabular",
           selection: {
             anchor: { rowId: cashId, colId: "debit" },
             head: { rowId: cashId, colId: "account" },
@@ -191,7 +200,7 @@ describe("serializeGridCopyTargetToCsv", () => {
         },
         { includeHeaders: false },
       ),
-    ).toBe("Cash,125");
+    ).toBe("Cash,125\n");
   });
 
   it("normalizes reversed row and column ranges together", async () => {
@@ -202,6 +211,7 @@ describe("serializeGridCopyTargetToCsv", () => {
         runtime,
         {
           path: root,
+          presentation: "tabular",
           selection: {
             anchor: { rowId: revenueId, colId: "debit" },
             head: { rowId: cashId, colId: "account" },
@@ -209,7 +219,7 @@ describe("serializeGridCopyTargetToCsv", () => {
         },
         { includeHeaders: false },
       ),
-    ).toBe("Cash,125\nRevenue,0");
+    ).toBe("Cash,125\nRevenue,0\n");
   });
 
   it("returns null for stale row or column endpoints", async () => {
@@ -220,6 +230,7 @@ describe("serializeGridCopyTargetToCsv", () => {
         runtime,
         {
           path: root,
+          presentation: "tabular",
           selection: {
             anchor: { rowId: makeRowId(root, "missing"), colId: "account" },
             head: { rowId: cashId, colId: "account" },
@@ -234,6 +245,7 @@ describe("serializeGridCopyTargetToCsv", () => {
         runtime,
         {
           path: root,
+          presentation: "tabular",
           selection: {
             anchor: { rowId: cashId, colId: "account" },
             head: { rowId: revenueId, colId: "missing" },
@@ -252,6 +264,7 @@ describe("serializeGridCopyTargetToCsv", () => {
         runtime,
         {
           path: root,
+          presentation: "tabular",
           selection: {
             anchor: { rowId: cashId, colId: "note" },
             head: { rowId: revenueId, colId: "note" },
@@ -259,7 +272,7 @@ describe("serializeGridCopyTargetToCsv", () => {
         },
         { includeHeaders: false },
       ),
-    ).toBe(`"bank, ""main"""\n"line 1\nline 2"`);
+    ).toBe(`"bank, ""main"""\n"line 1\nline 2"\n`);
   });
 
   it("lets one source column contribute multiple clipboard columns", async () => {
@@ -276,16 +289,19 @@ describe("serializeGridCopyTargetToCsv", () => {
             columns: [
               {
                 ...column("account_id", "Account"),
-                copy: ({ column }) => [
-                  {
-                    header: column.id,
-                    valueAt: (row) => row.columns[column.id],
-                  },
-                  {
-                    header: `${column.id}_label`,
-                    valueAt: (row) => row.columns.account_name,
-                  },
-                ],
+                copy: ({ column }) => ({
+                  valueAt: (row) => row.columns.account_name,
+                  columns: [
+                    {
+                      header: column.id,
+                      valueAt: (row) => row.columns[column.id],
+                    },
+                    {
+                      header: `${column.id}_label`,
+                      valueAt: (row) => row.columns.account_name,
+                    },
+                  ],
+                }),
               },
             ],
             options: {},
@@ -312,6 +328,7 @@ describe("serializeGridCopyTargetToCsv", () => {
         runtime,
         {
           path: copyRoot,
+          presentation: "tabular",
           selection: {
             anchor: { rowId: firstId, colId: "account_id" },
             head: { rowId: secondId, colId: "account_id" },
@@ -319,7 +336,72 @@ describe("serializeGridCopyTargetToCsv", () => {
         },
         { includeHeaders: true },
       ),
-    ).toBe("account_id,account_id_label\nacct_123,Cash\nacct_456,Revenue");
+    ).toBe("account_id,account_id_label\nacct_123,Cash\nacct_456,Revenue\n");
+  });
+
+  // A copy without a header line is pasted back cell for cell, so the core
+  // takes one field per column, whatever data columns the column gives.
+  it("takes one field per column for a copy without headers", async () => {
+    const copyRoot = rootPath("copyAccounts");
+    const rowId = makeRowId(copyRoot, "cash");
+    const runtime = makeRuntimeWithSchema(
+      {
+        rootLevel: "copyAccounts",
+        levels: {
+          copyAccounts: {
+            name: "copyAccounts",
+            rowHeaderColumn: "none",
+            columns: [
+              {
+                ...column("account_id", "Account"),
+                copy: () => ({
+                  valueAt: (row) => row.columns.account_name,
+                  columns: [
+                    {
+                      header: "account_id",
+                      valueAt: (row) => row.columns.account_id,
+                    },
+                    {
+                      header: "account_id_label",
+                      valueAt: (row) => row.columns.account_name,
+                    },
+                  ],
+                }),
+              },
+              column("debit", "Debit"),
+            ],
+            options: {},
+            childLevels: [],
+          },
+        },
+      },
+      [
+        {
+          rowKey: "cash",
+          levelName: "copyAccounts",
+          columns: { account_id: "acct_123", account_name: "Cash", debit: 125 },
+        },
+      ],
+    );
+    const target: GridCopyTarget = {
+      path: copyRoot,
+      presentation: "tabular",
+      selection: {
+        anchor: { rowId, colId: "account_id" },
+        head: { rowId, colId: "debit" },
+      },
+    };
+
+    expect(
+      await serializeGridCopyTargetToTsv(runtime, target, {
+        includeHeaders: false,
+      }),
+    ).toBe("Cash\t125\n");
+    expect(
+      await serializeGridCopyTargetToCsv(runtime, target, {
+        includeHeaders: false,
+      }),
+    ).toBe("Cash,125\n");
   });
 
   it("awaits async column copy behavior before materializing rows", async () => {
@@ -339,12 +421,11 @@ describe("serializeGridCopyTargetToCsv", () => {
                 copy: async ({ column }) => {
                   await Promise.resolve();
                   loaded = true;
-                  return [
-                    {
-                      header: `${column.id}_label`,
-                      valueAt: () => (loaded ? "Loaded" : "Pending"),
-                    },
-                  ];
+                  const valueAt = () => (loaded ? "Loaded" : "Pending");
+                  return {
+                    valueAt,
+                    columns: [{ header: `${column.id}_label`, valueAt }],
+                  };
                 },
               },
             ],
@@ -367,11 +448,12 @@ describe("serializeGridCopyTargetToCsv", () => {
         runtime,
         {
           path: copyRoot,
+          presentation: "tabular",
           selection: makeSelection({ rowId, colId: "status" }),
         },
         { includeHeaders: true },
       ),
-    ).toBe("status_label\nLoaded");
+    ).toBe("status_label\nLoaded\n");
   });
 
   it("deduplicates contributed headers in output order", async () => {
@@ -387,21 +469,27 @@ describe("serializeGridCopyTargetToCsv", () => {
             columns: [
               {
                 ...column("first", "First"),
-                copy: () => [
-                  {
-                    header: "value",
-                    valueAt: (row) => row.columns.first,
-                  },
-                ],
+                copy: () => ({
+                  valueAt: (row) => row.columns.first,
+                  columns: [
+                    {
+                      header: "value",
+                      valueAt: (row) => row.columns.first,
+                    },
+                  ],
+                }),
               },
               {
                 ...column("second", "Second"),
-                copy: () => [
-                  {
-                    header: "value",
-                    valueAt: (row) => row.columns.second,
-                  },
-                ],
+                copy: () => ({
+                  valueAt: (row) => row.columns.second,
+                  columns: [
+                    {
+                      header: "value",
+                      valueAt: (row) => row.columns.second,
+                    },
+                  ],
+                }),
               },
             ],
             options: {},
@@ -423,6 +511,7 @@ describe("serializeGridCopyTargetToCsv", () => {
         runtime,
         {
           path: copyRoot,
+          presentation: "tabular",
           selection: {
             anchor: { rowId, colId: "first" },
             head: { rowId, colId: "second" },
@@ -430,7 +519,95 @@ describe("serializeGridCopyTargetToCsv", () => {
         },
         { includeHeaders: true },
       ),
-    ).toBe("value,value_2\nA,B");
+    ).toBe("value,value_2\nA,B\n");
+  });
+});
+
+// Copy ends every row with a line break, as Excel does, and paste drops one
+// trailing line break, so a range whose last row is empty survives the round
+// trip. Joining rows with line breaks copied ["xy", ""] as "xy\n", which
+// pastes as one row.
+describe("copy ends every row", () => {
+  const notesRoot = rootPath("notes");
+  const editable: ColumnSchema = {
+    ...column("text", "Text"),
+    edit: { editor: () => null, startsOn: [] },
+  };
+  const notesSchema: GridSchema = {
+    rootLevel: "notes",
+    levels: {
+      notes: {
+        name: "notes",
+        columns: [editable],
+        rowHeaderColumn: "none",
+        options: {},
+        childLevels: [],
+      },
+    },
+  };
+  const notesTree: TreeNode[] = ["a", "b", "c", "d"].map((rowKey, i) => ({
+    rowKey,
+    levelName: "notes",
+    columns: { text: ["xy", "", "old c", "old d"][i] },
+  }));
+  const range = (from: string, to: string): GridCopyTarget => ({
+    path: notesRoot,
+    presentation: "tabular",
+    selection: {
+      anchor: { rowId: makeRowId(notesRoot, from), colId: "text" },
+      head: { rowId: makeRowId(notesRoot, to), colId: "text" },
+    },
+  });
+
+  it("copies a range whose last row is empty with a line break after each row", async () => {
+    const runtime = makeRuntimeWithSchema(notesSchema, notesTree);
+
+    expect(
+      await serializeGridCopyTargetToTsv(runtime, range("a", "b"), {
+        includeHeaders: false,
+      }),
+    ).toBe("xy\n\n");
+    expect(
+      await serializeGridCopyTargetToTsv(runtime, range("a", "b"), {
+        includeHeaders: true,
+      }),
+    ).toBe("text\nxy\n\n");
+    expect(
+      await serializeGridCopyTargetToCsv(runtime, range("a", "b"), {
+        includeHeaders: false,
+      }),
+    ).toBe("xy\n\n");
+  });
+
+  it("pastes the empty last row back", async () => {
+    const runtime = makeRuntimeWithSchema(notesSchema, notesTree);
+    const text = await serializeGridCopyTargetToTsv(runtime, range("a", "b"), {
+      includeHeaders: false,
+    });
+    runtimeInternalsFor(runtime).cursorManager.moveCellCursorTo({
+      path: notesRoot,
+      rowId: makeRowId(notesRoot, "c"),
+      colId: "text",
+    }, "take");
+    runtime.level(notesRoot).pasteCells(parseClipboardTable(text ?? ""), "tabular");
+
+    expect(
+      runtime
+        .level(notesRoot)
+        .displayedRows()
+        .rows.map((row) => row.columns.text),
+    ).toEqual(["xy", "", "xy", ""]);
+  });
+
+  it("still reads text from other apps that does not end its last row", () => {
+    expect(parseClipboardTable("a\tb\n1\t2")).toEqual([
+      ["a", "b"],
+      ["1", "2"],
+    ]);
+    expect(parseClipboardTable("a\tb\n1\t2\n")).toEqual([
+      ["a", "b"],
+      ["1", "2"],
+    ]);
   });
 });
 
@@ -441,17 +618,19 @@ describe("prepareGridCopyTarget", () => {
     internals.cursorManager.setCellRange(
       root,
       { rowId: cashId, colId: "account" },
-      { rowId: revenueId, colId: "debit" },
+      { rowId: revenueId, colId: "debit" }, "take",
     );
     const before = internals.cursorManager.currentCellCursor();
 
     const target = prepareGridCopyTarget(
       runtime,
       renderCellTarget(root, cashId, "account").content,
+        "tabular",
     );
 
     expect(target).toEqual({
       path: root,
+      presentation: "tabular",
       selection: {
         anchor: { rowId: cashId, colId: "account" },
         head: { rowId: revenueId, colId: "debit" },
@@ -466,16 +645,18 @@ describe("prepareGridCopyTarget", () => {
     internals.cursorManager.setCellRange(
       root,
       { rowId: cashId, colId: "account" },
-      { rowId: revenueId, colId: "debit" },
+      { rowId: revenueId, colId: "debit" }, "take",
     );
 
     const target = prepareGridCopyTarget(
       runtime,
       renderCellTarget(root, revenueId, "note").content,
+        "tabular",
     );
 
     expect(target).toEqual({
       path: root,
+      presentation: "tabular",
       selection: makeSelection({ rowId: revenueId, colId: "note" }),
     });
     expect(internals.cursorManager.currentCellCursor()).toEqual({
@@ -492,12 +673,13 @@ describe("prepareGridCopyTarget", () => {
       path: root,
       rowId: cashId,
       colId: "account",
-    });
+    }, "take");
 
     expect(
-      prepareGridCopyTarget(runtime, document.createElement("div")),
+      prepareGridCopyTarget(runtime, document.createElement("div"), "tabular"),
     ).toEqual({
       path: root,
+      presentation: "tabular",
       selection: makeSelection({ rowId: cashId, colId: "account" }),
     });
   });
@@ -506,7 +688,7 @@ describe("prepareGridCopyTarget", () => {
     const runtime = makeRuntime();
 
     expect(
-      prepareGridCopyTarget(runtime, document.createElement("div")),
+      prepareGridCopyTarget(runtime, document.createElement("div"), "tabular"),
     ).toBeNull();
   });
 
@@ -519,21 +701,23 @@ describe("prepareGridCopyTarget", () => {
     internals.cursorManager.setCellRange(
       root,
       { rowId: cashId, colId: "account" },
-      { rowId: revenueId, colId: "debit" },
+      { rowId: revenueId, colId: "debit" }, "take",
     );
     internals.cursorManager.setCellRange(
       entriesPath,
       { rowId: entryId, colId: "description" },
-      { rowId: entryId, colId: "amount" },
+      { rowId: entryId, colId: "amount" }, "take",
     );
 
     const target = prepareGridCopyTarget(
       runtime,
       renderCellTarget(entriesPath, entryId, "description").content,
+        "tabular",
     );
 
     expect(target).toEqual({
       path: entriesPath,
+      presentation: "tabular",
       selection: {
         anchor: { rowId: entryId, colId: "description" },
         head: { rowId: entryId, colId: "amount" },
@@ -545,7 +729,7 @@ describe("prepareGridCopyTarget", () => {
             includeHeaders: false,
           })
         : null,
-    ).toBe("Opening balance,125");
+    ).toBe("Opening balance,125\n");
   });
 
   it("does not synthesize cell targets for row-list runtimes", () => {
@@ -555,6 +739,7 @@ describe("prepareGridCopyTarget", () => {
       prepareGridCopyTarget(
         runtime,
         renderCellTarget(root, cashId, "account").content,
+        "tabular",
       ),
     ).toBeNull();
   });

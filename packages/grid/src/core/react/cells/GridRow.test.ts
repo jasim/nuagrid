@@ -1,4 +1,7 @@
 // @vitest-environment happy-dom
+//
+// These grids render with `virtualization: false`: happy-dom has no layout,
+// so a virtualized grid (the default) would mount no data columns.
 
 import { act, createElement, Fragment, type ReactElement } from "react";
 import { createPortal } from "react-dom";
@@ -441,6 +444,7 @@ describe("GridRow portal interaction boundaries", () => {
       createElement(GridRuntimeProvider, {
         runtime,
         children: createElement(GridLevel, {
+          virtualization: false,
           path: rootPath("quotes"),
           presentation: "tabular",
         }),
@@ -532,6 +536,7 @@ describe("GridRow portal interaction boundaries", () => {
         createElement(GridRuntimeProvider, {
           runtime,
           children: createElement(GridLevel, {
+            virtualization: false,
             path: rootPath("quotes"),
             presentation: "tabular",
           }),
@@ -597,6 +602,7 @@ describe("GridRow cards presentation", () => {
       createElement(GridRuntimeProvider, {
         runtime: createQuotesRuntime(),
         children: createElement(GridLevel, {
+          virtualization: false,
           path: rootPath("quotes"),
           presentation: "cards",
         }),
@@ -622,6 +628,59 @@ describe("GridRow cards presentation", () => {
     expect(
       mounted.container.querySelectorAll('[role="gridcell"]'),
     ).toHaveLength(8);
+  });
+
+  it("draws the card title field first, then the rest in schema order", async () => {
+    // `text` is the title and last in the schema.
+    mounted = await render(
+      createElement(GridRuntimeProvider, {
+        runtime: createTitledQuotesRuntime(),
+        children: createElement(GridLevel, {
+          virtualization: false,
+          path: rootPath("quotes"),
+          presentation: "cards",
+        }),
+      }),
+    );
+
+    const firstRow = mounted.container.querySelector('[data-grid-part="row"]');
+    if (!(firstRow instanceof HTMLElement)) {
+      throw new Error("expected first row");
+    }
+    const fields = [
+      ...firstRow.querySelectorAll('[data-grid-part="row-field"]'),
+    ];
+    expect(fields.map((field) => field.getAttribute("data-col-id"))).toEqual([
+      "text",
+      "id",
+      "book_id",
+      "author_id",
+    ]);
+  });
+
+  it("draws a titled level in schema order in tabular", async () => {
+    mounted = await render(
+      createElement(GridRuntimeProvider, {
+        runtime: createTitledQuotesRuntime(),
+        children: createElement(GridLevel, {
+          virtualization: false,
+          path: rootPath("quotes"),
+          presentation: "tabular",
+        }),
+      }),
+    );
+
+    const firstRow = mounted.container.querySelector('[data-grid-part="row"]');
+    if (!(firstRow instanceof HTMLElement)) {
+      throw new Error("expected first row");
+    }
+    const cells = [...firstRow.querySelectorAll('[data-grid-part="cell"]')];
+    expect(cells.map((cell) => cell.getAttribute("data-col-id"))).toEqual([
+      "id",
+      "book_id",
+      "author_id",
+      "text",
+    ]);
   });
 
   it("renders the card title column without a field label", async () => {
@@ -656,6 +715,7 @@ describe("GridRow cards presentation", () => {
           }),
         }),
         children: createElement(GridLevel, {
+          virtualization: false,
           path: rootPath("quotes"),
           presentation: "cards",
         }),
@@ -741,6 +801,7 @@ describe("GridRow cards presentation", () => {
           }),
         }),
         children: createElement(GridLevel, {
+          virtualization: false,
           path: rootPath("quotes"),
           presentation: "cards",
         }),
@@ -775,6 +836,7 @@ describe("GridRow cards presentation", () => {
       createElement(GridRuntimeProvider, {
         runtime: createExpandableIdentifierRuntime(),
         children: createElement(GridLevel, {
+          virtualization: false,
           path: rootPath("quotes"),
           presentation: "cards",
         }),
@@ -818,6 +880,7 @@ describe("GridRow cards presentation", () => {
       createElement(GridRuntimeProvider, {
         runtime: createQuotesRuntime(),
         children: createElement(GridLevel, {
+          virtualization: false,
           path: rootPath("quotes"),
           chrome: columnPreset.chrome(),
           presentation: "cards",
@@ -839,6 +902,7 @@ describe("GridRow cards presentation", () => {
       createElement(GridRuntimeProvider, {
         runtime,
         children: createElement(GridLevel, {
+          virtualization: false,
           path: rootPath("quotes"),
           presentation: "cards",
         }),
@@ -870,6 +934,7 @@ describe("GridRow cards presentation", () => {
       createElement(GridRuntimeProvider, {
         runtime,
         children: createElement(GridLevel, {
+          virtualization: false,
           path: rootPath("quotes"),
           presentation: "cards",
         }),
@@ -914,6 +979,7 @@ describe("GridRow cards presentation", () => {
       createElement(GridRuntimeProvider, {
         runtime,
         children: createElement(GridLevel, {
+          virtualization: false,
           path: rootPath("quotes"),
           presentation: "cards",
         }),
@@ -983,6 +1049,7 @@ describe("GridRow cards presentation", () => {
       createElement(GridRuntimeProvider, {
         runtime,
         children: createElement(GridLevel, {
+          virtualization: false,
           path: rootPath("quotes"),
           presentation: "cards",
         }),
@@ -1013,6 +1080,7 @@ describe("GridRow cards presentation", () => {
       createElement(GridRuntimeProvider, {
         runtime,
         children: createElement(GridLevel, {
+          virtualization: false,
           path: rootPath("quotes"),
           presentation: "cards",
         }),
@@ -1049,6 +1117,7 @@ describe("GridRow cards presentation", () => {
       createElement(GridRuntimeProvider, {
         runtime,
         children: createElement(GridLevel, {
+          virtualization: false,
           path: rootPath("quotes"),
           presentation: "tabular",
         }),
@@ -1072,8 +1141,12 @@ describe("GridRow cards presentation", () => {
       row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     });
 
+    expect(activated).toHaveBeenCalledTimes(1);
     expect(activated).toHaveBeenCalledWith({
-      activeRow: runtime.activeRow(),
+      activeRow: expect.objectContaining({
+        row: expect.objectContaining({ id: quoteOneId }),
+        level: expect.objectContaining({ path: rootPath("quotes") }),
+      }),
       trigger: { kind: "pointer", gesture: "doubleClick" },
     });
   });
@@ -1104,6 +1177,7 @@ describe("GridRow row headers", () => {
       createElement(GridRuntimeProvider, {
         runtime,
         children: createElement(GridLevel, {
+          virtualization: false,
           path: rootPath("quotes"),
           chrome: columnPreset.chrome(),
           presentation: options.presentation ?? "tabular",
@@ -1207,6 +1281,7 @@ describe("GridRow row headers", () => {
       createElement(GridRuntimeProvider, {
         runtime,
         children: createElement(GridLevel, {
+          virtualization: false,
           path: rootPath("quotes"),
           chrome: columnPreset.chrome(),
           presentation: "tabular",
@@ -1294,10 +1369,6 @@ describe("GridRow row headers", () => {
         }),
       );
     });
-    expect(
-      runtimeInternalsFor(runtime).controllerFor(path).getState().rowSelection
-        ?.kind,
-    ).toBe("range");
     expect(runtime.level(path).selectedRowIds()).toHaveLength(2);
 
     await act(async () => {
@@ -1373,6 +1444,32 @@ describe("GridRow row headers", () => {
     expect(structuralRuntime.level(path).selectedRowIds()).toEqual([]);
   });
 
+  it("keeps a double-click on the structural control from activating the row", async () => {
+    const runtime = await renderRowHeaders("empty-selectable-cell", {
+      interaction: {
+        ...CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION,
+        activeRow: {
+          kind: "from-active-cell",
+          activation: { startsOn: ["doubleClick"] },
+        },
+      },
+    });
+    const activated = vi.fn();
+    runtime.on("rowActivated", activated);
+    const control = mounted!.container.querySelector(
+      `[data-row-id="${quoteOneId}"] [data-grid-part="row-header-control"]`,
+    );
+    if (!(control instanceof HTMLButtonElement)) {
+      throw new Error("expected structural row-header control");
+    }
+
+    await act(async () => {
+      control.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    });
+
+    expect(activated).not.toHaveBeenCalled();
+  });
+
   it("continues from a deleted structural selection and restores grid focus", async () => {
     const runtime = await renderRowHeaders("empty-selectable-cell");
     const path = rootPath("quotes");
@@ -1425,6 +1522,7 @@ describe("GridRow row headers", () => {
       createElement(GridRuntimeProvider, {
         runtime: dataRuntime,
         children: createElement(GridLevel, {
+          virtualization: false,
           path: rootPath("orders"),
           chrome: columnPreset.chrome(),
           presentation: "tabular",
@@ -1474,6 +1572,7 @@ describe("GridRow row headers", () => {
       createElement(GridRuntimeProvider, {
         runtime: structuralRuntime,
         children: createElement(GridLevel, {
+          virtualization: false,
           path: rootPath("orders"),
           chrome: columnPreset.chrome(),
           presentation: "tabular",
@@ -1549,6 +1648,7 @@ describe("GridRow row headers", () => {
       createElement(GridRuntimeProvider, {
         runtime,
         children: createElement(GridLevel, {
+          virtualization: false,
           path: ordersPath,
           chrome: columnPreset.chrome(),
           presentation: "tabular",
@@ -1632,6 +1732,7 @@ describe("GridRow row-list pointer selection", () => {
       createElement(GridRuntimeProvider, {
         runtime,
         children: createElement(GridLevel, {
+          virtualization: false,
           path,
           presentation: "tabular",
         }),

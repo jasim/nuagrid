@@ -84,7 +84,6 @@ function row(
 function displayedRows(rows: readonly LevelRow[]): DisplayedRows {
   return {
     rows,
-    rowById: new Map(rows.map((current) => [current.id, current])),
     rowIndexById: new Map(rows.map((current, index) => [current.id, index])),
   };
 }

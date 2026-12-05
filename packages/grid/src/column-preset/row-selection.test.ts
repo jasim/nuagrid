@@ -1,11 +1,21 @@
 // @vitest-environment happy-dom
+//
+// These grids render with `virtualization: false`: happy-dom has no layout,
+// so a virtualized grid (the default) would mount no data columns.
 
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { inMemoryGridDataSource } from "../core/data-sources/memory/in-memory-grid-source";
-import { createGridRuntime } from "../core/runtime/runtime";
-import { CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION } from "../core/types/interaction";
+import {
+  createGridRuntime,
+  runtimeInternalsFor,
+} from "../core/runtime/runtime";
+import {
+  CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION,
+  CELL_GRID_WITH_ROW_CLICK_ACTIVATION,
+  type GridInteractionConfig,
+} from "../core/types/interaction";
 import { makeRowId, rootPath } from "../core/types/identity";
 import type { TreeNode } from "../core/types/level-row";
 import type { GridSchema, RowHeaderColumn } from "../core/types/schema";
@@ -21,7 +31,10 @@ import { rowSelectionColumn } from "./row-selection";
 const path = rootPath("subscribers");
 const rowIds = ["s1", "s2", "s3", "s4"].map((key) => makeRowId(path, key));
 
-function createRuntime(rowHeaderColumn: RowHeaderColumn) {
+function createRuntime(
+  rowHeaderColumn: RowHeaderColumn,
+  interaction: GridInteractionConfig = CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION,
+) {
   const schema: GridSchema = {
     rootLevel: "subscribers",
     levels: {
@@ -52,7 +65,7 @@ function createRuntime(rowHeaderColumn: RowHeaderColumn) {
         },
       },
     }),
-    interaction: CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION,
+    interaction,
   });
 }
 
@@ -86,8 +99,11 @@ describe("rowSelectionColumn checkbox presses", () => {
     mounted = null;
   });
 
-  async function renderGrid(rowHeaderColumn: RowHeaderColumn) {
-    const runtime = createRuntime(rowHeaderColumn);
+  async function renderGrid(
+    rowHeaderColumn: RowHeaderColumn,
+    interaction?: GridInteractionConfig,
+  ) {
+    const runtime = createRuntime(rowHeaderColumn, interaction);
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
@@ -95,7 +111,7 @@ describe("rowSelectionColumn checkbox presses", () => {
       root.render(
         createElement(GridRuntimeProvider, {
           runtime,
-          children: createElement(GridLevel, { path, presentation: "tabular" }),
+          children: createElement(GridLevel, { virtualization: false, path, presentation: "tabular" }),
         }),
       );
     });
@@ -107,7 +123,14 @@ describe("rowSelectionColumn checkbox presses", () => {
       if (!element) throw new Error(`expected checkbox ${index}`);
       return element;
     };
-    return { runtime, checkbox };
+    const cell = (index: number, colId: string) => {
+      const element = container.querySelector(
+        `[data-row-id="${rowIds[index]}"] [data-col-id="${colId}"]`,
+      );
+      if (!element) throw new Error(`expected cell ${index}/${colId}`);
+      return element;
+    };
+    return { runtime, checkbox, cell };
   }
 
   it.each([
@@ -141,5 +164,50 @@ describe("rowSelectionColumn checkbox presses", () => {
       rowIds[2],
       rowIds[3],
     ]);
+  });
+
+  // Under a preset that activates a row on click, a checkbox click still
+  // only checks its row: it moves no cursor and activates nothing.
+  describe("under row-click activation", () => {
+    it("only checks the row", async () => {
+      const { runtime, checkbox, cell } = await renderGrid(
+        "none",
+        CELL_GRID_WITH_ROW_CLICK_ACTIVATION,
+      );
+      await press(cell(2, "email"));
+      const activated = vi.fn();
+      runtime.on("rowActivated", activated);
+
+      await press(checkbox(0));
+
+      expect(runtime.level(path).selectedRowIds()).toEqual([rowIds[0]]);
+      expect(activated).not.toHaveBeenCalled();
+      expect(runtime.activeRow()?.row.id).toBe(rowIds[2]);
+      expect(
+        runtimeInternalsFor(runtime).coordinator.getState().cellCursor,
+      ).toMatchObject({ rowId: rowIds[2], colId: "email" });
+    });
+
+    it("leaves an open editor on its row", async () => {
+      const { runtime, checkbox, cell } = await renderGrid(
+        "none",
+        CELL_GRID_WITH_ROW_CLICK_ACTIVATION,
+      );
+      await press(cell(2, "email"));
+      const coord = { rowId: rowIds[2], colId: "email" };
+      const controller = runtimeInternalsFor(runtime).controllerFor(path);
+      await act(async () => controller.startEdit(coord, "type", "Z"));
+      const activated = vi.fn();
+      runtime.on("rowActivated", activated);
+
+      await press(checkbox(0));
+
+      expect(runtime.level(path).selectedRowIds()).toEqual([rowIds[0]]);
+      expect(activated).not.toHaveBeenCalled();
+      expect(controller.getState().editing?.coord).toEqual(coord);
+      expect(
+        runtimeInternalsFor(runtime).coordinator.getState().cellCursor,
+      ).toMatchObject(coord);
+    });
   });
 });

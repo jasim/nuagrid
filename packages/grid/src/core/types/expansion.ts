@@ -1,6 +1,7 @@
-// Which rows of a level are expanded. Tree levels (`LevelSchema.tree`) and
-// levels with child levels (`LevelSchema.childLevels`) store one view per
-// path each, and both use these operations on it.
+// Which rows of a level are expanded. Tree and grouped levels
+// (`runtime/displayed-tree-expansion.ts`) and levels with child levels
+// (`LevelSchema.childLevels`) store one view per path each, and all use these
+// operations on it.
 
 import type { RowId } from "./identity";
 
@@ -18,6 +19,16 @@ export type ExpansionView = {
 /** Whether `rowId` is expanded in `expansion`. */
 export function isRowExpanded(expansion: ExpansionView, rowId: RowId): boolean {
   return expansion.defaultExpanded !== expansion.toggled.has(rowId);
+}
+
+/**
+ * The only rows `expansion` can expand, or null when any row can: under a
+ * collapsed default, a row is expanded only if it is toggled.
+ */
+export function onlyExpandableRowIds(
+  expansion: ExpansionView,
+): ReadonlySet<RowId> | null {
+  return expansion.defaultExpanded ? null : expansion.toggled;
 }
 
 /** The toggles of a view in which every row follows the default. */

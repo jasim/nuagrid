@@ -37,9 +37,10 @@
 //
 // The runtime is also the single seam through which writes flow:
 // `writeCell`, `applyChanges`, `createRow`, `removeRow`, and
-// `commitPhantomRow` look up the source for that path, capture pre-state,
-// ask the source to apply the change, and emit `mutationCommitted`.
-// All write verbs throw if the resolved source is readonly.
+// `commitPhantomRow` look up the source for that path and put the write in
+// its log (`LevelWrites`); the host hears `saved` or `failed` once the source
+// reports the answer. All write verbs throw if the resolved source is
+// readonly.
 //
 // Source lifecycle: the registry is keyed on
 // `(parentPath, parentRowKey, childLevelName)`; a row's first expansion
@@ -83,8 +84,12 @@
 
 import { capabilitiesFor, rowCanExpand } from "../types/capabilities";
 import {
+  canHoldCellCursor,
+  canHoldRowCursor,
+} from "../types/level-row-traversal";
+import {
   childPath as makeChildPath,
-  cursorEqual,
+  coordsEqual,
   decomposePath,
   kindOfRowId,
   makeLevelRowId,
@@ -117,35 +122,41 @@ import type {
 } from "../types/row-selection";
 import {
   activeRowFor,
-  makeRowRangeSelection,
-  makeRowSetSelection,
-  makeSingleRowSelection,
-  normalizeRowSelection,
+  isSelectableRow,
+  makeRowSelection,
   rowIdsInRowSelection,
-  rowSelectionContainsRow as rowSelectionHasRow,
-  rowCursorEqual,
   selectedRowsFor,
+  storedRowSelectionMode,
 } from "../types/row-selection";
 import type {
   DisplayedRows,
   DisplayedRowSequence,
   LevelRow,
+  PhantomRow,
   PhantomRowsConfig,
   TreeNode,
 } from "../types/level-row";
+import { draftAcceptsEdits } from "../types/level-row";
 import type {
   CellActionApi,
   CellActivationContext,
   CellRenderActivation,
   CellActivationTrigger,
+  ColumnSchema,
   GridSchema,
+  ParseResult,
   LevelSchema,
 } from "../types/schema";
-import { describeCellActivation, levelDefaultExpanded } from "../types/schema";
-import { treeAncestors } from "../types/tree";
+import {
+  cellActivationOf,
+  describeCellActivation,
+  levelDefaultExpanded,
+} from "../types/schema";
+import { treeAncestors, type TreeStructure } from "../types/tree";
 import {
   initialExpansion,
   isRowExpanded,
+  onlyExpandableRowIds,
   type ExpansionView,
 } from "../types/expansion";
 import {
@@ -154,7 +165,6 @@ import {
 } from "../observer-notification";
 import type {
   CellChange,
-  CreateNodeResult,
   GridDataSource,
   LevelDataSource,
   LevelSnapshot,
@@ -162,7 +172,8 @@ import type {
   RuntimeLevelDataSource,
   SourceLoadResult,
 } from "../data-sources/types";
-import type { DisplayedRowsInvalidationReason } from "../displayed-rows";
+import { hasLoaded } from "../data-sources/types";
+import { RESET, type NodesChange } from "../data-sources/nodes-change";
 import { buildSchemaTopology, type SchemaTopology } from "../schema";
 import {
   createGridController,
@@ -180,18 +191,17 @@ import {
 } from "../interaction/cursor-manager";
 import {
   planCursorContinuation,
+  survivingRowNear,
   type CursorContinuation,
   type CursorContinuationRow,
   type RowRemovalRef,
 } from "../interaction/cursor-continuation";
 import { visibleRows } from "../interaction/visible-order";
-import {
-  createPhantomChannel,
-  disposePhantomPath,
-} from "../data-sources/phantom-channel";
-import { createEmitter, type GridEmitter, type GridEvents } from "./emitter";
+import { createEmitter, type GridEvents } from "./emitter";
+import { createMailbox } from "./mailbox";
 export type GridRowActivatedEvent = GridEvents["rowActivated"];
-import type { PhantomChannel } from "../data-sources/types";
+import { createDraftRows, type DraftRows } from "./draft-rows";
+import type { SavedRow } from "./drafts";
 import {
   createSourceRegistry,
   type LevelHandle,
@@ -200,9 +210,10 @@ import {
 } from "./source-registry";
 import { createDisplayedRowsRuntime } from "./displayed-rows";
 import {
-  createTreeExpansionRuntime,
-  type TreeExpansionRuntime,
-} from "./tree-expansion";
+  createDisplayedTreeExpansionRuntime,
+  type DisplayedTreeExpansionRuntime,
+} from "./displayed-tree-expansion";
+import { dataRowsInGroup } from "../pipeline/stages/with-groups";
 import {
   createLoadedBoundaryRuntime,
   type LoadedRowsBoundaryEvent,
@@ -217,6 +228,7 @@ import {
   disposeGridLevelRuntime,
   type GridLevelRuntime,
   type GridLevelChildLevels,
+  type GridLevelGroups,
   type GridLevelTree,
 } from "./grid-level-runtime";
 import { createGridActiveRow, type GridActiveRow } from "./grid-active-row";
@@ -232,6 +244,11 @@ import {
   resolveCellSelectionRectangle,
   rowsInSelection,
 } from "../types/selection";
+import { displayedRowById } from "../types/level-row";
+import {
+  presentationColumnOrder,
+  type GridPresentation,
+} from "../types/presentation";
 
 export type RuntimeArgs = {
   /** Static levels, columns, and parent-child relationships for this runtime. */
@@ -240,8 +257,11 @@ export type RuntimeArgs = {
   readonly dataSource: GridDataSource;
   /** Chooses cell-grid or row-list behavior for the runtime's full lifetime. */
   readonly interaction?: GridInteractionConfig;
-  /** Optional draft channel. The runtime creates and owns one when omitted. */
-  readonly phantoms?: PhantomChannel;
+  /**
+   * Draft rows to start with, keyed by level path. Draft keys must be unique
+   * within a path.
+   */
+  readonly initialDrafts?: ReadonlyMap<GridPath, readonly PhantomRow[]>;
   /** Enables and configures automatic append-row drafts. */
   readonly phantomRows?: PhantomRowsConfig;
   // A host can own displayed-row edge policy for loaded windows. The runtime
@@ -274,6 +294,13 @@ export type GridRuntime = {
   /** Returns an identity-stable snapshot of current level registrations. */
   registeredLevels(): readonly GridLevelRuntime[];
   /**
+   * Whether disposing the grid now would drop something the user is waiting
+   * for or can still act on: a write queued or out, or a draft, a pending
+   * cell or a mark the user can get to. A host that can't lose edits asks
+   * before it unmounts the grid.
+   */
+  hasUnsavedWork(): boolean;
+  /**
    * Observes additions and removals in the level registry. Source state, row
    * data, selection, and ordinary expansion changes do not wake it.
    */
@@ -296,9 +323,20 @@ export type GridRuntime = {
   ): () => void;
   /** Stops notifications and releases resources. Repeated calls are safe. */
   dispose(): void;
+  /**
+   * Whether `dispose()` has run. It never throws, unlike the other reads, so
+   * an observer that runs late (a renderer's cleanup, a frame scheduled
+   * before the dispose) can check it before it reads anything else.
+   */
+  isDisposed(): boolean;
 };
 
-/** Package-private runtime surface used by the renderer and runtime controls. */
+/**
+ * Package-private runtime surface behind the public wrappers in
+ * `runtime-controls.ts`, and the runtime's own modules. The renderer
+ * (`react/`, `geometry/`, `copy/`) reads none of it: it uses the public API
+ * only, as a renderer of its own would.
+ */
 export type RuntimeKernel = {
   schema: GridSchema;
   schemaTopology: SchemaTopology;
@@ -311,7 +349,6 @@ export type RuntimeKernel = {
 
   coordinator: GridCoordinatorPublic;
   cursorManager: CursorManagerInternal;
-  phantoms: PhantomChannel;
   interaction: GridInteractionConfig;
 
   activeRowFor: (path: GridPath) => RowCursor | null;
@@ -336,14 +373,12 @@ export type RuntimeKernel = {
     rowId: RowId,
     fn: () => void,
   ) => () => void;
-  invalidateDisplayedRows: (
-    path: GridPath,
-    reason: DisplayedRowsInvalidationReason,
-  ) => void;
-  // Same-level tree rows (`LevelSchema.tree`). Every method is a no-op or
-  // empty read on a path that is not a tree level.
-  treeExpansion: Pick<
-    TreeExpansionRuntime,
+  invalidateDisplayedRows: (path: GridPath, change: NodesChange) => void;
+  // The parent rows of a level's displayed-rows tree: same-level tree rows
+  // (`LevelSchema.tree`) or the group rows of a grouped level. Every method
+  // is a no-op or empty read on a path that is neither.
+  displayedTreeExpansion: Pick<
+    DisplayedTreeExpansionRuntime,
     | "hasChildren"
     | "isExpanded"
     | "expand"
@@ -353,12 +388,10 @@ export type RuntimeKernel = {
     | "childrenOf"
   >;
   sourceStateFor: (path: GridPath) => LevelSourceState;
+  // The level's raw controller. Obtaining it throws after `dispose()`; a
+  // controller already held keeps working after `dispose()` and after its
+  // level unregisters, where the public wrapper's reads throw.
   controllerFor: (path: GridPath) => GridController;
-  cellActivationFor: (
-    path: GridPath,
-    coord: Coord,
-    trigger?: CellActivationTrigger,
-  ) => CellRenderActivation | null;
   // Schema at a given path. Works for any well-formed GridPath, even when
   // no source has yet been registered for it — the level name is decoded
   // from the path and looked up in `schemaTopology`.
@@ -366,9 +399,15 @@ export type RuntimeKernel = {
   // Child paths whose source is registered for `(parentPath, rowId)`,
   // returned in schema declaration order. "Materialized" means *source
   // registered*, not *currently expanded*: collapse leaves the source
-  // cached, and the caller (render or visible-order traversal) is
-  // responsible for filtering by expansion.
+  // cached. `shownChildLevels` adds the expansion; a collapse reads this
+  // directly for the children it hides.
   materializedChildren: (parentPath: GridPath, rowId: RowId) => GridPath[];
+  // The child levels shown under `path`'s rows, the public
+  // `childLevels.shown()`. Render, geometry and visible-order traversal all
+  // mount or walk exactly these.
+  shownChildLevels: (
+    path: GridPath,
+  ) => ReadonlyMap<RowId, readonly GridLevelRuntime[]>;
   // Whether `row` can expand into child levels: its kind can expand
   // (`rowCanExpand`) and the data source says one of its level's child levels
   // can hold rows. Every child-level expansion check reads this.
@@ -379,22 +418,17 @@ export type RuntimeKernel = {
   // `beforeExpand`). Write verbs are intentionally absent from this view.
   sourceFor: (path: GridPath) => RuntimeLevelDataSource;
 
-  // Single seam for cell writes. Resolves the source for `path`, reads the
-  // prior value, calls `applyChanges` with one change, and emits `mutationCommitted`. Throws
-  // synchronously when the source is readonly or when the path has no resolved
-  // source.
-  writeCell: (path: GridPath, coord: Coord, value: unknown) => void;
-  // Batched edit on one path. Emits one `mutationCommitted` event. The source
-  // is responsible for atomicity — partial failures are not exposed to the host.
+  // Single seam for cell writes (mutations.ts): a data row's cell is a set
+  // in the source's log, a draft's goes through `setPhantomCells`. Throws
+  // when the path has no resolved source, or when a source row is written
+  // and the source is readonly. Returns true.
+  writeCell: (path: GridPath, coord: Coord, value: unknown) => boolean;
+  // Sets cells of rows the level shows as one input: each a set, queued at
+  // the back of the log in order.
   applyChanges: (path: GridPath, changes: readonly CellChange[]) => void;
   // Runtime-owned row insertion/removal. These are the host-facing row
   // mutation verbs; the concrete source verbs are private to the runtime.
-  createRow: (
-    path: GridPath,
-    node: TreeNode,
-    atIndex?: number,
-  ) => Promise<CreateNodeResult>;
-  removeRow: (path: GridPath, rowKey: RowKey) => Promise<void>;
+  createRow: (path: GridPath, node: TreeNode) => Promise<SavedRow>;
   // Plan against the current visible tree before row mutations begin, then
   // apply once so logical focus and DOM focus continue independently of source
   // timing. The host remains responsible for deciding which rows to remove.
@@ -402,11 +436,7 @@ export type RuntimeKernel = {
     removals: readonly RowRemovalRef[],
   ) => CursorContinuation;
   applyCursorContinuation: (continuation: CursorContinuation) => void;
-  commitPhantomRow: (
-    path: GridPath,
-    rowKey: RowKey,
-    atIndex?: number,
-  ) => Promise<CreateNodeResult>;
+  commitPhantomRow: (path: GridPath, rowKey: RowKey) => Promise<SavedRow>;
   // `colId` is the landing column, already resolved by the coordinator.
   phantomBoundaryCellTarget: (
     path: GridPath,
@@ -415,21 +445,37 @@ export type RuntimeKernel = {
   phantomBoundaryRowTarget: (path: GridPath) => RowCursor | null;
   requestLoadedRowsBoundary: (event: LoadedRowsBoundaryEvent) => boolean;
 
+  // A host listener's subscription (`observe`).
   observe: <Args extends readonly unknown[]>(
+    subscribe: (observer: (...args: Args) => void) => () => void,
     listener: (...args: Args) => void,
-  ) => (...args: Args) => void;
-  on: GridEmitter["on"];
+  ) => () => void;
+  // Handles a user's or the host's intent as one step of the runtime's queue
+  // (`Mailbox.command`): the inputs it raises, such as the publish of a write
+  // it makes, are handled after it, before the call returns. Made while the
+  // runtime is busy, it waits its turn and answers `whenWaiting`.
+  command: <T>(run: () => T, whenWaiting: T) => T;
   dispose: () => void;
+  /**
+   * Whether `dispose` has been called. Observers outside the runtime that a
+   * host's renderer releases later (React's passive cleanups) check it
+   * before they read the runtime, which throws once it is disposed.
+   */
+  isDisposed: () => boolean;
+  /**
+   * Whether `level`'s registration is live: the runtime is neither disposed
+   * nor faulted and the registry still holds that registration. Never
+   * throws, so the public controller's input ports can answer false for a
+   * level that is gone, whatever ended it.
+   */
+  isLevelLive: (level: GridLevelRuntime) => boolean;
 };
 
 export type RowInteractionCommands = {
-  setRowCursor: (target: RowCursor) => void;
-  clearRowCursor: () => void;
   selectRow: (path: GridPath, rowId: RowId) => void;
   setRowSelection: (path: GridPath, selection: RowSelection) => void;
   toggleRowSelection: (path: GridPath, rowId: RowId) => void;
   extendRowSelectionTo: (path: GridPath, rowId: RowId) => void;
-  extendRowSelectionToCursor: (target: RowCursor) => void;
   clearRowSelection: (path: GridPath) => void;
 };
 
@@ -447,6 +493,7 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
   let schema: GridSchema;
   let interaction: GridInteractionConfig;
   let schemaTopology: SchemaTopology;
+  let phantoms: DraftRows;
   try {
     schema = snapshotGridSchema(args.schema);
     const configuredInteraction = args.interaction ?? CELL_EDITING_GRID;
@@ -454,12 +501,15 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     interaction = snapshotGridInteraction(configuredInteraction);
     schemaTopology = buildSchemaTopology(schema);
     assertRowHeaderInteractionCompatibility(schema, interaction);
+    phantoms = createDraftRows({
+      sourceState: (path) =>
+        sourceRegistry?.has(path) ? sourceRegistry.state(path) : undefined,
+      writes: (path) => sourceRegistry?.source(path)?.write,
+      levelName: (path) => schemaForPath(path).name,
+      post: (input) => mailbox.post(input),
+      ...(args.onObserverError ? { onObserverError: args.onObserverError } : {}),
+    });
   } catch (error) {
-    try {
-      args.phantoms?.dispose();
-    } catch (cleanupError) {
-      reportObserverError(cleanupError, args.onObserverError);
-    }
     try {
       args.dataSource.dispose();
     } catch (cleanupError) {
@@ -469,9 +519,11 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
   }
   const { dataSource } = args;
 
-  const emitter = createEmitter(args.onObserverError);
-  const phantoms =
-    args.phantoms ?? createPhantomChannel(undefined, args.onObserverError);
+  const mailbox = createMailbox((error) =>
+    reportObserverError(error, args.onObserverError),
+  );
+  // An event is an effect: its listeners hear of a step once it is done.
+  const emitter = createEmitter(args.onObserverError, mailbox.effect);
 
   // Wire initial subscriptions before any source can fire — the host
   // wants to observe the very first transitions.
@@ -484,10 +536,9 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
 
   // Child-source registry keyed by GridPath. The root path is the only
   // entry whose source comes from `dataSource.rootSource()`; every
-  // other entry comes from `dataSource.resolveChild(...)`. Render and
-  // visible-order both ask "which child paths are registered for
-  // (parent, rowId)?" through `materializedChildren`; the registry is
-  // the canonical answer.
+  // other entry comes from `dataSource.resolveChild(...)`. Which child paths
+  // are registered for (parent, rowId) is the registry's answer, read through
+  // `materializedChildren` and `shownChildLevels`.
   const phantomLifecycleSources = new Map<GridPath, LevelDataSource>();
   let sourceRegistry: SourceRegistry;
   let loadedBoundaryRuntime:
@@ -496,16 +547,29 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     config: args.phantomRows,
     getSource: sourceForPhantomLifecycle,
     schemaAt: (path) => schemaForPath(path),
-    getPhantoms: (path) => phantoms.get(path),
-    addPhantom: (path, phantom) => phantoms.add(path, phantom),
-    removePhantom: (path, rowKey) => phantoms.remove(path, rowKey),
-    setPhantomCell: (path, rowKey, colId, value) =>
-      phantoms.setCell(path, rowKey, colId, value),
-    setPhantomState: (path, rowKey, state) =>
-      phantoms.setState(path, rowKey, state),
+    drafts: phantoms,
+    locateNode: (path, rowKey) => sourceRegistry.locateNode(path, rowKey),
     commitPhantomRow: (path, rowKey) => {
       void commitPhantomRow(path, rowKey).catch(() => {});
     },
+    shownColumns: (path, row) => {
+      const editing = editOnDraft(path, row.rowKey)?.getState().editing;
+      if (!editing?.pending) return row.columns;
+      return { ...row.columns, [editing.coord.colId]: editing.pending.value };
+    },
+    isCursorOn: (path, rowKey) => {
+      const rowId = makeLevelRowId(path, "phantom", rowKey);
+      const cursor =
+        interaction.mode === "row-list"
+          ? cursorManager.currentRowCursor()
+          : cursorManager.currentCellCursor();
+      return cursor?.path === path && cursor.rowId === rowId;
+    },
+    behindQueued: mailbox.behindQueued,
+    commitOpenEdit: (path, rowKey) => commitEditOnDraft(path, rowKey),
+    moveCursorOffDraft: (path, draftKey, rowId) =>
+      moveCursorOffDraft(path, draftKey, rowId),
+    emit: (event, payload) => emitter.emit(event, payload),
   });
 
   function sourceForPhantomLifecycle(
@@ -541,18 +605,15 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     }
   }
 
-  function receiveSourceNotification(path: GridPath): void {
-    try {
-      sourceRegistry.refreshPath(path);
-    } catch (error) {
-      faultRuntime(error);
-    }
-  }
-
+  // A fault changes what every read returns (each now throws it), so it wakes
+  // every `level.data` listener once. `notifyViews` rather than `notifyView`,
+  // since `handleFor` asserts a live runtime.
   function faultRuntime(error: unknown): void {
-    if (!runtimeFault) runtimeFault = errorOf(error);
+    const first = !runtimeFault;
+    if (first) runtimeFault = errorOf(error);
     emitter.clear();
     reportObserverError(error, args.onObserverError);
+    if (first) sourceRegistry.notifyViews();
   }
 
   function assertLevelLive(path: GridPath): void {
@@ -571,6 +632,17 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     sourceRegistry.assertHandleLive(registration);
   }
 
+  // Whether a registration of a level is live: the runtime is neither
+  // disposed nor faulted, and the registry still holds this registration (a
+  // later registration of the same path is another one).
+  function isRegistrationLive(registration: LevelHandle): boolean {
+    return (
+      !shutdownRequested &&
+      !runtimeFault &&
+      sourceRegistry.entryForHandle(registration) !== undefined
+    );
+  }
+
   function runOperation<T>(operation: () => Promise<T>): Promise<T> {
     try {
       assertLive();
@@ -581,13 +653,9 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     try {
       return operation().finally(() => {
         inFlightOperations -= 1;
-        if (shutdownRequested && inFlightOperations === 0)
-          releaseRetainedResources();
       });
     } catch (error) {
       inFlightOperations -= 1;
-      if (shutdownRequested && inFlightOperations === 0)
-        releaseRetainedResources();
       return Promise.reject(error);
     }
   }
@@ -596,6 +664,8 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     rootPath: root,
     assertRuntimeLive: assertLive,
     runOperation,
+    post: mailbox.post,
+    observe: (subscribe, listener) => observe(subscribe, listener, true),
     onRefresh: (refresh) => {
       try {
         onSourceSnapshotChanged(refresh);
@@ -603,12 +673,8 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
         faultRuntime(error);
       }
     },
-    onReconcile: (handle, event) => {
-      if (!shutdownRequested)
-        emitter.emit("cellReconciled", { path: handle.path, event });
-    },
-    validateNodes: (path, nodes) =>
-      assertTreeLevelNodes(schemaForPath(path), path, nodes),
+    validateNode: (path, node) =>
+      assertTreeLevelNode(schemaForPath(path), path, node),
     onObserverError: args.onObserverError,
   });
 
@@ -618,61 +684,135 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
   // registered source, phantoms from the author-state channel, and body view
   // state. Components consume cached projections from this store; they do not
   // assemble or memoize row data in render.
-  // Tree expansion and displayed rows read each other: derivation needs the
-  // expansion view, and expansion commands need the derived tree structure.
-  // The binding is late so each can be constructed first.
-  let treeExpansion: TreeExpansionRuntime;
+  // Tree and group expansion and displayed rows read each other: derivation
+  // needs the expansion view, and expansion commands need the derived tree
+  // structure. The binding is late so each can be constructed first.
+  let displayedTreeExpansion: DisplayedTreeExpansionRuntime;
   const displayedRowsRuntime = createDisplayedRowsRuntime({
     phantoms,
     assertLive,
     sourceState: sourceRegistry.state,
     schemaAt: schemaForPath,
-    viewStateAt: (path) => treeExpansion.viewState(path),
-    beforeNotify: reconcileRowSelection,
+    viewStateAt: (path) => displayedTreeExpansion.viewState(path),
+    // The cursor passes, in order: the group rule, which opens groups and
+    // returns true to have the rows derived again; then editors off the
+    // display close; then the removed-row and hidden-row landings.
+    beforeNotify: (path, previous, viewChanged) => {
+      if (
+        interactionRuntime &&
+        !shutdownRequested &&
+        !viewChanged &&
+        keepCursorRowInOpenGroups(path, previous.tree)
+      ) {
+        return true;
+      }
+      cursorManager.pruneRowSelection(path);
+      lastDisplayed.set(path, previous.displayedRows);
+      try {
+        closeEditorsOffDisplay();
+      } finally {
+        lastDisplayed.delete(path);
+      }
+      if (!interactionRuntime || shutdownRequested) return false;
+      followSavedDrafts(path);
+      keepCursorOffRemovedRows(path, previous.displayedRows);
+      keepCursorInDisplayedTree(path);
+      return false;
+    },
+    // Expansion changes are reported once the rows, the cursor and the
+    // store's subscribers show them.
+    afterInvalidate: (path) => displayedTreeExpansion.announcePending(path),
     onFault: faultRuntime,
     onObserverError: args.onObserverError,
   });
-  treeExpansion = createTreeExpansionRuntime({
+  displayedTreeExpansion = createDisplayedTreeExpansionRuntime({
     schemaAt: schemaForPath,
-    treeStructure: displayedRowsRuntime.tree,
-    invalidate: (path) => invalidateDisplayedRows(path, { type: "view" }),
-    afterChange: (path) => keepCursorInDisplayedTree(path),
+    structure: displayedRowsRuntime.tree,
+    keptOutOfView: (path, rowKey) => rowRemovedByGrid(path, rowKey),
+    invalidate: (path) => displayedRowsRuntime.invalidate(path, RESET),
     announce: (path, changes) => {
-      if (shutdownRequested) return;
-      for (const change of changes) {
-        emitter.emit("treeExpansionChanged", { path, ...change });
-      }
+      const event = isTreeLevel(path)
+        ? "treeExpansionChanged"
+        : "groupExpansionChanged";
+      for (const change of changes) emitter.emit(event, { path, ...change });
     },
     onObserverError: args.onObserverError,
   });
   const mutations = createMutationRuntime({
     assertLive,
     source: sourceRegistry.source,
-    sourceSnapshot: (path) => sourceRegistry.state(path).snapshot,
+    locateNode: sourceRegistry.locateNode,
     isWritable: sourceRegistry.isWritable,
-    displayedRows: displayedRowsRuntime.rows,
+    draftHoldsKey: phantomLifecycle.draftHoldsKey,
+    holdsRow: displayedRowsRuntime.holdsRow,
+    offDisplay: (path, rowId) =>
+      offDisplayEdit?.path === path && offDisplayEdit.rowId === rowId
+        ? offDisplayEdit.row
+        : undefined,
+    savedKeyOf: (path, draftKey) => savedDraftKeys.get(path)?.get(draftKey),
     schemaAt: schemaForPath,
-    setDraftCell: (path, rowKey, colId, value) =>
-      phantomLifecycle.setPhantomCell(path, rowKey, colId, value),
-    emit: emitter.emit,
-    fault: faultRuntime,
-    isDisposed: () => shutdownRequested,
+    setDraftCells: phantomLifecycle.setPhantomCells,
+    hasDraft: (path, rowKey) => phantoms.has(path, rowKey),
   });
   const drafts = createDraftRuntime({
-    phantoms,
+    drafts: phantoms,
     source: sourceRegistry.source,
-    sourceState: sourceRegistry.state,
     schemaAt: schemaForPath,
-    isRegistered: sourceRegistry.has,
     assertLevelLive,
     runOperation,
-    createRow: mutations.createRow,
-    setLifecycleCell: (path, rowKey, colId, value) =>
-      phantomLifecycle.setPhantomCell(path, rowKey, colId, value),
+    setDraftCells: phantomLifecycle.setPhantomCells,
     isBlank: phantomLifecycle.isBlankDraft,
-    emit: emitter.emit,
-    isDisposed: () => shutdownRequested,
+    addDraft: phantomLifecycle.addDraft,
+    commitOpenEdit: commitEditOnDraft,
+    behindQueued: mailbox.behindQueued,
   });
+
+  // An edit being committed for a row that left the view (`editFate`), with
+  // the row's last shown values.
+  let offDisplayEdit: {
+    readonly path: GridPath;
+    readonly rowId: RowId;
+    readonly row: Readonly<Record<string, unknown>>;
+  } | null = null;
+  // The saved key of each draft whose insert was answered, by level, so the
+  // cursor and an edit on the draft follow it to the saved row.
+  const savedDraftKeys = new Map<GridPath, Map<RowKey, RowKey>>();
+  // A rename, and what the host is told about writes (`saved`, `failed`), are
+  // inputs, handled in turn with the publishes around them: a listener that
+  // writes from `saved` sees its write handled after the change that told it.
+  const offRenames =
+    dataSource.onRename?.((path, from, to) =>
+      mailbox.post(() => {
+        let keys = savedDraftKeys.get(path);
+        if (!keys) savedDraftKeys.set(path, (keys = new Map()));
+        keys.set(from, to);
+      }),
+    ) ?? (() => {});
+  const offWrites =
+    dataSource.onWrite?.((event) => mailbox.post(() => {
+      if (shutdownRequested) return;
+      if (event.kind === "saved") {
+        if (event.op.kind === "insert" && event.node && event.draftKey !== undefined) {
+          let keys = savedDraftKeys.get(event.path);
+          if (!keys) savedDraftKeys.set(event.path, (keys = new Map()));
+          keys.set(event.draftKey, event.node.rowKey);
+        }
+        emitter.emit("saved", {
+          path: event.path,
+          op: event.op,
+          ...("value" in event ? { value: event.value } : {}),
+          ...(event.node ? { node: event.node } : {}),
+          ...(event.draftKey !== undefined ? { draftKey: event.draftKey } : {}),
+        });
+      } else {
+        emitter.emit("failed", {
+          path: event.path,
+          op: event.op,
+          mark: event.mark,
+          reason: event.reason,
+        });
+      }
+    })) ?? (() => {});
 
   // Lazy controllers. Identity-stable per path for the runtime's
   // lifetime; collapsing/re-expanding does not recreate them.
@@ -684,41 +824,45 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
   // lifetime — no invalidation needed.
   const schemaCache = new Map<GridPath, LevelSchema>();
   const levelsByPath = new Map<GridPath, GridLevelRuntime>();
-  let registeredLevelSnapshot: readonly GridLevelRuntime[] | null = null;
+  // Each level's own liveness test (`isRegistrationLive` on its
+  // registration), for `isLevelLive`.
+  const levelLiveness = new WeakMap<GridLevelRuntime, () => boolean>();
+  // The levels of the registry's path snapshot, kept while it keeps its
+  // identity.
+  let registeredLevelSnapshot: {
+    readonly paths: readonly GridPath[];
+    readonly levels: readonly GridLevelRuntime[];
+  } | null = null;
   let rowOperationsController: RowOperationsController | null = null;
 
   // useSyncExternalStore-style subscribers fired on every registry-key
-  // change. Consumers re-read the path-derived view they need, commonly
-  // `materializedChildren`, on the next tick.
+  // change. Consumers re-read the path-derived view they need on the next
+  // tick.
   const registryListeners = createObserverList<[]>(args.onObserverError);
-  let registeredPathSnapshot: readonly GridPath[] | null = null;
 
+  // The registry's own identity-stable snapshot.
   function registeredPaths(): readonly GridPath[] {
     assertLive();
-    if (!registeredPathSnapshot) {
-      registeredPathSnapshot = Object.freeze(sourceRegistry.paths());
-    }
-    return registeredPathSnapshot;
+    return sourceRegistry.paths();
   }
 
   function registeredLevels(): readonly GridLevelRuntime[] {
     assertLive();
-    if (registeredLevelSnapshot) return registeredLevelSnapshot;
-    const next = Object.freeze(
-      sourceRegistry.paths().map((path) => levelRuntimeFor(path)),
-    );
-    registeredLevelSnapshot = next;
-    return next;
+    const paths = sourceRegistry.paths();
+    if (registeredLevelSnapshot?.paths === paths) {
+      return registeredLevelSnapshot.levels;
+    }
+    const levels = Object.freeze(paths.map((path) => levelRuntimeFor(path)));
+    registeredLevelSnapshot = { paths, levels };
+    return levels;
   }
 
   function subscribeRegistry(fn: () => void): () => void {
     assertLive();
-    return registryListeners.subscribe(fn);
+    return observe(registryListeners.subscribe, fn);
   }
 
   function notifyRegistryChanged(): void {
-    registeredPathSnapshot = null;
-    registeredLevelSnapshot = null;
     if (!shutdownRequested) registryListeners.notify();
   }
 
@@ -729,15 +873,27 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
       : decomp.edges[decomp.edges.length - 1].levelName;
   }
 
+  // A "cells" change keeps the level's rows: their keys, order and count, and
+  // the rest of the snapshot (`SourceRefresh.change`). The steps that follow rows
+  // entering or leaving, the row count, or a new filter have nothing to do,
+  // and the displayed rows are patched. Child levels still follow the
+  // replaced rows (`GridDataSource.canHaveChildRows`), and child levels that
+  // failed to register are tried again, as on every snapshot.
   function onSourceSnapshotChanged(refresh: SourceRefresh): void {
-    const { handle, state, statusChanged } = refresh;
+    const { handle, state, statusChanged, change } = refresh;
     const path = handle.path;
-    releaseRowsThatLeft(path, state.snapshot.nodes);
-    if (shutdownRequested) return;
-    phantomLifecycle.reconcileBlankAppendPhantoms(path);
-    phantomLifecycle.ensureBlankForEmptyPath(path);
-    const treeChanges = treeExpansion.reconcileSnapshot(path, state.snapshot);
-    invalidateDisplayedRows(path, { type: "source" });
+    const cells = change.kind === "cells";
+    if (!cells) releaseRowsThatLeft(path);
+    if (!cells) {
+      phantomLifecycle.reconcileBlankAppendPhantoms(path);
+      phantomLifecycle.ensureBlankForEmptyPath(path);
+    }
+    if (!cells) displayedTreeExpansion.reconcileSnapshot(path, state);
+    phantoms.sourceChanged(path);
+    displayedRowsRuntime.invalidate(path, change);
+    // Once the displayed rows show the snapshot, so a cursor on a draft can
+    // follow it to the row that takes its key.
+    if (!cells) phantomLifecycle.reconcileDraftKeysWithLoadedRows(path);
     releaseRowsThatNoLongerExpand(path);
     for (const error of registerExpandedChildSources(
       path,
@@ -746,7 +902,6 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     )) {
       reportObserverError(error, args.onObserverError);
     }
-    treeExpansion.announceSnapshotChanges(path, treeChanges);
     resolvePendingLoadedRowsBoundary(path);
     if (statusChanged) {
       emitter.emit("levelStatusChanged", {
@@ -801,13 +956,13 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
   });
 
   // Eagerly install the root so initial reads (snapshotFor,
-  // displayedRowsFor) do not race the first expansion. Root sources
+  // displayedRowsRuntime.rows) do not race the first expansion. Root sources
   // never come from `resolveChild`, so a separate code path here keeps
   // `ensureChildSources` focused on the child-path case.
   {
     try {
       sourceRegistry.register(root, () => dataSource.rootSource());
-      phantomLifecycle.ensureBlankForEmptyPath(root);
+      phantomLifecycle.levelRegistered(root);
       levelRuntimeFor(root);
       notifyRegistryChanged();
     } catch (error) {
@@ -838,7 +993,7 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
           dataSource.resolveChild(parentPath, parentRowKey, childLevelName),
         );
         addedPaths.push(childPath);
-        phantomLifecycle.ensureBlankForEmptyPath(childPath);
+        phantomLifecycle.levelRegistered(childPath);
         levelRuntimeFor(childPath);
         bumped = true;
       }
@@ -873,7 +1028,18 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     after: ExpansionView,
   ): unknown[] {
     const errors: unknown[] = [];
-    for (const row of displayedRowsFor(path).rows) {
+    if (schemaForPath(path).childLevels.length === 0) return errors;
+    const displayed = displayedRowsRuntime.rows(path);
+    // When `after` can expand only some rows, those are tried, in displayed
+    // order, as every row is otherwise.
+    const expandable = onlyExpandableRowIds(after);
+    const candidates = !expandable
+      ? displayed.rows
+      : Array.from(expandable, (rowId) => displayed.rowIndexById.get(rowId))
+          .filter((index) => index !== undefined)
+          .sort((a, b) => a - b)
+          .map((index) => displayed.rows[index]);
+    for (const row of candidates) {
       if (!isRowExpanded(after, row.id)) continue;
       if (isRowExpanded(before, row.id)) continue;
       if (!rowExpandsIntoChildLevels(path, row)) continue;
@@ -900,7 +1066,7 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
   // collapsed, even under a level that starts expanded, and so does a row
   // that is not displayed. Both public `isExpanded` ports answer from here.
   function isChildLevelExpanded(path: GridPath, rowId: RowId): boolean {
-    const row = displayedRowsFor(path).rowById.get(rowId);
+    const row = displayedRowById(displayedRowsRuntime.rows(path), rowId);
     return (
       row !== undefined &&
       rowExpandsIntoChildLevels(path, row) &&
@@ -921,6 +1087,26 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     return s;
   }
 
+  // A level's columns by id. Cell renders look a column up for every cell
+  // drawn (`cellActivationFor`), and a scan of a 1,000-column level was the
+  // largest grid function on a sideways scroll (r3-finish, T4).
+  const columnIndexes = new WeakMap<
+    LevelSchema,
+    ReadonlyMap<ColId, LevelSchema["columns"][number]>
+  >();
+  function columnOf(
+    path: GridPath,
+    colId: ColId,
+  ): LevelSchema["columns"][number] | undefined {
+    const schema = schemaForPath(path);
+    let index = columnIndexes.get(schema);
+    if (!index) {
+      index = new Map(schema.columns.map((c) => [c.id, c]));
+      columnIndexes.set(schema, index);
+    }
+    return index.get(colId);
+  }
+
   function materializedChildren(
     parentPath: GridPath,
     rowId: RowId,
@@ -938,63 +1124,76 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     return out;
   }
 
-  // Snapshot read for code that needs full rows and lookup maps. Interaction
-  // and navigation read it imperatively; multi-row React consumers subscribe
-  // through `subscribeDisplayedRows`. Body rendering uses the sequence surface
-  // below because it must not wake on cell-content edits.
-  function displayedRowsFor(path: GridPath): DisplayedRows {
-    return displayedRowsRuntime.rows(path);
-  }
-
-  // React body read: row refs only. The body uses this to mount stable row
-  // shells; cell content stays behind `displayedRowFor` so a cell edit is local
-  // to the affected row subscriber.
-  function displayedRowSequenceFor(path: GridPath): DisplayedRowSequence {
-    return displayedRowsRuntime.sequence(path);
-  }
-
-  function displayedRowFor(path: GridPath, rowId: RowId): LevelRow | undefined {
-    return displayedRowsRuntime.row(path, rowId);
-  }
-
-  function subscribeDisplayedRowSequence(
-    path: GridPath,
-    fn: () => void,
-  ): () => void {
-    return displayedRowsRuntime.subscribeSequence(path, fn);
-  }
-
-  function subscribeDisplayedRow(
-    path: GridPath,
-    rowId: RowId,
-    fn: () => void,
-  ): () => void {
-    return displayedRowsRuntime.subscribeRow(path, rowId, fn);
-  }
-
-  function invalidateDisplayedRows(
-    path: GridPath,
-    reason: DisplayedRowsInvalidationReason,
-  ): void {
-    displayedRowsRuntime.invalidate(path, reason);
-  }
-
-  function reconcileRowSelection(path: GridPath): void {
-    const selectedRows = interaction.selectedRows;
-    if (
-      selectedRows.kind !== "enabled" ||
-      selectedRows.sync.kind !== "independent"
-    ) {
-      return;
+  // The child levels shown under `path`'s rows: each displayed row that is
+  // expanded and has registered child levels, mapped to those levels in
+  // schema order. A level whose rows start collapsed reads only its toggled
+  // rows; one whose rows start expanded reads every row. The map keeps its
+  // identity while its contents stay the same, so a renderer can use it as a
+  // store snapshot.
+  //
+  // It reads which rows are displayed and in what order, never their
+  // contents, so it is keyed on the row sequence: a cell write keeps the
+  // sequence and is a cache hit.
+  const shownChildLevelsCache = new Map<
+    GridPath,
+    {
+      readonly expansion: ExpansionView;
+      readonly sequence: DisplayedRowSequence;
+      readonly children: number;
+      readonly shown: ReadonlyMap<RowId, readonly GridLevelRuntime[]>;
     }
-    const controller = controllerCursorPortFor(path);
-    const current = controller.getState().rowSelection;
-    const next = normalizeRowSelection(
-      current,
-      displayedRowsFor(path),
-      selectedRows.mode,
-    );
-    if (next !== current) cursorManager.setRowSelection(path, next);
+  >();
+
+  function shownChildLevels(
+    path: GridPath,
+  ): ReadonlyMap<RowId, readonly GridLevelRuntime[]> {
+    const expansion = coordinator.expansionAt(path);
+    const sequence = displayedRowsRuntime.sequence(path);
+    const children = sourceRegistry.childMembershipVersion(path);
+    const cached = shownChildLevelsCache.get(path);
+    if (
+      cached?.expansion === expansion &&
+      cached.sequence === sequence &&
+      cached.children === children
+    ) {
+      return cached.shown;
+    }
+    // The displayed rows of the same derivation as `sequence`: their index
+    // answers which rows the sequence holds.
+    const displayed = displayedRowsRuntime.rows(path);
+    const next = new Map<RowId, readonly GridLevelRuntime[]>();
+    const candidates: Iterable<RowId> = expansion.defaultExpanded
+      ? sequence.rows.map((row) => row.id)
+      : expansion.toggled;
+    for (const rowId of candidates) {
+      if (!displayed.rowIndexById.has(rowId)) continue;
+      if (!isRowExpanded(expansion, rowId)) continue;
+      const children = materializedChildren(path, rowId);
+      if (children.length === 0) continue;
+      next.set(rowId, Object.freeze(children.map(levelRuntimeFor)));
+    }
+    const shown =
+      cached && sameShownChildLevels(cached.shown, next) ? cached.shown : next;
+    shownChildLevelsCache.set(path, { expansion, sequence, children, shown });
+    return shown;
+  }
+
+  function sameShownChildLevels(
+    a: ReadonlyMap<RowId, readonly GridLevelRuntime[]>,
+    b: ReadonlyMap<RowId, readonly GridLevelRuntime[]>,
+  ): boolean {
+    if (a.size !== b.size) return false;
+    for (const [rowId, levels] of b) {
+      const before = a.get(rowId);
+      if (
+        !before ||
+        before.length !== levels.length ||
+        before.some((level, i) => level !== levels[i])
+      ) {
+        return false;
+      }
+    }
+    return true;
   }
 
   function requestLoadedRowsBoundary(event: LoadedRowsBoundaryEvent): boolean {
@@ -1010,8 +1209,26 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     return sourceRegistry.view(sourceRegistry.handleFor(path));
   }
 
-  const requireWritable = mutations.requireWritable;
   const writeCell = mutations.writeCell;
+  const writeCells = mutations.writeCells;
+
+  // Whether the user can edit a cell: open its editor, clear it, or have a
+  // paste or a fanned-out edit write it. The source must be writable now, the
+  // row must have somewhere to write, a draft must take edits
+  // (`draftAcceptsEdits`), and the column must have an editor. Programmatic
+  // `writeCell` does not ask the column; `mutations` rejects the rest loudly.
+  function isCellEditable(
+    path: GridPath,
+    row: LevelRow,
+    column: ColumnSchema,
+  ): boolean {
+    return (
+      sourceRegistry.isWritable(path) &&
+      capabilitiesFor(row.kind).writeTo !== null &&
+      (row.kind !== "phantom" || draftAcceptsEdits(row.source.state)) &&
+      column.edit !== undefined
+    );
+  }
 
   // If the user has selected multiple cells (of the same column, across many rows),
   // then a change made to a single cell inside it, is expected to replace the values
@@ -1021,12 +1238,24 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
   // to just select all of them, and make a single change and have it fan-out.
   //
   // This function does that; the existing public `writeCell` deliberately does not fan-out.
+  //
+  // `editedCellUnchanged` (owner ruling 28(c)): the edit committed the value
+  // its cell held when it opened (`sameCellValue`). That cell is not written,
+  // so a host write made while the editor was open stays. A fill still writes
+  // the range's other cells: committing an untouched editor inside a
+  // single-column range is how the user copies the cell's value down the
+  // range. Known overlap with 28(a): a user who retypes exactly the start
+  // value after a host write also writes nothing, and the host's value stays.
   function writeCellOrSelectedColumnCells(
     path: GridPath,
     coord: Coord,
     value: unknown,
+    editedCellUnchanged: boolean,
   ): void {
     const selection = controllerCursorPortFor(path).getState().cellSelection;
+    const writeOne = () => {
+      if (!editedCellUnchanged) writeCell(path, coord, value);
+    };
 
     // No selection, just a single cell; or selection exist, but they span multiple
     // columns. In both cases, do the regular single cell update.
@@ -1035,65 +1264,61 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
       selection.anchor.colId !== selection.head.colId ||
       selection.anchor.colId !== coord.colId
     ) {
-      writeCell(path, coord, value);
+      writeOne();
       return;
     }
 
-    const displayed = displayedRowsFor(path);
+    const displayed = displayedRowsRuntime.rows(path);
     const selectedRowIds = rowsInSelection(selection, displayed);
     if (selectedRowIds.length <= 1 || !selectedRowIds.includes(coord.rowId)) {
-      writeCell(path, coord, value);
+      writeOne();
       return;
     }
 
-    requireWritable(path);
-
-    // Keep source-backed data rows in one batched mutation event, while phantom
-    // rows stay in the local phantom channel and do not emit mutationCommitted.
-    const changes: CellChange[] = [];
-    for (const rowId of selectedRowIds) {
-      const row = displayed.rowById.get(rowId);
-      if (!row || !capabilitiesFor(row.kind).editable) continue;
-
-      if (row.kind === "data") {
-        changes.push({
-          rowKey: rowKeyOfRowId(rowId),
-          colId: coord.colId,
-          value,
-        });
-        continue;
-      }
-
-      if (row.kind === "phantom") {
-        const phantomKey = phantomKeyFromDisplayedRowId(rowId);
-        if (!phantomKey) continue;
-        phantomLifecycle.setPhantomCell(path, phantomKey, coord.colId, value);
-      }
-    }
-
-    if (changes.length > 0) applyChanges(path, changes);
+    // Every selected cell the user can edit takes the value. When none can,
+    // the list is empty and `writeCells` still rejects a source that has
+    // stopped being writable, as `writeCell` does.
+    const column = schemaForPath(path).columns.find(
+      (candidate) => candidate.id === coord.colId,
+    );
+    const cells = selectedRowIds.flatMap((rowId) => {
+      if (editedCellUnchanged && rowId === coord.rowId) return [];
+      const row = displayedRowById(displayed, rowId);
+      return row && column && isCellEditable(path, row, column)
+        ? [{ coord: { rowId, colId: coord.colId }, value }]
+        : [];
+    });
+    if (editedCellUnchanged && cells.length === 0) return;
+    writeCells(path, cells);
   }
 
   // Writes a block of text, such as cells pasted from a spreadsheet, into the
   // cells at and after the top-left of the selected range, or the active cell
-  // when nothing is selected. When the selected range is a whole multiple of
+  // when nothing is selected. The block's fields go across the columns in
+  // `presentation`'s order, the order the user sees and Tab walks: in cards
+  // the title field is drawn first, so a block pasted on it goes on into the
+  // field drawn after it. When the selected range is a whole multiple of
   // the block in both directions, the block repeats to fill the range, so one
   // pasted value fills every selected cell. Each text goes through the
-  // column's `edit.parseText`. Cells that cannot be edited are skipped
-  // without shifting the rest of the block, and data-row changes are sent
-  // as one batch.
+  // column's `edit.parseText`. Cells that cannot be edited, including the
+  // cells of a draft that is saving, and cells whose text the column cannot
+  // parse are skipped without shifting the rest of the block, and data-row
+  // changes are sent as one batch.
   function pasteCells(
     path: GridPath,
     block: readonly (readonly string[])[],
+    presentation: GridPresentation,
   ): void {
     if (interaction.mode !== "cell-grid") return;
-    if (!sourceRegistry.isWritable(path)) return;
     const blockHeight = block.length;
     const blockWidth = Math.max(0, ...block.map((line) => line.length));
     if (blockHeight === 0 || blockWidth === 0) return;
 
-    const displayed = displayedRowsFor(path);
-    const columns = schemaForPath(path).columns;
+    const displayed = displayedRowsRuntime.rows(path);
+    const columns = presentationColumnOrder(
+      schemaForPath(path).columns,
+      presentation,
+    );
     const selection = controllerCursorPortFor(path).getState().cellSelection;
     const range = selection
       ? resolveCellSelectionRectangle(selection, displayed, columns)
@@ -1104,11 +1329,11 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     const originColId =
       range?.columns[0]?.id ?? (cursor?.path === path ? cursor.colId : null);
     if (originRowId === null || originColId === null) return;
-    const firstRow = displayed.rows.findIndex((row) => row.id === originRowId);
+    const firstRow = displayed.rowIndexById.get(originRowId);
     const firstColumn = columns.findIndex(
       (column) => column.id === originColId,
     );
-    if (firstRow < 0 || firstColumn < 0) return;
+    if (firstRow === undefined || firstColumn < 0) return;
 
     const fillsRange =
       range !== null &&
@@ -1117,51 +1342,50 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     const height = fillsRange ? range.rows.length : blockHeight;
     const width = fillsRange ? range.columns.length : blockWidth;
 
-    const changes: CellChange[] = [];
+    const cells: { coord: Coord; value: unknown }[] = [];
     for (let r = 0; r < height; r++) {
       const row = displayed.rows[firstRow + r];
       if (!row) break;
-      if (!capabilitiesFor(row.kind).editable) continue;
       for (let c = 0; c < width; c++) {
         const column = columns[firstColumn + c];
         if (!column) break;
         const text = block[r % blockHeight][c % blockWidth];
-        if (text === undefined || !column.edit) continue;
-        const value = column.edit.parseText
+        if (text === undefined || !isCellEditable(path, row, column)) continue;
+        const parsed: ParseResult = column.edit?.parseText
           ? column.edit.parseText(text, { row, column, path })
-          : text;
-        if (row.kind === "data") {
-          changes.push({
-            rowKey: rowKeyOfRowId(row.id),
-            colId: column.id,
-            value,
-          });
-          continue;
-        }
-        if (row.kind === "phantom") {
-          const phantomKey = phantomKeyFromDisplayedRowId(row.id);
-          if (phantomKey) {
-            phantomLifecycle.setPhantomCell(path, phantomKey, column.id, value);
-          }
-        }
+          : { ok: true, value: text };
+        if (!parsed.ok) continue;
+        cells.push({
+          coord: { rowId: row.id, colId: column.id },
+          value: parsed.value,
+        });
       }
     }
-    if (changes.length > 0) applyChanges(path, changes);
+    if (cells.length > 0) writeCells(path, cells);
   }
 
   const commitPhantomRow = drafts.commit;
 
   const applyChanges = mutations.applyChanges;
   const createRow = mutations.createRow;
-  const removeRow = mutations.removeRow;
 
   const cursorManager = createCursorManager({
     interaction,
     coordinator,
     controllerCursorPortFor: (path) => controllerCursorPortFor(path),
-    displayedRowsFor,
-    onCellCursorChanging: phantomLifecycle.onCellCursorChanging,
-    onRowCursorChanging: phantomLifecycle.onRowCursorChanging,
+    existingControllerCursorPortFor: (path) =>
+      interactionRuntime.existingController(path),
+    displayedRowsFor: displayedRowsRuntime.rows,
+    isRegistered: sourceRegistry.has,
+    // The one place a cursor move ends an open edit it leaves: the edit is
+    // saved with the value its editor last reported, then a draft the cursor
+    // left is saved or dropped.
+    leaveCell: (previous, next) => {
+      commitEditsAwayFrom(next);
+      phantomLifecycle.leaveDraft(previous, next);
+    },
+    leaveRow: phantomLifecycle.leaveDraft,
+    behindQueued: mailbox.behindQueued,
   });
   interactionRuntime = createInteractionRuntime({
     coordinator,
@@ -1173,12 +1397,12 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     assertLive,
     sourceState: sourceRegistry.state,
     sourceExists: sourceRegistry.has,
-    displayedRows: displayedRowsFor,
+    displayedRows: displayedRowsRuntime.rows,
     schemaAt: schemaForPath,
     load: args.onLoadedRowsBoundary,
     moveCell: (target, extend) => {
-      if (extend) cursorManager.extendCellSelectionTo(target);
-      else cursorManager.moveCellCursorTo(target);
+      if (extend) cursorManager.extendCellSelectionTo(target, "take");
+      else cursorManager.moveCellCursorTo(target, "take");
     },
     revealCell: (target) =>
       controllerCursorPortFor(target.path).revealCell({
@@ -1186,8 +1410,8 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
         colId: target.colId,
       }),
     moveRow: (target, extend) => {
-      if (extend) cursorManager.extendRowSelectionToCursor(target);
-      else cursorManager.moveRowCursorTo(target);
+      if (extend) cursorManager.extendRowSelectionToCursor(target, "take");
+      else cursorManager.moveRowCursorTo(target, "take");
     },
     revealRow: (target) =>
       controllerCursorPortFor(target.path).revealRow(target.rowId),
@@ -1202,6 +1426,9 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     ) {
       cursorRevision += 1;
     }
+    // A child-level collapse hides the levels under the row without changing
+    // any displayed rows.
+    if (state.expansion !== previous.expansion) closeEditorsOffDisplay();
   });
 
   function cursorContinuationRows(
@@ -1212,16 +1439,15 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
         "GridRuntime: cursor continuation requested before runtime construction completed.",
       );
     }
-    return Array.from(visibleRows(runtimeRef, coordinator, root)).map(
+    return Array.from(visibleRows(runtimeRef, root)).map(
       ({ path, rowId }) => {
-        const row = displayedRowFor(path, rowId);
-        const rowCapabilities = row ? capabilitiesFor(row.kind) : null;
+        const displayed = displayedRowsRuntime.rows(path);
         return {
           path,
           rowId,
           survivesRemoval: rowSurvivesRemoval(path, rowId, removalsByPath),
-          cellFocusable: rowCapabilities?.focusable ?? false,
-          rowSelectable: row?.rowSelectable ?? false,
+          cellFocusable: canHoldCellCursor(displayed, rowId, capabilitiesFor),
+          rowCursor: canHoldRowCursor(displayed, rowId, capabilitiesFor),
           colIds: schemaForPath(path).columns.map((column) => column.id),
         };
       },
@@ -1283,13 +1509,8 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
           "GridRuntime.applyCursorContinuation: cell landing requires cell-grid interaction.",
         );
       }
-      const alreadyThere = cursorEqual(
-        cursorManager.currentCellCursor(),
-        continuation.target,
-      );
-      cursorManager.applyCellCursor(continuation.target);
+      cursorManager.landCellCursor(continuation.target, "take");
       const controller = controllerCursorPortFor(continuation.target.path);
-      if (alreadyThere) controller.queueEffect({ type: "focusContainer" });
       controller.revealCell({
         rowId: continuation.target.rowId,
         colId: continuation.target.colId,
@@ -1302,13 +1523,8 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
           "GridRuntime.applyCursorContinuation: row landing requires row-list interaction.",
         );
       }
-      const alreadyThere = rowCursorEqual(
-        cursorManager.currentRowCursor(),
-        continuation.target,
-      );
-      cursorManager.applyRowCursor(continuation.target);
+      cursorManager.applyRowCursor(continuation.target, "take");
       const controller = controllerCursorPortFor(continuation.target.path);
-      if (alreadyThere) controller.queueEffect({ type: "focusContainer" });
       controller.revealRow(continuation.target.rowId);
       return;
     }
@@ -1331,22 +1547,39 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     const controller = createGridController({
       path,
       interaction,
-      getDisplayed: () => displayedRowsFor(path),
+      getDisplayed: () => displayedRowsRuntime.rows(path),
       getSchema: () => schemaForPath(path).columns,
-      // Keep this lazy for the controller's lifetime. An identity error can
-      // disable writes after the controller is created, and a later valid
-      // refresh can restore them; the next primary action must see that state.
-      isWritable: () => sourceRegistry.isWritable(path),
+      // Asked at each primary action, not once: an identity error can disable
+      // writes after the controller is created, and a later valid refresh can
+      // restore them; the next primary action must see that state.
+      isCellEditable: (row, column) => isCellEditable(path, row, column),
+      getRowHeaderColumn: () => schemaForPath(path).rowHeaderColumn,
       onNavigateCell: (intent, presentation) => {
         coordinator.navigateCell(path, intent, presentation);
+      },
+      onSelectRows: (intent) => {
+        coordinator.selectRows(path, intent);
       },
       onNavigateRow: (intent) => {
         coordinator.navigateRow(path, intent);
       },
       clearCellRange: (path) => cursorManager.clearCellRange(path),
       clearRowSelection: (path) => cursorManager.clearRowSelection(path),
-      writeValue: (coord, newValue) => {
-        writeCellOrSelectedColumnCells(path, coord, newValue);
+      // Every edit close (the routes and the close-before-write order are
+      // `closeEditAndWrite`'s, controller.ts) and the Delete key's clear
+      // write here. A write that throws is reported, not thrown out of the
+      // key press, and a change that closed the edit still completes.
+      writeValue: (coord, newValue, editedCellUnchanged) => {
+        try {
+          writeCellOrSelectedColumnCells(
+            path,
+            coord,
+            newValue,
+            editedCellUnchanged,
+          );
+        } catch (error) {
+          reportObserverError(error, args.onObserverError);
+        }
       },
       activateCell: (coord, trigger) => {
         activateCell(path, coord, trigger);
@@ -1355,6 +1588,15 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
         activateRow(path, rowId, trigger, coord),
     });
     const cleanup = controller.subscribe((s, prev) => {
+      // An open editor holds its level's refresh, so rows don't move under
+      // the user while they type.
+      if (!!s.editing !== !!prev.editing && !shutdownRequested) {
+        try {
+          sourceRegistry.source(path)?.write?.editorOpen(!!s.editing);
+        } catch (error) {
+          reportObserverError(error, args.onObserverError);
+        }
+      }
       if (s.cellSelection !== prev.cellSelection) {
         emitter.emit("cellSelectionChanged", {
           path,
@@ -1382,7 +1624,7 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
         canToggle: ({ path, row }) => rowExpandsIntoChildLevels(path, row),
         isExpanded: ({ path, rowId }) => isChildLevelExpanded(path, rowId),
         toggle: ({ path, rowId }) => {
-          const row = displayedRowsFor(path).rowById.get(rowId);
+          const row = displayedRowById(displayedRowsRuntime.rows(path), rowId);
           if (!row) return;
           if (!activationActions().rowExpansion.canToggle({ path, row }))
             return;
@@ -1394,8 +1636,9 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
           schemaForPath(path).tree !== undefined &&
           row.kind === "data" &&
           (row.tree?.childCount ?? 0) > 0,
-        isExpanded: ({ path, rowId }) => treeExpansion.isExpanded(path, rowId),
-        toggle: ({ path, rowId }) => treeExpansion.toggle(path, rowId),
+        isExpanded: ({ path, rowId }) =>
+          displayedTreeExpansion.isExpanded(path, rowId),
+        toggle: ({ path, rowId }) => displayedTreeExpansion.toggle(path, rowId),
       },
     };
   }
@@ -1404,31 +1647,386 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     return schemaForPath(path).tree !== undefined;
   }
 
-  // Collapsing a tree row hides its descendants. A cursor on a hidden row
-  // moves to the nearest displayed ancestor (the same column in a cell grid),
-  // and a cell range that reaches into hidden rows is clamped the same way.
-  // Row selection needs no step here: normalization drops hidden rows.
-  function keepCursorInDisplayedTree(path: GridPath): void {
-    const structure = displayedRowsRuntime.tree(path);
-    if (!structure) return;
-    const displayed = displayedRowsFor(path);
-    const nearestDisplayed = (rowId: RowId): RowId | null =>
-      [rowId, ...treeAncestors(structure, rowId)].find((id) =>
-        displayed.rowById.has(id),
-      ) ?? null;
+  // What becomes of an open edit when the rows change (`editFate`), judged
+  // on every route, whatever changed them:
+  //
+  //   - its row is still displayed: the editor stays open on it;
+  //   - the grid took the row from view itself, by its own remove of the row
+  //     or of a row above it, or by discarding the draft: the edit is
+  //     cancelled;
+  //   - otherwise the edit is committed, with the value its editor last
+  //     reported. Leaving the view is not evidence: a host query, a refresh,
+  //     a collapse or another client's change may have taken the row, and
+  //     what a server does with a write to a row it no longer has is its
+  //     answer.
+  //
+  // `removing` names rows a delete is about to remove, by path. The delete
+  // closes their edits before it moves the cursor off them, because a cursor
+  // move saves the edit it leaves.
+  function closeEditorsOffDisplay(
+    removing: ReadonlyMap<GridPath, ReadonlySet<RowId>> = new Map(),
+  ): void {
+    if (!interactionRuntime || shutdownRequested) return;
+    for (const [path, controller] of interactionRuntime.editingControllers()) {
+      // A commit earlier in this loop writes, and the nested pass that write
+      // triggers may already have closed this edit.
+      const editing = controller.getState().editing;
+      if (!editing) continue;
+      const rowId = editing.coord.rowId;
+      const beingRemoved = isBeingRemoved(path, rowId, removing);
+      if (
+        !beingRemoved &&
+        isLevelShown(path) &&
+        displayedRowsRuntime.rows(path).rowIndexById.has(rowId)
+      ) {
+        continue;
+      }
+      const rowKey = rowKeyOfRowId(rowId);
+      const isDraft = kindOfRowId(rowId) === "phantom";
+      const draftKey = isDraft ? phantomKeyFromDisplayedRowId(rowId) : null;
+      // A draft that left as a data row, under its saved key or its own.
+      const savedKey =
+        draftKey === null || phantoms.has(path, draftKey)
+          ? undefined
+          : (savedDraftKeys.get(path)?.get(draftKey) ??
+            (sourceRegistry.locateNode(path, draftKey) ? draftKey : undefined));
+      // Its editor goes with it when the saved row shows (the snapshot
+      // causal design, "The runtime follows the rename in the same step").
+      if (!beingRemoved && savedKey !== undefined && isLevelShown(path)) {
+        const savedId = makeRowId(path, savedKey);
+        if (displayedRowsRuntime.rows(path).rowIndexById.has(savedId)) {
+          controller.dispatch({ type: "MOVE_EDIT", rowId: savedId });
+          continue;
+        }
+      }
+      // A draft that left without becoming a data row was discarded.
+      const discarded =
+        draftKey !== null && !phantoms.has(path, draftKey) && savedKey === undefined;
+      if (beingRemoved || discarded || (!isDraft && rowRemovedByGrid(path, rowKey))) {
+        controller.cancelEdit();
+        continue;
+      }
+      if (displayedRowsRuntime.holdsRow(path, rowId)) {
+        controller.commitPendingEdit();
+        continue;
+      }
+      offDisplayEdit = { path, rowId, row: lastShownValues(path, rowId) };
+      try {
+        controller.commitPendingEdit();
+      } finally {
+        offDisplayEdit = null;
+      }
+    }
+  }
+
+  // A row is being removed with a delete: it is one of the delete's rows,
+  // or below one, in its tree or in a detail level under it.
+  function isBeingRemoved(
+    path: GridPath,
+    rowId: RowId,
+    removing: ReadonlyMap<GridPath, ReadonlySet<RowId>>,
+  ): boolean {
+    if (removing.size === 0) return false;
+    const parents = displayedRowsRuntime.tree(path)?.parentById;
+    for (let id: RowId | null = rowId; id; id = parents?.get(id) ?? null) {
+      if (removing.get(path)?.has(id)) return true;
+    }
+    for (let edge = trailingEdge(path); edge; edge = trailingEdge(edge.parentPath)) {
+      if (isBeingRemoved(edge.parentPath, makeRowId(edge.parentPath, edge.parentRowKey), removing)) return true;
+    }
+    return false;
+  }
+
+  // The values a row last showed: from the level's last displayed rows,
+  // which still hold a row that just left them while the cursor passes run.
+  function lastShownValues(path: GridPath, rowId: RowId): Readonly<Record<string, unknown>> {
+    const row = lastDisplayed.get(path)?.rows.find((r) => r.id === rowId);
+    return row && "columns" in row ? row.columns : {};
+  }
+  // Each level's displayed rows before the change being handled.
+  const lastDisplayed = new Map<GridPath, DisplayedRows>();
+
+  // The controller whose open editor is on the draft, or null.
+  function editOnDraft(
+    path: GridPath,
+    rowKey: RowKey,
+  ): GridControllerStore | null {
+    if (!interactionRuntime || shutdownRequested) return null;
+    const rowId = makeLevelRowId(path, "phantom", rowKey);
+    for (const [editingPath, controller] of interactionRuntime.editingControllers()) {
+      if (editingPath !== path) continue;
+      if (controller.getState().editing?.coord.rowId === rowId) return controller;
+    }
+    return null;
+  }
+
+  // Commits an editor open on the draft, with the value it last reported.
+  function commitEditOnDraft(path: GridPath, rowKey: RowKey): void {
+    const controller = editOnDraft(path, rowKey);
+    if (controller) controller.commitPendingEdit();
+  }
+
+  // Saves every open edit except one on the cell the cursor is now on, with
+  // the value its editor last reported.
+  function commitEditsAwayFrom(cursor: CellCursor | null): void {
+    if (!interactionRuntime || shutdownRequested) return;
+    for (const [path, controller] of interactionRuntime.editingControllers()) {
+      const coord = controller.getState().editing?.coord;
+      if (!coord) continue;
+      if (cursor && path === cursor.path && coordsEqual(coord, cursor)) {
+        continue;
+      }
+      controller.commitPendingEdit();
+    }
+  }
+
+  // Whether the level at `path` is rendered: the root always is; a child
+  // level is when its parent row is displayed and expanded in a shown level
+  // and its own source has loaded (the rule GridLevel renders by).
+  function isLevelShown(path: GridPath): boolean {
+    const edge = trailingEdge(path);
+    if (!edge) return true;
+    if (!sourceRegistry.has(path) || !hasLoaded(sourceRegistry.state(path))) {
+      return false;
+    }
+    const { parentPath, parentRowKey } = edge;
+    if (!sourceRegistry.has(parentPath)) return false;
+    return (
+      shownChildLevels(parentPath).has(makeRowId(parentPath, parentRowKey)) &&
+      isLevelShown(parentPath)
+    );
+  }
+
+  // A cursor on a draft that leaves for another row moves to that row: the
+  // row the source returned when the draft is saved, the row or the draft
+  // under a fresh key that takes over when a loaded row takes the draft's
+  // key. The draft has not left yet, so the move runs before the
+  // removed-row rule would send the cursor to a neighbour. A row the level
+  // does not display (a filter hides it) leaves the cursor to that rule.
+  function moveCursorOffDraft(
+    path: GridPath,
+    draftKey: RowKey,
+    rowId: RowId,
+  ): void {
+    // A level registered while the runtime is built has no cursor yet.
+    if (!interactionRuntime) return;
+    const draftId = makeLevelRowId(path, "phantom", draftKey);
+    const target = displayedRowsRuntime.row(path, rowId);
+    if (!target) return;
 
     if (interaction.mode === "row-list") {
       const cursor = cursorManager.currentRowCursor();
-      if (cursor?.path !== path || displayed.rowById.has(cursor.rowId)) return;
-      const rowId = nearestDisplayed(cursor.rowId);
-      if (rowId) cursorManager.applyRowCursor({ path, rowId });
+      if (cursor?.path !== path || cursor.rowId !== draftId) return;
+      if (!capabilitiesFor(target.kind).rowCursor) return;
+      cursorManager.relocateRowCursor({ path, rowId: target.id });
       return;
     }
 
     const cursor = cursorManager.currentCellCursor();
-    if (cursor?.path === path && !displayed.rowById.has(cursor.rowId)) {
+    if (cursor?.path !== path || cursor.rowId !== draftId) return;
+    cursorManager.relocateCellCursor({ ...cursor, rowId: target.id });
+  }
+
+  // A cursor on a draft whose insert was answered follows it to the saved
+  // row, under the saved key, in the step that shows the row: it never sees
+  // the draft's key leave and another arrive.
+  function followSavedDrafts(path: GridPath): void {
+    const cursor =
+      interaction.mode === "row-list"
+        ? cursorManager.currentRowCursor()
+        : cursorManager.currentCellCursor();
+    if (cursor?.path !== path || kindOfRowId(cursor.rowId) !== "phantom") return;
+    if (displayedRowsRuntime.holdsRow(path, cursor.rowId)) return;
+    const draftKey = phantomKeyFromDisplayedRowId(cursor.rowId);
+    if (draftKey === null) return;
+    const saved = savedDraftKeys.get(path)?.get(draftKey) ?? draftKey;
+    moveCursorOffDraft(path, draftKey, makeRowId(path, saved));
+  }
+
+  // A cell range with an end on a row that leaves `path` is dropped: a row
+  // that left (`keepCursorOffRemovedRows`), or one a removal is about to
+  // take (`beginRemovalCursorContinuation`, before the source answers).
+  function dropCellRangeOffRows(
+    path: GridPath,
+    leaves: (rowId: RowId) => boolean,
+  ): void {
+    const controller = controllerCursorPortFor(path);
+    const range = controller.getState().cellSelection;
+    if (range && (leaves(range.anchor.rowId) || leaves(range.head.rowId))) {
+      controller.setCellSelection(null);
+    }
+  }
+
+  // A filter, refresh or removal that takes the cursor's row out of its level
+  // moves the cursor to the nearest row that survives: the next row in the
+  // old order, else the previous one, in the same column. A cell range with
+  // an end on a removed row is dropped. In a child level with no row it can
+  // land on, the cursor moves onto the parent row, as when the parent row
+  // leaves (`releaseRowsThatLeft`): a source may tell the emptied child level
+  // before the parent level, and the parent level's own pass then moves the
+  // cursor on if the parent row left too. Otherwise the cursor is cleared
+  // only when the level has no row it can land on.
+  //
+  // A row the level still holds but no longer displays is under a collapsed
+  // tree row; keepCursorInDisplayedTree, which runs next, moves the cursor to
+  // its ancestor.
+  // `previous` is the displayed rows this change replaced. A nested pass, run
+  // by a write made while an outer pass closed an editor, replaced rows that
+  // already lacked the cursor's row, so only the outer pass moves it.
+  function keepCursorOffRemovedRows(
+    path: GridPath,
+    previous: DisplayedRows,
+  ): void {
+    const displayed = displayedRowsRuntime.rows(path);
+    const removed = (rowId: RowId) =>
+      !displayedRowsRuntime.holdsRow(path, rowId);
+
+    if (interaction.mode === "row-list") {
+      const cursor = cursorManager.currentRowCursor();
+      if (cursor?.path !== path || !removed(cursor.rowId)) return;
+      const originIndex = previous.rowIndexById.get(cursor.rowId);
+      if (originIndex === undefined) return;
+      const landing = survivingRowNear({
+        previous: previous.rows,
+        originIndex,
+        current: displayed.rows,
+        canLand: (row) => canHoldRowCursor(displayed, row.id, capabilitiesFor),
+      });
+      if (landing) cursorManager.relocateRowCursor({ path, rowId: landing.id });
+      else moveCursorToParentRow(path);
+      return;
+    }
+
+    dropCellRangeOffRows(path, removed);
+    const cursor = cursorManager.currentCellCursor();
+    if (cursor?.path !== path || !removed(cursor.rowId)) return;
+    const originIndex = previous.rowIndexById.get(cursor.rowId);
+    if (originIndex === undefined) return;
+    const landing = survivingRowNear({
+      previous: previous.rows,
+      originIndex,
+      current: displayed.rows,
+      canLand: (row) => canHoldCellCursor(displayed, row.id, capabilitiesFor),
+    });
+    if (landing) cursorManager.relocateCellCursor({ ...cursor, rowId: landing.id });
+    else moveCursorToParentRow(path);
+  }
+
+  // The coordinator moves a cursor in the parent row's child levels onto the
+  // row, or clears it when the row cannot hold it; at the root, the cursor is
+  // cleared.
+  function moveCursorToParentRow(path: GridPath): void {
+    const edge = trailingEdge(path);
+    if (edge) {
+      coordinator.moveCursorsOntoRow(
+        edge.parentPath,
+        makeRowId(edge.parentPath, edge.parentRowKey),
+      );
+      return;
+    }
+    if (interaction.mode === "row-list") cursorManager.relocateRowCursor(null);
+    else cursorManager.relocateCellCursor(null);
+  }
+
+  // In a grouped level, a change to the rows or drafts (not to expansion) can
+  // put the cursor's row in a collapsed group: an edit of a grouped value
+  // moves the row to its new group, and a new grouping regroups every row.
+  // The groups the row entered with this change are expanded, so the cursor
+  // stays on it and the user sees where it went. A group the row was already
+  // in stays as the user left it: a collapse that hid the row, and the write
+  // of the editor that collapse closed, leave the cursor to
+  // `keepCursorInDisplayedTree`, which moves it to the group row. A cursor on
+  // a group row that no longer exists (a new grouping, an ungrouping, or its
+  // last row left) moves to the first data row that group held, with every
+  // group above that row expanded; with no such row it is left to the
+  // removed-row rule.
+  //
+  // It runs in the displayed-rows store's `beforeNotify`. When it opens
+  // groups it returns true, and the store derives the rows once more and
+  // calls it again; the second time the row is displayed and the cursor
+  // moves to it. `previousTree` is the structure before the change both
+  // times.
+  function keepCursorRowInOpenGroups(
+    path: GridPath,
+    previousTree: TreeStructure | null,
+  ): boolean {
+    if (isTreeLevel(path)) return false;
+    const cursorRowId =
+      interaction.mode === "row-list"
+        ? cursorManager.currentRowCursor()?.path === path
+          ? cursorManager.currentRowCursor()!.rowId
+          : null
+        : cursorManager.currentCellCursor()?.path === path
+          ? cursorManager.currentCellCursor()!.rowId
+          : null;
+    if (!cursorRowId) return false;
+    const displayed = displayedRowsRuntime.rows(path);
+    if (displayed.rowIndexById.has(cursorRowId)) return false;
+    const structure = displayedRowsRuntime.tree(path);
+    if (structure?.parentById.has(cursorRowId)) {
+      const groupsBefore = new Set(
+        previousTree ? treeAncestors(previousTree, cursorRowId) : [],
+      );
+      return displayedTreeExpansion.openRows(
+        path,
+        treeAncestors(structure, cursorRowId)
+          .reverse()
+          .filter((group) => !groupsBefore.has(group)),
+      );
+    }
+    if (kindOfRowId(cursorRowId) !== "group" || !previousTree) return false;
+    // An ungrouped level has no structure: the rows it holds are displayed.
+    const member = dataRowsInGroup(previousTree, cursorRowId).find((rowId) =>
+      displayedRowsRuntime.holdsRow(path, rowId),
+    );
+    if (!member) return false;
+    if (
+      structure &&
+      displayedTreeExpansion.openRows(
+        path,
+        treeAncestors(structure, member).reverse(),
+      )
+    ) {
+      return true;
+    }
+    if (!displayed.rowIndexById.has(member)) return false;
+    if (interaction.mode === "row-list") {
+      cursorManager.relocateRowCursor({ path, rowId: member });
+    } else {
+      const cursor = cursorManager.currentCellCursor()!;
+      cursorManager.relocateCellCursor({ ...cursor, rowId: member });
+    }
+    return false;
+  }
+
+  // A tree row is hidden when a collapse, or a refresh that moves it under a
+  // collapsed row, puts it below a collapsed ancestor. A cursor on a hidden
+  // row moves to the nearest displayed ancestor (the same column in a cell
+  // grid), and a cell range that reaches into hidden rows is clamped the same
+  // way. Row selection needs no step here: normalization drops hidden rows.
+  function keepCursorInDisplayedTree(path: GridPath): void {
+    const structure = displayedRowsRuntime.tree(path);
+    if (!structure) return;
+    const displayed = displayedRowsRuntime.rows(path);
+    const nearestDisplayed = (rowId: RowId): RowId | null =>
+      [rowId, ...treeAncestors(structure, rowId)].find((id) =>
+        displayed.rowIndexById.has(id),
+      ) ?? null;
+
+    if (interaction.mode === "row-list") {
+      const cursor = cursorManager.currentRowCursor();
+      if (cursor?.path !== path || displayed.rowIndexById.has(cursor.rowId)) return;
       const rowId = nearestDisplayed(cursor.rowId);
-      if (rowId) cursorManager.applyCellCursor({ ...cursor, rowId });
+      if (rowId) cursorManager.relocateRowCursor({ path, rowId });
+      return;
+    }
+
+    const cursor = cursorManager.currentCellCursor();
+    if (cursor?.path === path && !displayed.rowIndexById.has(cursor.rowId)) {
+      const rowId = nearestDisplayed(cursor.rowId);
+      if (rowId) {
+        cursorManager.relocateCellCursor({ ...cursor, rowId });
+      }
     }
     const controller = controllerCursorPortFor(path);
     const range = controller.getState().cellSelection;
@@ -1445,11 +2043,13 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     });
   }
 
-  function addTreeChild(
+  // A child draft's add, made at the call: the parent checked and the key
+  // chosen, then `run` adds the draft and reveals it.
+  function treeChildAdd(
     path: GridPath,
     parentRowId: RowId,
     columns: Readonly<Record<ColId, unknown>> = {},
-  ): RowId {
+  ): { readonly rowId: RowId; readonly run: () => void } {
     const tree = schemaForPath(path).tree;
     if (!tree) {
       throw new Error(`GridRuntime: path "${path}" is not a tree level.`);
@@ -1467,9 +2067,7 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     if (tree.parentKeyValue) {
       // The parent may be hidden under a collapsed ancestor, so it is read
       // from the source snapshot rather than from the displayed rows.
-      const parent = sourceStateFor(path).snapshot.nodes.find(
-        (node) => node.rowKey === parentRowKey,
-      );
+      const parent = sourceRegistry.locateNode(path, parentRowKey)?.node;
       if (parent) parentKey = tree.parentKeyValue(parent);
       if (String(parentKey) !== parentRowKey) {
         throw new Error(
@@ -1478,13 +2076,13 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
       }
     }
     const rowKey = phantomLifecycle.nextDraftRowKey(path);
-    drafts.add(path, rowKey, {
-      [tree.parentKeyField]: parentKey,
-      ...columns,
-    });
     const rowId = makeLevelRowId(path, "phantom", rowKey);
-    treeExpansion.reveal(path, rowId);
-    return rowId;
+    const run = () => {
+      drafts.add(path, rowKey, { [tree.parentKeyField]: parentKey, ...columns });
+      // The draft shows once the log's publish is handled.
+      mailbox.behindQueued(() => displayedTreeExpansion.reveal(path, rowId));
+    };
+    return { rowId, run };
   }
 
   function activateCell(
@@ -1520,14 +2118,13 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     }
   }
 
+  // The `activation` prop `column.renderCell` receives, the public
+  // `level.cellActivation`. Its `run` is a pointer click.
   function cellActivationFor(
     path: GridPath,
     coord: Coord,
-    trigger: CellActivationTrigger = {
-      kind: "pointer",
-      gesture: "click",
-    },
   ): CellRenderActivation | null {
+    const trigger: CellActivationTrigger = { kind: "pointer", gesture: "click" };
     const target = activationTarget(path, coord, trigger);
     if (!target) return null;
     const state = describeCellActivation(target.activation, target.context);
@@ -1558,24 +2155,28 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     coord?: Coord,
   ): boolean {
     assertLive();
-    const row = displayedRowFor(path, rowId);
-    if (
-      !row ||
-      !capabilitiesFor(row.kind).focusable ||
-      interaction.activeRow.kind === "none"
-    ) {
-      return false;
-    }
+    if (interaction.activeRow.kind === "none") return false;
+    const displayed = displayedRowsRuntime.rows(path);
+    // Only a row-selectable row activates, in either mode (types/
+    // capabilities.ts). A press that already moved the cursor onto another
+    // row leaves it there.
+    if (!isSelectableRow(displayed, rowId)) return false;
 
     if (interaction.mode === "row-list") {
-      cursorManager.moveRowCursorTo({ path, rowId });
+      // In a row list the row cursor marks the active row.
+      // Activation keeps focus: the press that led here already took it, and
+      // a `rowActivated` handler may focus something of its own.
+      cursorManager.moveRowCursorTo({ path, rowId }, "keep");
     } else {
+      if (!canHoldCellCursor(displayed, rowId, capabilitiesFor)) return false;
       const colId = cursorLandingColumn(
         path,
         coord?.rowId === rowId ? coord.colId : undefined,
       );
       if (!colId) return false;
-      cursorManager.moveCellCursorTo({ path, rowId, colId });
+      // Focus stays "keep": a `rowActivated` handler may focus something of
+      // its own, and taking focus here would take it back.
+      cursorManager.moveCellCursorTo({ path, rowId, colId }, "keep");
     }
 
     const active = activeRowForRuntime();
@@ -1590,24 +2191,22 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
   // gesture, so no `rowActivated` handler (a detail sheet, a navigation) runs.
   function focusRow(path: GridPath, rowKey: RowKey, colId?: ColId): boolean {
     assertLive();
-    const loaded = sourceStateFor(path).snapshot.nodes.some(
-      (node) => node.rowKey === rowKey,
-    );
-    if (!loaded) return false;
+    if (!sourceRegistry.locateNode(path, rowKey)) return false;
     const rowId = makeLevelRowId(path, "data", rowKey);
-    if (isTreeLevel(path)) treeExpansion.reveal(path, rowId);
-    const row = displayedRowFor(path, rowId);
-    if (!row || !capabilitiesFor(row.kind).focusable) return false;
+    displayedTreeExpansion.reveal(path, rowId);
+    const displayed = displayedRowsRuntime.rows(path);
 
     const controller = controllerCursorPortFor(path);
     if (interaction.mode === "row-list") {
-      cursorManager.moveRowCursorTo({ path, rowId });
+      if (!isSelectableRow(displayed, rowId)) return false;
+      cursorManager.moveRowCursorTo({ path, rowId }, "take");
       controller.revealRow(rowId);
       return true;
     }
+    if (!canHoldCellCursor(displayed, rowId, capabilitiesFor)) return false;
     const landing = cursorLandingColumn(path, colId);
     if (!landing) return false;
-    cursorManager.moveCellCursorTo({ path, rowId, colId: landing });
+    cursorManager.moveCellCursorTo({ path, rowId, colId: landing }, "take");
     controller.revealCell({ rowId, colId: landing });
     return true;
   }
@@ -1620,15 +2219,15 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     activation: NonNullable<LevelSchema["columns"][number]["activation"]>;
     context: CellActivationContext;
   } | null {
-    const column = schemaForPath(path).columns.find(
-      (c) => c.id === coord.colId,
-    );
+    const column = columnOf(path, coord.colId);
     if (!column?.activation) return null;
-    const row = displayedRowsFor(path).rowById.get(coord.rowId);
+    const row = displayedRowById(displayedRowsRuntime.rows(path), coord.rowId);
     if (!row) return null;
+    const activation = cellActivationOf(row, column);
+    if (!activation) return null;
     const value = row.columns[column.id];
     return {
-      activation: column.activation,
+      activation,
       context: {
         trigger,
         value,
@@ -1677,7 +2276,7 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
       runtimeActiveRowSnapshot = null;
       return null;
     }
-    const row = displayedRowFor(cursor.path, cursor.rowId);
+    const row = displayedRowsRuntime.row(cursor.path, cursor.rowId);
     if (!row) {
       runtimeActiveRowSnapshot = null;
       return null;
@@ -1701,7 +2300,7 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
 
     function subscribeToRow(active: GridActiveRow | null): () => void {
       return active
-        ? subscribeDisplayedRow(active.level.path, active.row.id, update)
+        ? displayedRowsRuntime.subscribeRow(active.level.path, active.row.id, update)
         : () => {};
     }
 
@@ -1742,7 +2341,7 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
   function selectedRowIds(path: GridPath): readonly RowId[] {
     const projected = rowIdsInRowSelection(
       selectedRowsForPath(path),
-      displayedRowsFor(path),
+      displayedRowsRuntime.rows(path),
     );
     const next = projected.length === 0 ? emptyRowIds : projected;
     const prev = interactionRuntime.selectedRowIds.get(path) ?? emptyRowIds;
@@ -1838,7 +2437,7 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
       fn();
     };
     const unsubSelected = subscribeSelectedRows(path, maybeNotify);
-    const unsubDisplayed = subscribeDisplayedRowSequence(path, maybeNotify);
+    const unsubDisplayed = displayedRowsRuntime.subscribeSequence(path, maybeNotify);
     return () => {
       unsubSelected();
       unsubDisplayed();
@@ -1869,7 +2468,7 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
       if (selectedRows.sync.kind === "independent") {
         unsubs.push(subscribeSelectedRowIds(path, maybeNotify));
       } else {
-        unsubs.push(subscribeDisplayedRowSequence(path, maybeNotify));
+        unsubs.push(displayedRowsRuntime.subscribeSequence(path, maybeNotify));
       }
     }
     return () => {
@@ -1877,86 +2476,24 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     };
   }
 
-  function recordRowSelectionLead(path: GridPath, rowId: RowId): void {
-    const selection = controllerCursorPortFor(path).getState().rowSelection;
-    if (!rowSelectionHasRow(selection, rowId, displayedRowsFor(path))) return;
-    coordinator.setRowSelectionLead({ path, rowId });
-  }
-
   const rowInteraction: RowInteractionCommands = {
-    setRowCursor(target) {
-      if (interaction.mode !== "row-list") return;
-      if (
-        !displayedRowsFor(target.path).rowById.get(target.rowId)?.rowSelectable
-      )
-        return;
-      cursorManager.moveRowCursorTo(target);
-    },
-    clearRowCursor() {
-      if (interaction.mode !== "row-list") return;
-      cursorManager.clearRowCursor();
-    },
     selectRow(path, rowId) {
-      cursorManager.setRowSelection(path, makeSingleRowSelection(rowId));
-      recordRowSelectionLead(path, rowId);
+      cursorManager.setRowSelectionAnchoredAt(
+        path,
+        makeRowSelection([rowId]),
+        rowId,
+      );
     },
     setRowSelection(path, selection) {
       cursorManager.setRowSelection(path, selection);
     },
     toggleRowSelection(path, rowId) {
-      const displayed = displayedRowsFor(path);
-      if (!displayed.rowById.get(rowId)?.rowSelectable) return;
-      const config = interaction.selectedRows;
-      if (config.kind !== "enabled" || config.sync.kind !== "independent")
-        return;
-      const current = controllerCursorPortFor(path).getState().rowSelection;
-      if (config.mode === "single") {
-        const selecting = !rowSelectionHasRow(current, rowId, displayed);
-        cursorManager.setRowSelection(
-          path,
-          selecting ? makeSingleRowSelection(rowId) : null,
-        );
-        if (selecting) recordRowSelectionLead(path, rowId);
-        return;
-      }
-      // Multi/range toggles rebuild from displayed-order projection. That
-      // keeps the stored Set independent of insertion order and automatically
-      // drops rows that are no longer displayed or row-selectable.
-      const ids = new Set(rowIdsInRowSelection(current, displayed));
-      if (ids.has(rowId)) ids.delete(rowId);
-      else ids.add(rowId);
-      cursorManager.setRowSelection(path, makeRowSetSelection(ids));
-      if (ids.has(rowId)) {
-        recordRowSelectionLead(path, rowId);
-      }
+      cursorManager.toggleRowSelection(path, rowId);
     },
     extendRowSelectionTo(path, rowId) {
-      const displayed = displayedRowsFor(path);
-      if (!displayed.rowById.get(rowId)?.rowSelectable) return;
-      const current = controllerCursorPortFor(path).getState().rowSelection;
-      const currentCursor = cursorManager.currentRowCursor();
-      // Pointer/checkbox shift-extension is a selection command, not a cursor
-      // command. Prefer an existing range anchor, then a single selected row,
-      // then the row the last toggle selected on this path (checkbox presses
-      // do not move the row cursor), then the current row cursor on this
-      // path, and finally the clicked row.
-      const lead = coordinator.getState().rowSelectionLead;
-      const anchor =
-        current?.kind === "range"
-          ? current.anchor
-          : current?.kind === "single"
-            ? current.rowId
-            : lead?.path === path
-              ? lead.rowId
-              : currentCursor?.path === path
-                ? currentCursor.rowId
-                : rowId;
-      cursorManager.setRowSelection(path, makeRowRangeSelection(anchor, rowId));
-      recordRowSelectionLead(path, rowId);
-    },
-    extendRowSelectionToCursor(target) {
-      if (interaction.mode !== "row-list") return;
-      cursorManager.extendRowSelectionToCursor(target);
+      // Pointer and checkbox Shift gestures do not move the row cursor. With
+      // no extension on this path, the range starts at the pressed row.
+      cursorManager.extendRowSelectionTo(path, rowId, rowId);
     },
     clearRowSelection(path) {
       cursorManager.clearRowSelection(path);
@@ -1967,183 +2504,141 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     const existing = levelsByPath.get(path);
     if (existing) return existing;
     const registration = sourceRegistry.handleFor(path);
+    const canGroup = sourceRegistry.source(path)?.query?.group !== undefined;
+    if (canGroup && isTreeLevel(path)) {
+      throw new Error(
+        `GridRuntime: level at path "${path}" declares \`tree\` and its source can group (\`query.group\`): a level is either a tree or grouped.`,
+      );
+    }
 
-    const observe = (listener: () => void): (() => void) =>
-      isolateObserver(listener);
+    const isLive = () => isRegistrationLive(registration);
     const level = createGridLevelRuntime({
       path,
       schema: schemaForPath(path),
       data: sourceFor(path),
       assertLive: () => assertLevelRegistrationLive(path, registration),
-      isLive: () =>
-        !shutdownRequested &&
-        !runtimeFault &&
-        sourceRegistry.entryForHandle(registration) !== undefined,
+      mailbox,
+      isLive,
       onObserverError: (error) =>
         reportObserverError(error, args.onObserverError),
+      // The level runtime runs every port behind `assertLive` above, which
+      // proves this registration of the path is live; ports do not ask again.
+      // It also delivers every port subscription only while the registration
+      // is live and reports a listener that throws, so the ports pass their
+      // listeners to their stores as they are.
       ports: {
-        displayedRows: () => {
-          assertLevelLive(path);
-          return displayedRowsFor(path);
-        },
-        displayedRowSequence: () => {
-          assertLevelLive(path);
-          return displayedRowSequenceFor(path);
-        },
+        displayedRows: () => displayedRowsRuntime.rows(path),
+        displayedRowSequence: () => displayedRowsRuntime.sequence(path),
         displayedRow: (rowId) => {
-          assertLevelLive(path);
           assertRowIdAtPath(path, rowId);
-          return displayedRowFor(path, rowId);
+          return displayedRowsRuntime.row(path, rowId);
         },
         dataRowTarget: (rowId) => {
-          assertLevelLive(path);
           const operations = requireRowOperationsController();
           return operations.targetForKind(path, rowId, "data");
         },
-        subscribeDisplayedRows: (listener) => {
-          assertLevelLive(path);
-          return displayedRowsRuntime.subscribeRows(path, observe(listener));
-        },
-        subscribeDisplayedRowSequence: (listener) => {
-          assertLevelLive(path);
-          return subscribeDisplayedRowSequence(path, observe(listener));
-        },
+        subscribeDisplayedRows: (listener) =>
+          displayedRowsRuntime.subscribeRows(path, listener),
+        subscribeDisplayedRowSequence: (listener) =>
+          displayedRowsRuntime.subscribeSequence(path, listener),
         subscribeDisplayedRow: (rowId, listener) => {
-          assertLevelLive(path);
           assertRowIdAtPath(path, rowId);
-          return subscribeDisplayedRow(path, rowId, observe(listener));
+          return displayedRowsRuntime.subscribeRow(path, rowId, listener);
         },
-        activeRow: () => {
-          assertLevelLive(path);
-          return activeRowForPath(path);
-        },
-        selectedRows: () => {
-          assertLevelLive(path);
-          return selectedRowsForPath(path);
-        },
-        selectedRowIds: () => {
-          assertLevelLive(path);
-          return selectedRowIds(path);
-        },
-        rowInteractionSnapshot: () => {
-          assertLevelLive(path);
-          return rowInteractionSnapshotForPath(path);
-        },
-        subscribeActiveRow: (listener) => {
-          assertLevelLive(path);
-          return subscribeActiveRow(path, observe(listener));
-        },
-        subscribeSelectedRows: (listener) => {
-          assertLevelLive(path);
-          return subscribeSelectedRows(path, observe(listener));
-        },
-        subscribeSelectedRowIds: (listener) => {
-          assertLevelLive(path);
-          return subscribeSelectedRowIds(path, observe(listener));
-        },
-        subscribeRowInteractionSnapshot: (listener) => {
-          assertLevelLive(path);
-          return subscribeRowInteractionSnapshot(path, observe(listener));
-        },
+        activeRow: () => activeRowForPath(path),
+        selectedRows: () => selectedRowsForPath(path),
+        selectedRowIds: () => selectedRowIds(path),
+        rowInteractionSnapshot: () => rowInteractionSnapshotForPath(path),
+        subscribeActiveRow: (listener) => subscribeActiveRow(path, listener),
+        subscribeSelectedRows: (listener) =>
+          subscribeSelectedRows(path, listener),
+        subscribeSelectedRowIds: (listener) =>
+          subscribeSelectedRowIds(path, listener),
+        subscribeRowInteractionSnapshot: (listener) =>
+          subscribeRowInteractionSnapshot(path, listener),
         selectRow: (rowId) => {
-          assertLevelLive(path);
           assertRowIdAtPath(path, rowId);
           rowInteraction.selectRow(path, rowId);
         },
         setRowSelection: (selection) => {
-          assertLevelLive(path);
           rowInteraction.setRowSelection(path, selection);
         },
         toggleRowSelection: (rowId) => {
-          assertLevelLive(path);
           assertRowIdAtPath(path, rowId);
           rowInteraction.toggleRowSelection(path, rowId);
         },
         extendRowSelectionTo: (rowId) => {
-          assertLevelLive(path);
           assertRowIdAtPath(path, rowId);
           rowInteraction.extendRowSelectionTo(path, rowId);
         },
         clearRowSelection: () => {
-          assertLevelLive(path);
           rowInteraction.clearRowSelection(path);
         },
-        focusRow: (rowKey, options) => {
-          assertLevelLive(path);
-          return focusRow(path, rowKey, options?.colId);
+        // It answers at the call whether a loaded row holds the key; made
+        // while the runtime is busy, the move waits its turn.
+        focusRow: (rowKey, options) =>
+          mailbox.command(
+            () => focusRow(path, rowKey, options?.colId),
+            sourceRegistry.locateNode(path, rowKey) !== undefined,
+          ),
+        cellActivation: (coord) => {
+          // Only cells with an activation pay for the row's path check.
+          if (!columnOf(path, coord.colId)?.activation) return null;
+          assertRowIdAtPath(path, coord.rowId);
+          return cellActivationFor(path, coord);
         },
         writeCell: (coord, value) => {
-          assertLevelLive(path);
           assertRowIdAtPath(path, coord.rowId);
-          writeCell(path, coord, value);
+          return writeCell(path, coord, value);
         },
         applyChanges: (changes) => {
-          assertLevelLive(path);
           applyChanges(path, changes);
         },
-        pasteCells: (block) => {
-          assertLevelLive(path);
-          pasteCells(path, block);
+        pasteCells: (block, presentation) => {
+          pasteCells(path, block, presentation);
         },
-        createRow: (node, atIndex) =>
-          runOperation(async () => {
-            assertLevelRegisteredForOperation(path);
-            return createRow(path, node, atIndex);
-          }),
-        addSavedRow: (node, atIndex) => {
-          assertLevelLive(path);
-          return mutations.addSavedRow(path, node, atIndex);
-        },
+        createRow: (node) => runOperation(() => createRow(path, node)),
         removeRow: (rowKey) => removeSingleRow(path, rowKey),
         drafts: Object.freeze({
-          get: () => {
-            assertLevelLive(path);
-            return drafts.get(path);
-          },
-          subscribe: (listener: () => void) => {
-            assertLevelLive(path);
-            return drafts.subscribe(path, observe(listener));
-          },
+          get: () => drafts.get(path),
+          subscribe: (listener: () => void) => drafts.subscribe(path, listener),
           add: (
             rowKey: RowKey,
             columns: Readonly<Record<ColId, unknown>> = {},
           ) => {
-            assertLevelLive(path);
             drafts.add(path, rowKey, columns);
           },
           remove: (rowKey: RowKey) => {
-            assertLevelLive(path);
             drafts.remove(path, rowKey);
           },
-          setCell: (rowKey: RowKey, colId: ColId, value: unknown) => {
-            assertLevelLive(path);
-            drafts.setCell(path, rowKey, colId, value);
-          },
-          commit: (rowKey: RowKey, atIndex?: number) =>
-            commitPhantomRow(path, rowKey, atIndex),
+          setCell: (rowKey: RowKey, colId: ColId, value: unknown) =>
+            drafts.setCell(path, rowKey, colId, value),
+          commit: (rowKey: RowKey) => commitPhantomRow(path, rowKey),
         }),
         childLevels:
           schemaForPath(path).childLevels.length > 0
-            ? childLevelPorts(path)
+            ? childLevelPorts(path, isLive)
             : null,
         tree: isTreeLevel(path) ? treeLevelPorts(path) : null,
+        groups: canGroup ? groupLevelPorts(path) : null,
       },
     });
     sourceRegistry.addCleanup(registration, () =>
       disposeGridLevelRuntime(level),
     );
     levelsByPath.set(path, level);
+    levelLiveness.set(level, isLive);
     return level;
   }
 
-  function childLevelPorts(path: GridPath): GridLevelChildLevels {
-    const guardRow = (rowId: RowId) => {
-      assertLevelLive(path);
-      assertRowIdAtPath(path, rowId);
-    };
+  function childLevelPorts(
+    path: GridPath,
+    isLive: () => boolean,
+  ): GridLevelChildLevels {
+    const guardRow = (rowId: RowId) => assertRowIdAtPath(path, rowId);
     const guardExpandableRow = (rowId: RowId) => {
       guardRow(rowId);
-      const row = displayedRowsFor(path).rowById.get(rowId);
+      const row = displayedRowById(displayedRowsRuntime.rows(path), rowId);
       if (!row || !rowExpandsIntoChildLevels(path, row)) {
         throw new Error(
           `GridRuntime: row "${rowId}" is not a loaded row of "${path}" that can expand into child levels.`,
@@ -2168,90 +2663,166 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
         coordinator.toggleExpand(path, rowId);
       },
       expandAll: () => {
-        assertLevelLive(path);
         coordinator.expandAll(path);
       },
       collapseAll: () => {
-        assertLevelLive(path);
         coordinator.collapseAll(path);
       },
+      shown: () => {
+        return shownChildLevels(path);
+      },
       subscribe: (listener) => {
-        assertLevelLive(path);
         let previous = coordinator.expansionAt(path);
-        const notify = isolateObserver(listener);
         return coordinator.subscribe(() => {
           const next = coordinator.expansionAt(path);
           if (next === previous) return;
           previous = next;
-          notify();
+          listener();
         });
+      },
+      // `shown()` reads the level's expansion, its row sequence and its
+      // registered child levels, so it is checked on each of their changes.
+      // The cache answers a change elsewhere without recomputing. A cell
+      // write keeps the sequence and does not wake it.
+      subscribeShown: (listener) => {
+        let previous = shownChildLevels(path);
+        const check = () => {
+          // Delivery is the level runtime's, but this check computes before
+          // delivering, so it asks the same question first.
+          if (!isLive()) return;
+          const next = shownChildLevels(path);
+          if (next === previous) return;
+          previous = next;
+          listener();
+        };
+        const offExpansion = coordinator.subscribe(check);
+        const offRows = displayedRowsRuntime.subscribeSequence(path, check);
+        const offRegistry = registryListeners.subscribe(check);
+        return () => {
+          offExpansion();
+          offRows();
+          offRegistry();
+        };
       },
     };
   }
 
   function treeLevelPorts(path: GridPath): GridLevelTree {
-    const guardRow = (rowId: RowId) => {
-      assertLevelLive(path);
-      assertRowIdAtPath(path, rowId);
-    };
+    const guardRow = (rowId: RowId) => assertRowIdAtPath(path, rowId);
     return {
       isExpanded: (rowId) => {
         guardRow(rowId);
-        return treeExpansion.isExpanded(path, rowId);
+        return displayedTreeExpansion.isExpanded(path, rowId);
       },
       expand: (rowId) => {
         guardRow(rowId);
-        treeExpansion.expand(path, rowId);
+        displayedTreeExpansion.expand(path, rowId);
       },
       collapse: (rowId) => {
         guardRow(rowId);
-        treeExpansion.collapse(path, rowId);
+        displayedTreeExpansion.collapse(path, rowId);
       },
       toggle: (rowId) => {
         guardRow(rowId);
-        treeExpansion.toggle(path, rowId);
+        displayedTreeExpansion.toggle(path, rowId);
       },
       expandAll: () => {
-        assertLevelLive(path);
-        treeExpansion.expandAll(path);
+        displayedTreeExpansion.expandAll(path);
       },
       collapseAll: () => {
-        assertLevelLive(path);
-        treeExpansion.collapseAll(path);
+        displayedTreeExpansion.collapseAll(path);
       },
       reveal: (rowId) => {
         guardRow(rowId);
-        treeExpansion.reveal(path, rowId);
+        displayedTreeExpansion.reveal(path, rowId);
       },
       parentOf: (rowId) => {
         guardRow(rowId);
-        return treeExpansion.parentOf(path, rowId);
+        return displayedTreeExpansion.parentOf(path, rowId);
       },
       childrenOf: (rowId) => {
         guardRow(rowId);
-        return treeExpansion.childrenOf(path, rowId);
+        return displayedTreeExpansion.childrenOf(path, rowId);
       },
       addChild: (parentRowId, columns) => {
         guardRow(parentRowId);
-        return addTreeChild(path, parentRowId, columns);
+        // It answers at the call with the new draft's row id: the parent is
+        // checked and the key chosen then, and the add is one step.
+        const add = treeChildAdd(path, parentRowId, columns);
+        mailbox.command(add.run, undefined);
+        return add.rowId;
       },
-      subscribe: (listener) => {
-        assertLevelLive(path);
-        return treeExpansion.subscribe(path, isolateObserver(listener));
-      },
+      subscribe: (listener) => displayedTreeExpansion.subscribe(path, listener),
     };
   }
 
-  function isolateObserver<Args extends readonly unknown[]>(
+  function groupLevelPorts(path: GridPath): GridLevelGroups {
+    const guardRow = (rowId: RowId) => assertRowIdAtPath(path, rowId);
+    return {
+      isExpanded: (rowId) => {
+        guardRow(rowId);
+        return displayedTreeExpansion.isExpanded(path, rowId);
+      },
+      expand: (rowId) => {
+        guardRow(rowId);
+        displayedTreeExpansion.expand(path, rowId);
+      },
+      collapse: (rowId) => {
+        guardRow(rowId);
+        displayedTreeExpansion.collapse(path, rowId);
+      },
+      toggle: (rowId) => {
+        guardRow(rowId);
+        displayedTreeExpansion.toggle(path, rowId);
+      },
+      expandAll: () => {
+        displayedTreeExpansion.expandAll(path);
+      },
+      collapseAll: () => {
+        displayedTreeExpansion.collapseAll(path);
+      },
+      reveal: (rowId) => {
+        guardRow(rowId);
+        displayedTreeExpansion.reveal(path, rowId);
+      },
+      groupOf: (rowId) => {
+        guardRow(rowId);
+        return displayedTreeExpansion.parentOf(path, rowId);
+      },
+      rowsOf: (groupRowId) => {
+        guardRow(groupRowId);
+        const structure = displayedRowsRuntime.tree(path);
+        return structure ? dataRowsInGroup(structure, groupRowId) : [];
+      },
+      subscribe: (listener) => displayedTreeExpansion.subscribe(path, listener),
+    };
+  }
+
+  // A host listener's subscription. A wake-up is an effect: the listener
+  // hears of a step once it is done (`Mailbox.effect`), unless it has
+  // unsubscribed by then; one that throws is reported. It hears nothing once
+  // the runtime is disposed, or faulted unless `hearsFault` (a level's data,
+  // which tells the host's view of the fault).
+  function observe<Args extends readonly unknown[]>(
+    subscribe: (observer: (...args: Args) => void) => () => void,
     listener: (...args: Args) => void,
-  ): (...args: Args) => void {
-    return (...listenerArgs) => {
-      if (shutdownRequested || runtimeFault) return;
-      try {
-        listener(...listenerArgs);
-      } catch (error) {
-        reportObserverError(error, args.onObserverError);
-      }
+    hearsFault = false,
+  ): () => void {
+    let active = true;
+    const unsubscribe = subscribe((...listenerArgs) =>
+      mailbox.effect(() => {
+        if (!active || shutdownRequested) return;
+        if (runtimeFault && !hearsFault) return;
+        try {
+          listener(...listenerArgs);
+        } catch (error) {
+          reportObserverError(error, args.onObserverError);
+        }
+      }),
+    );
+    return () => {
+      active = false;
+      unsubscribe();
     };
   }
 
@@ -2260,12 +2831,6 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     throw new Error(
       `GridRuntime: row "${rowId}" does not belong to path "${path}".`,
     );
-  }
-
-  function assertLevelRegisteredForOperation(path: GridPath): void {
-    if (!sourceRegistry.has(path)) {
-      throw new Error("Grid level is no longer registered.");
-    }
   }
 
   function requireRowOperationsController(): RowOperationsController {
@@ -2281,7 +2846,6 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     path: GridPath,
     rowKey: RowKey,
   ): Promise<void> {
-    assertLevelLive(path);
     const target = requireRowOperationsController().targetForKind(
       path,
       makeRowId(path, rowKey),
@@ -2301,63 +2865,48 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
   function cellSelectedRowIds(path: GridPath): readonly RowId[] {
     const selection = controllerCursorPortFor(path).getState().cellSelection;
     return selection
-      ? rowsInSelection(selection, displayedRowsFor(path))
+      ? rowsInSelection(selection, displayedRowsRuntime.rows(path))
       : emptyRowIds;
   }
 
-  async function removeRowOperationTarget(
-    target: RowOperationTarget<"data">,
-  ): Promise<void> {
-    const rowId = target.row.id;
-    const path = pathOfRowId(rowId);
-    const rowKey = rowKeyOfRowId(rowId);
-    const source = sourceRegistry.source(path);
-    const write = source?.write;
-    if (!source || !write) {
-      throw new Error("Grid level is no longer registered.");
-    }
-    const { node, index } = readNodeWithIndex(
-      sourceRegistry.state(path).snapshot,
-      rowKey,
+  // The rows each level's own removes took from view, until the remove is
+  // refused: `editFate` cancels an edit on such a row.
+  const removedByGrid = new Map<GridPath, Set<RowKey>>();
+
+  function removeRows(path: GridPath, rowKeys: readonly RowKey[]) {
+    const write = sourceRegistry.source(path)?.write;
+    if (!write) throw new Error("Grid level is no longer registered.");
+    let removed = removedByGrid.get(path);
+    if (!removed) removedByGrid.set(path, (removed = new Set()));
+    for (const key of rowKeys) removed.add(key);
+    const outcomes = write.remove(rowKeys);
+    void outcomes.then(
+      // Answered: the row is gone, or back. The hold ends, and the row's
+      // expansion is judged as a snapshot judges it: a row that is gone
+      // loses it (`releaseRowsThatLeft`, `reconcileSnapshot`).
+      (list) =>
+        mailbox.post(() => {
+          for (const o of list) removedByGrid.get(path)?.delete(o.rowKey);
+          if (shutdownRequested || !sourceRegistry.has(path)) return;
+          releaseRowsThatLeft(path);
+          displayedTreeExpansion.reconcileSnapshot(
+            path,
+            sourceRegistry.state(path),
+          );
+        }),
+      () => {},
     );
-    await write.removeNode(rowKey);
-    // A conforming source publishes before the promise settles. Read once
-    // more for custom sources that settled synchronously without notifying.
-    if (
-      sourceRegistry
-        .state(path)
-        .snapshot.nodes.some((candidate) => candidate.rowKey === rowKey)
-    ) {
-      receiveSourceNotification(path);
-    }
-    const stillPresent = sourceRegistry
-      .state(path)
-      .snapshot.nodes.some((candidate) => candidate.rowKey === rowKey);
-    if (stillPresent) {
-      throw new Error(
-        `GridRuntime.removeRow: source settled without publishing removal of rowKey '${rowKey}'.`,
-      );
-    }
-    if (!shutdownRequested) {
-      emitter.emit("mutationCommitted", {
-        kind: "remove",
-        path,
-        node,
-        atIndex: index,
-      });
-    }
+    return outcomes;
   }
 
-  async function settleTouchedPaths(
-    paths: ReadonlySet<GridPath>,
-  ): Promise<void> {
-    if (shutdownRequested) return;
-    const refetches: Promise<unknown>[] = [];
-    for (const path of paths) {
-      const refetch = sourceRegistry.source(path)?.query?.refetch;
-      if (refetch) refetches.push(Promise.resolve().then(() => refetch()));
+  // Whether the grid's own remove took the row, or a row above it, from
+  // view.
+  function rowRemovedByGrid(path: GridPath, rowKey: RowKey): boolean {
+    if (removedByGrid.get(path)?.has(rowKey)) return true;
+    for (let edge = trailingEdge(path); edge; edge = trailingEdge(edge.parentPath)) {
+      if (removedByGrid.get(edge.parentPath)?.has(edge.parentRowKey)) return true;
     }
-    await Promise.allSettled(refetches);
+    return false;
   }
 
   type RuntimeRemovalCursorToken = RowRemovalCursorToken & {
@@ -2371,12 +2920,27 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     targets: readonly RowOperationTarget<"data">[],
   ): RowRemovalCursorToken {
     const origin = coordinator.getState();
-    const continuation = planCursorContinuationForRowRemoval(
-      targets.map(({ row }) => ({
-        path: pathOfRowId(row.id),
-        rowId: row.id,
-      })),
-    );
+    // Edits on the rows being removed are cancelled before the cursor moves
+    // off them; the move would otherwise save them into rows about to go.
+    const removals = targets.map(({ row }) => ({
+      path: pathOfRowId(row.id),
+      rowId: row.id,
+    }));
+    const removalsByPath = new Map<GridPath, Set<RowId>>();
+    for (const removal of removals) {
+      const ids = removalsByPath.get(removal.path) ?? new Set<RowId>();
+      ids.add(removal.rowId);
+      removalsByPath.set(removal.path, ids);
+    }
+    closeEditorsOffDisplay(removalsByPath);
+    // A range on the rows being removed goes now, on every source, as it
+    // would when they leave.
+    if (interaction.mode === "cell-grid") {
+      for (const [path, rowIds] of removalsByPath) {
+        dropCellRangeOffRows(path, (rowId) => rowIds.has(rowId));
+      }
+    }
+    const continuation = planCursorContinuationForRowRemoval(removals);
     applyCursorContinuation(continuation);
     return Object.freeze({
       revision: cursorRevision,
@@ -2393,8 +2957,11 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
   ): void {
     if (shutdownRequested) return;
     const token = opaqueToken as RuntimeRemovalCursorToken;
-    if (cursorRevision !== token.revision && currentCursorIsValid()) return;
-    if (complete && currentCursorIsValid()) return;
+    // Every displayed-rows change keeps the cursor off rows that left, so a
+    // completed removal, or a cursor that moved since `begin`, needs nothing.
+    // What is left: a partial failure with the cursor where `begin` put it.
+    // The cursor goes back to its origin if the origin was not removed.
+    if (complete || cursorRevision !== token.revision) return;
     const removalsByPath = new Map<GridPath, Set<RowId>>();
     for (const { row } of removed) {
       const rowId = row.id;
@@ -2404,68 +2971,49 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
       removalsByPath.set(path, rowIds);
     }
     const rows = cursorContinuationRows(removalsByPath);
-    const newerOrigin = cursorRevision !== token.revision;
-    const state = coordinator.getState();
     const correction =
       interaction.mode === "cell-grid"
         ? planCursorContinuation({
             mode: "cell-grid",
             rows,
-            cellCursor: newerOrigin ? state.cellCursor : token.cellCursor,
-            rowSelectionLead: newerOrigin
-              ? state.rowSelectionLead
-              : token.rowSelectionLead,
+            cellCursor: token.cellCursor,
+            rowSelectionLead: token.rowSelectionLead,
             fallbackPath: root,
           })
         : planCursorContinuation({
             mode: "row-list",
             rows,
-            rowCursor: newerOrigin ? state.rowCursor : token.rowCursor,
-            rowSelectionLead: newerOrigin
-              ? state.rowSelectionLead
-              : token.rowSelectionLead,
+            rowCursor: token.rowCursor,
+            rowSelectionLead: token.rowSelectionLead,
             fallbackPath: root,
           });
     applyCursorContinuation(correction);
-  }
-
-  function currentCursorIsValid(): boolean {
-    if (interaction.mode === "cell-grid") {
-      const cursor = cursorManager.currentCellCursor();
-      if (!cursor || !sourceRegistry.has(cursor.path)) return cursor === null;
-      const row = displayedRowFor(cursor.path, cursor.rowId);
-      return (
-        !!row &&
-        capabilitiesFor(row.kind).focusable &&
-        schemaForPath(cursor.path).columns.some(
-          (column) => column.id === cursor.colId,
-        )
-      );
-    }
-    const cursor = cursorManager.currentRowCursor();
-    if (!cursor || !sourceRegistry.has(cursor.path)) return cursor === null;
-    return displayedRowFor(cursor.path, cursor.rowId)?.rowSelectable === true;
   }
 
   // A row that left the snapshot, such as on a page change or a removal,
   // loses its expansion toggle and releases its child levels; they are
   // fetched again if the row returns. The coordinator moves a cursor out of
   // the child levels first, while the row is still displayed.
-  function releaseRowsThatLeft(
-    path: GridPath,
-    nodes: readonly TreeNode[],
-  ): void {
-    const present = new Set(nodes.map((node) => node.rowKey));
+  function releaseRowsThatLeft(path: GridPath): void {
+    // The registry's membership: the rows of the snapshot it last cached.
+    const isPresent = (rowKey: RowKey) =>
+      sourceRegistry.membershipGenerationFor(path, rowKey) !== undefined;
     const leftRowKeys = new Set<RowKey>();
     for (const registered of sourceRegistry.paths()) {
       const edge = trailingEdge(registered);
       if (edge?.parentPath !== path) continue;
-      if (!present.has(edge.parentRowKey)) leftRowKeys.add(edge.parentRowKey);
+      if (!isPresent(edge.parentRowKey)) leftRowKeys.add(edge.parentRowKey);
     }
+    // A row the grid's own remove holds out of view keeps its expansion:
+    // if the remove is refused, the row comes back with the detail levels
+    // that were open under it, each opened again.
     coordinator.releaseRows(
       path,
       Array.from(leftRowKeys, (rowKey) => makeRowId(path, rowKey)),
-      (rowId) => present.has(rowKeyOfRowId(rowId)),
+      (rowId) => {
+        const key = rowKeyOfRowId(rowId);
+        return isPresent(key) || rowRemovedByGrid(path, key);
+      },
     );
     let registryChanged = false;
     for (const rowKey of leftRowKeys) {
@@ -2480,19 +3028,21 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
   // releases its child levels as a row that left does. Its expansion toggle
   // stays, so the row reopens if it can expand again.
   function releaseRowsThatNoLongerExpand(path: GridPath): void {
-    const rows = displayedRowsFor(path).rowById;
+    const displayed = displayedRowsRuntime.rows(path);
     const releasedRowIds = new Set<RowId>();
     for (const registered of sourceRegistry.paths()) {
       const edge = trailingEdge(registered);
       if (edge?.parentPath !== path) continue;
       const rowId = makeRowId(path, edge.parentRowKey);
-      const row = rows.get(rowId);
+      const row = displayedRowById(displayed, rowId);
       if (row && !rowExpandsIntoChildLevels(path, row)) {
         releasedRowIds.add(rowId);
       }
     }
     if (releasedRowIds.size === 0) return;
-    coordinator.releaseRows(path, [...releasedRowIds], () => true);
+    for (const rowId of releasedRowIds) {
+      coordinator.moveCursorsOntoRow(path, rowId);
+    }
     let registryChanged = false;
     for (const rowId of releasedRowIds) {
       registryChanged =
@@ -2538,17 +3088,34 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
   }
 
   function unregisterLevel(path: GridPath): void {
+    // An open edit in a level that leaves the view is committed (`editFate`),
+    // unless the grid's own remove took its master row or a row above it.
+    const editing = interactionRuntime?.existingController(path);
+    const edge = trailingEdge(path);
+    if (
+      editing?.getState().editing &&
+      !shutdownRequested &&
+      !(edge && rowRemovedByGrid(edge.parentPath, edge.parentRowKey))
+    ) {
+      try {
+        editing.commitPendingEdit();
+      } catch (error) {
+        reportObserverError(error, args.onObserverError);
+      }
+    }
     const handle = sourceRegistry.deactivatePath(path);
     if (!handle) return;
-    const level = levelsByPath.get(path);
-    if (level) cleanupSafely(() => disposeGridLevelRuntime(level));
+    // Deactivation ran the registration cleanups, the level's disposer among
+    // them, so its subscriptions (controller ones included) have ended before
+    // the path's controller closes any edit and is dropped.
     interactionRuntime.unregister(path);
     displayedRowsRuntime.unregister(path);
-    treeExpansion.unregister(path);
-    cleanupSafely(() => disposePhantomPath(phantoms, path));
+    displayedTreeExpansion.unregister(path);
+    cleanupSafely(() => phantoms.disposePath(path));
     sourceRegistry.disposeHandle(handle);
     phantomLifecycleSources.delete(path);
     levelsByPath.delete(path);
+    shownChildLevelsCache.delete(path);
   }
 
   rowOperationsController = createRowOperations({
@@ -2559,8 +3126,7 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     cellSelectedRowIds,
     membershipGeneration: sourceRegistry.membershipGenerationFor,
     isWritable: sourceRegistry.isWritable,
-    removeTarget: removeRowOperationTarget,
-    settleTouchedPaths,
+    removeRows,
     beginCursorContinuation: beginRemovalCursorContinuation,
     finishCursorContinuation: finishRemovalCursorContinuation,
     runOperation,
@@ -2569,30 +3135,34 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
   function dispose() {
     if (shutdownRequested) return;
     shutdownRequested = true;
+    sourceRegistry.close();
     for (const level of levelsByPath.values()) {
       cleanupSafely(() => disposeGridLevelRuntime(level));
     }
     emitter.clear();
     registryListeners.clear();
     displayedRowsRuntime.dispose();
-    treeExpansion.dispose();
+    displayedTreeExpansion.dispose();
     interactionRuntime.dispose();
     cleanupSafely(unsubscribeCursorRevision);
     loadedBoundaryRuntime?.dispose();
-    if (inFlightOperations === 0) releaseRetainedResources();
+    cleanupSafely(offWrites);
+    cleanupSafely(offRenames);
+    // Closing drops what isn't sent, and waits for nothing: the data source
+    // is released now, and every write promise left rejects with the reason
+    // that the grid was closed.
+    releaseRetainedResources();
   }
 
   function releaseRetainedResources(): void {
     if (retainedResourcesReleased) return;
     retainedResourcesReleased = true;
+    cleanupSafely(() => dataSource.dispose());
     sourceRegistry.dispose();
     phantomLifecycleSources.clear();
     levelsByPath.clear();
-    registeredPathSnapshot = null;
     registeredLevelSnapshot = null;
-    drafts.dispose();
     cleanupSafely(() => phantoms.dispose());
-    cleanupSafely(() => dataSource.dispose());
   }
 
   const internals: RuntimeKernel = {
@@ -2602,7 +3172,6 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     subscribeRegistry,
     coordinator,
     cursorManager,
-    phantoms,
     interaction,
     activeRowFor: activeRowForPath,
     selectedRowsFor: selectedRowsForPath,
@@ -2613,33 +3182,34 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     subscribeSelectedRowIds,
     subscribeRowInteractionSnapshot,
     rowInteraction,
-    displayedRowsFor,
-    displayedRowSequenceFor,
-    displayedRowFor,
-    subscribeDisplayedRowSequence,
-    subscribeDisplayedRow,
-    invalidateDisplayedRows,
-    treeExpansion,
+    displayedRowsFor: displayedRowsRuntime.rows,
+    displayedRowSequenceFor: displayedRowsRuntime.sequence,
+    displayedRowFor: displayedRowsRuntime.row,
+    subscribeDisplayedRowSequence: displayedRowsRuntime.subscribeSequence,
+    subscribeDisplayedRow: displayedRowsRuntime.subscribeRow,
+    invalidateDisplayedRows: displayedRowsRuntime.invalidate,
+    displayedTreeExpansion,
     sourceStateFor,
     controllerFor,
-    cellActivationFor,
     schemaAt: schemaForPath,
     materializedChildren,
+    shownChildLevels,
     rowExpandsIntoChildLevels,
     sourceFor,
     writeCell,
     applyChanges,
     createRow,
-    removeRow,
     planCursorContinuationForRowRemoval,
     applyCursorContinuation,
     commitPhantomRow,
     phantomBoundaryCellTarget: phantomLifecycle.boundaryCellTarget,
     phantomBoundaryRowTarget: phantomLifecycle.boundaryRowTarget,
     requestLoadedRowsBoundary,
-    observe: isolateObserver,
-    on: emitter.on,
+    observe,
+    command: mailbox.command,
     dispose,
+    isDisposed: () => shutdownRequested,
+    isLevelLive: (level) => levelLiveness.get(level)?.() ?? false,
   };
   runtimeRef = internals;
   // A root source that is ready at once publishes no snapshot change.
@@ -2649,6 +3219,16 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     coordinator.expansionAt(root),
   )) {
     reportObserverError(error, args.onObserverError);
+  }
+
+  // A remove is a command: one step of the runtime's queue.
+  function rowOperationsAsCommands(): GridRuntime["rowOperations"] {
+    const operations = requireRowOperationsController().public;
+    return Object.freeze({
+      ...operations,
+      remove: (targets: Parameters<typeof operations.remove>[0]) =>
+        mailbox.asyncCommand(() => operations.remove(targets)),
+    });
   }
 
   const publicRuntime: GridRuntime = Object.freeze({
@@ -2668,10 +3248,10 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
     activeRow: activeRowForRuntime,
     subscribeActiveRow(listener: () => void) {
       assertLive();
-      return subscribeRuntimeActiveRow(isolateObserver(listener));
+      return observe(subscribeRuntimeActiveRow, listener);
     },
     schemaAt: schemaForPath,
-    rowOperations: requireRowOperationsController().public,
+    rowOperations: rowOperationsAsCommands(),
     on<E extends keyof GridEvents>(
       event: E,
       listener: (payload: GridEvents[E]) => void,
@@ -2679,7 +3259,9 @@ export function createGridRuntime(args: RuntimeArgs): GridRuntime {
       assertLive();
       return emitter.on(event, listener);
     },
+    hasUnsavedWork: () => (shutdownRequested ? false : dataSource.hasUnsavedWork?.() ?? false),
     dispose,
+    isDisposed: () => shutdownRequested,
   });
   kernels.set(publicRuntime, internals);
   return publicRuntime;
@@ -2690,12 +3272,7 @@ function assertRowHeaderInteractionCompatibility(
   interaction: GridInteractionConfig,
 ): void {
   if (interaction.mode !== "cell-grid") return;
-  if (
-    interaction.selectedRows.kind === "enabled" &&
-    interaction.selectedRows.sync.kind === "independent"
-  ) {
-    return;
-  }
+  if (storedRowSelectionMode(interaction.selectedRows)) return;
 
   for (const [levelName, level] of Object.entries(schema.levels)) {
     if (level.rowHeaderColumn === "none") continue;
@@ -2708,23 +3285,21 @@ function assertRowHeaderInteractionCompatibility(
 // A tree level shows data rows as a tree. Structural rows and rollups have no
 // place in it yet, so a source that sends them is refused like a source with
 // broken row identity.
-function assertTreeLevelNodes(
+function assertTreeLevelNode(
   schema: LevelSchema,
   path: GridPath,
-  nodes: readonly TreeNode[],
+  node: TreeNode,
 ): void {
   if (!schema.tree) return;
-  for (const node of nodes) {
-    if (node.kind) {
-      throw new Error(
-        `GridRuntime: tree level "${schema.name}" at path "${path}" cannot show "${node.kind}" rows (row "${node.rowKey}").`,
-      );
-    }
-    if (node.rollup) {
-      throw new Error(
-        `GridRuntime: tree level "${schema.name}" at path "${path}" cannot show rollup values (row "${node.rowKey}").`,
-      );
-    }
+  if (node.kind) {
+    throw new Error(
+      `GridRuntime: tree level "${schema.name}" at path "${path}" cannot show "${node.kind}" rows (row "${node.rowKey}").`,
+    );
+  }
+  if (node.rollup) {
+    throw new Error(
+      `GridRuntime: tree level "${schema.name}" at path "${path}" cannot show rollup values (row "${node.rowKey}").`,
+    );
   }
 }
 
@@ -2737,18 +3312,6 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
   );
 }
 
-function readNodeWithIndex(
-  snapshot: LevelSnapshot,
-  rowKey: RowKey,
-): { node: TreeNode; index: number } {
-  for (let i = 0; i < snapshot.nodes.length; i++) {
-    const node = snapshot.nodes[i];
-    if (node.rowKey === rowKey) {
-      return { node, index: i };
-    }
-  }
-  throw new Error(`GridRuntime.removeRow: no node with rowKey '${rowKey}'`);
-}
 
 function snapshotGridSchema(schema: GridSchema): GridSchema {
   const levels: Record<string, LevelSchema> = {};
@@ -2764,6 +3327,7 @@ function snapshotGridSchema(schema: GridSchema): GridSchema {
               }),
             }
           : {}),
+        ...(column.group ? { group: Object.freeze({ ...column.group }) } : {}),
         ...(column.activation
           ? {
               activation: Object.freeze({
@@ -2785,6 +3349,9 @@ function snapshotGridSchema(schema: GridSchema): GridSchema {
       options: Object.freeze({ ...level.options }),
       childLevels: Object.freeze([...level.childLevels]),
       ...(level.tree ? { tree: Object.freeze({ ...level.tree }) } : {}),
+      ...(level.grouping
+        ? { grouping: Object.freeze({ ...level.grouping }) }
+        : {}),
     });
   }
   return Object.freeze({
@@ -2873,21 +3440,11 @@ function rowCursorSnapshotEqual(
 function rowSelectionExactEqual(a: RowSelection, b: RowSelection): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
-  if (a.kind !== b.kind) return false;
-  switch (a.kind) {
-    case "single":
-      return b.kind === "single" && a.rowId === b.rowId;
-    case "range":
-      return b.kind === "range" && a.anchor === b.anchor && a.head === b.head;
-    case "set": {
-      if (b.kind !== "set") return false;
-      if (a.rowIds.size !== b.rowIds.size) return false;
-      for (const rowId of a.rowIds) {
-        if (!b.rowIds.has(rowId)) return false;
-      }
-      return true;
-    }
+  if (a.size !== b.size) return false;
+  for (const rowId of a) {
+    if (!b.has(rowId)) return false;
   }
+  return true;
 }
 
 function rowIdSnapshotsEqual(

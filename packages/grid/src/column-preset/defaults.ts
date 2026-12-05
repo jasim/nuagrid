@@ -4,6 +4,7 @@ import type {
   CellEditGesture,
   CellEditorProps,
   CellTextContext,
+  ParseResult,
   CellRenderProps,
 } from "../core/types/schema";
 import type { ColumnAlign, ColumnPresetKind, ColumnWidth } from "./types";
@@ -18,10 +19,17 @@ import {
   formatTimestamp,
 } from "./format";
 import { finiteNumericValue } from "./numeric";
-import { parseBoolean, parseDate, parseNumber, parseText } from "./parse";
+import {
+  parseBoolean,
+  parseDate,
+  parseNumericInput,
+  parseText,
+  parseTimestamp,
+} from "./parse";
 import { TextEditor } from "./editors/TextEditor";
 import { NumericEditor } from "./editors/NumericEditor";
 import { DateEditor } from "./editors/DateEditor";
+import { TimestampEditor } from "./editors/TimestampEditor";
 import { BooleanEditor } from "./editors/BooleanEditor";
 import { SelectEditor } from "./editors/SelectEditor";
 import { LookupValueEditor } from "./editors/LookupValueEditor";
@@ -33,8 +41,9 @@ export type KindDefaults = {
   width: ColumnWidth;
   edit?: (preset: ColumnPreset) => CellEditBehavior;
   sortable: boolean;
+  groupable: boolean;
   format: (value: unknown) => string;
-  parse?: (value: string, context: CellTextContext) => unknown;
+  parse: (value: string, context: CellTextContext) => ParseResult;
   compare: (a: unknown, b: unknown) => number;
   renderer: (
     column: ColumnPresetRuntime<unknown>,
@@ -55,13 +64,19 @@ const numberCompare = (a: unknown, b: unknown) => {
 export function defaultsFor(kind: ColumnPresetKind): KindDefaults {
   switch (kind) {
     case "identifier":
-      return base({ align: "left", width: "compact", edit: undefined });
+      return base({
+        align: "left",
+        width: "compact",
+        edit: undefined,
+        groupable: false,
+      });
     case "number":
       return base({
         align: "right",
         width: "numeric",
+        groupable: false,
         format: formatNumber,
-        parse: parseNumber,
+        parse: parseNumericInput,
         compare: numberCompare,
         editor: () => NumericEditor,
       });
@@ -69,8 +84,9 @@ export function defaultsFor(kind: ColumnPresetKind): KindDefaults {
       return base({
         align: "right",
         width: "numeric",
+        groupable: false,
         format: formatCurrency,
-        parse: parseNumber,
+        parse: parseNumericInput,
         compare: numberCompare,
         editor: () => NumericEditor,
       });
@@ -78,8 +94,9 @@ export function defaultsFor(kind: ColumnPresetKind): KindDefaults {
       return base({
         align: "right",
         width: "numeric",
+        groupable: false,
         format: formatPercentage,
-        parse: parseNumber,
+        parse: parseNumericInput,
         compare: numberCompare,
         editor: () => NumericEditor,
       });
@@ -94,13 +111,12 @@ export function defaultsFor(kind: ColumnPresetKind): KindDefaults {
     case "timestamp":
       // No date-picker editor: `<input type="date">` has nowhere to put the
       // time component, so offering one would quietly drop it on commit.
-      // Text editing keeps the whole value in the editor until a timestamp
-      // editor exists.
       return base({
         align: "left",
         width: "timestamp",
         format: (value) => formatTimestamp(value, displayTimeZone()),
-        parse: parseDate,
+        parse: (value) => parseTimestamp(value, displayTimeZone()),
+        editor: () => TimestampEditor,
       });
     case "boolean":
       return base({
@@ -134,6 +150,7 @@ function base(overrides: Partial<KindDefaults>): KindDefaults {
     align: "left",
     width: "fill",
     sortable: true,
+    groupable: true,
     edit: (preset) => ({
       editor: (overrides.editor ?? (() => TextEditor))(preset),
       startsOn: DEFAULT_PRESET_EDIT_GESTURES,

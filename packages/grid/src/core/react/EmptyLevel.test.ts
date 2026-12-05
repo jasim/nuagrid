@@ -5,6 +5,7 @@ import type { TreeNode } from "../types/level-row";
 
 const ready: LevelSnapshot = {
   nodes: [],
+  epoch: 1,
 };
 
 const readyState = (snapshot: LevelSnapshot = ready): LevelSourceState => ({
@@ -19,7 +20,7 @@ const oneNode: TreeNode = {
 };
 
 describe("shouldRenderEmpty", () => {
-  it("renders when ready + no rows + no phantoms + no footers", () => {
+  it("renders when ready and no row is displayed", () => {
     expect(shouldRenderEmpty(readyState(), 0)).toBe(true);
   });
 
@@ -48,31 +49,34 @@ describe("shouldRenderEmpty", () => {
     ).toBe(false);
   });
 
-  it("does NOT render when nodes are present", () => {
-    expect(
-      shouldRenderEmpty(readyState({ ...ready, nodes: [oneNode] }), 0),
-    ).toBe(false);
-  });
-
-  it("does NOT render when phantoms are present", () => {
-    expect(shouldRenderEmpty(readyState(), 1)).toBe(false);
-  });
-
-  it("does NOT render when footer rows are present", () => {
+  it("keeps rendering while a loaded empty level refreshes or fails to refresh", () => {
     expect(
       shouldRenderEmpty(
-        readyState({
-          ...ready,
-          footerRows: [{ rowKey: "footer-total", columns: { qty: 0 } }],
-        }),
+        { status: "refreshing", snapshot: ready },
         0,
       ),
+    ).toBe(true);
+    expect(
+      shouldRenderEmpty(
+        {
+          status: "refreshError",
+          snapshot: ready,
+          error: new Error("failed"),
+        },
+        0,
+      ),
+    ).toBe(true);
+  });
+
+  it("does NOT render when the level displays a row", () => {
+    expect(
+      shouldRenderEmpty(readyState({ ...ready, nodes: [oneNode] }), 1),
     ).toBe(false);
   });
 
-  it("renders when footerRows is an empty array (treated as none)", () => {
-    expect(shouldRenderEmpty(readyState({ ...ready, footerRows: [] }), 0)).toBe(
-      true,
-    );
+  it("counts displayed rows only: drafts or nodes the level does not display do not hide it", () => {
+    expect(
+      shouldRenderEmpty(readyState({ ...ready, nodes: [oneNode] }), 0),
+    ).toBe(true);
   });
 });

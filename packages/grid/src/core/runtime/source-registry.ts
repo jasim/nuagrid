@@ -1,5 +1,6 @@
 import {
   rowKeyListsEqual,
+  trailingEdge,
   type GridPath,
   type RowKey,
 } from "../types/identity";
@@ -15,14 +16,22 @@ import type {
   LevelSnapshot,
   LevelSourceState,
   LevelStatus,
-  ReconcileEvent,
   RuntimeLevelDataSource,
   SourceLoadResult,
 } from "../data-sources/types";
+import { hasLoaded } from "../data-sources/types";
+import type { CellsChange } from "../data-sources/types";
 import {
   createStructuralSnapshotCache,
   snapshotLevelSnapshot,
+  snapshotPatchedTreeNodes,
 } from "../data-sources/immutable-snapshot";
+import {
+  assertCellsReplacement,
+  cellsChangeFrom,
+  RESET,
+  type NodesChange,
+} from "../data-sources/nodes-change";
 
 declare const levelHandleBrand: unique symbol;
 
@@ -37,28 +46,43 @@ export type SourceRefresh = {
   readonly state: LevelSourceState;
   readonly statusChanged:
     { readonly status: LevelStatus; readonly error?: Error } | undefined;
+  // How `state`'s nodes changed from those of the state before. A "cells"
+  // change also leaves the rest of the snapshot (footer rows, tree context
+  // row keys, cell writes) and the status as they were. The registry hands
+  // on a source's "cells" change only once it has checked it
+  // (`cacheCellsChange`).
+  readonly change: NodesChange;
 };
 
 type RowMembership = {
   // A row receives a new generation whenever its key enters after being
   // absent. Operations issued for an older occurrence then become stale.
   readonly generation: number;
-  readonly present: boolean;
+  // The row's position in the cached nodes while it is present; undefined
+  // once it left. A "cells" change keeps every position.
+  readonly index: number | undefined;
 };
 
 type SourceEntry = {
   readonly handle: LevelHandle;
   readonly path: GridPath;
   readonly source: LevelDataSource;
+  /**
+   * The snapshot of the source state last read, as the source published it,
+   * whose nodes a source's "cells" change names as its `from`; null before
+   * the first read. When `state` is ready, its nodes are the snapshots of
+   * these nodes, position for position. `cacheState` is the only writer of
+   * both.
+   */
+  sourceSnapshot: LevelSnapshot | null;
+  /** Whether `sourceSnapshot.nodes` was frozen when the registry read it. */
+  sourceNodesFrozen: boolean;
   /** Current and historical membership for stale-target detection. */
   readonly membership: Map<RowKey, RowMembership>;
-  /** Removals awaiting an authoritative source snapshot without the row. */
   /** Source, reconcile, level, and view cleanup tied to this registration. */
   readonly registrationCleanup: Set<() => void>;
   /** Subscribers of the readonly `level.data` view. */
   readonly viewListeners: ObserverList<[]>;
-  /** Subscribers of reconciliation events on the readonly source view. */
-  readonly reconcileListeners: ObserverList<[event: ReconcileEvent]>;
   state: LevelSourceState;
   lastNotifiedStatus: LevelStatus;
   hasIdentityError: boolean;
@@ -74,10 +98,18 @@ export function createSourceRegistry(args: {
   readonly assertRuntimeLive: () => void;
   readonly runOperation: <T>(operation: () => Promise<T>) => Promise<T>;
   readonly onRefresh: (refresh: SourceRefresh) => void;
-  readonly onReconcile: (handle: LevelHandle, event: ReconcileEvent) => void;
-  // Level-specific node rules, such as the row shapes a tree level accepts.
-  // A violation is treated like a row-identity failure.
-  readonly validateNodes?: (path: GridPath, nodes: readonly TreeNode[]) => void;
+  // Puts a source's publish on the runtime's queue (`mailbox.ts`): it is
+  // handled once the input being handled, if any, is done.
+  readonly post: (input: () => void) => void;
+  // A host listener's subscription to a level's data (`observe` in the
+  // runtime): it hears of a step once the step is done.
+  readonly observe: (
+    subscribe: (observer: () => void) => () => void,
+    listener: () => void,
+  ) => () => void;
+  // Level-specific rules for one node, such as the row shapes a tree level
+  // accepts. A violation is treated like a row-identity failure.
+  readonly validateNode?: (path: GridPath, node: TreeNode) => void;
   readonly onObserverError?: (error: unknown) => void;
 }) {
   // `entries` contains only current registrations. `entriesByHandle` also
@@ -88,14 +120,34 @@ export function createSourceRegistry(args: {
   const adaptedStructuralSnapshots = createStructuralSnapshotCache();
   const adaptedSnapshotsByNodes = new WeakMap<
     readonly TreeNode[],
-    {
-      readonly footerRows: LevelSnapshot["footerRows"];
-      readonly treeContextRowKeys: LevelSnapshot["treeContextRowKeys"];
-      readonly cellWrites: LevelSnapshot["cellWrites"];
-      readonly snapshot: LevelSnapshot;
-    }
+    SnapshotRest & { readonly snapshot: LevelSnapshot }
   >();
   let membershipGeneration = 0;
+  // Set by `close()`: the registry still caches what sources publish but
+  // delivers it to no one.
+  let closed = false;
+  // The registered paths, identity-stable until a path registers or leaves,
+  // so a reader can tell whether the registry changed since its last read.
+  let pathSnapshot: readonly GridPath[] | null = null;
+  // Per parent path, a count that moves whenever one of its child paths
+  // registers or leaves, so a reader of one parent's children can tell
+  // whether they changed without scanning every path.
+  const childMembershipVersions = new Map<GridPath, number>();
+
+  // Every change to `entries` goes through here.
+  function membershipChanged(path: GridPath): void {
+    pathSnapshot = null;
+    const parentPath = trailingEdge(path)?.parentPath;
+    if (parentPath === undefined) return;
+    childMembershipVersions.set(
+      parentPath,
+      (childMembershipVersions.get(parentPath) ?? 0) + 1,
+    );
+  }
+
+  function childMembershipVersion(parentPath: GridPath): number {
+    return childMembershipVersions.get(parentPath) ?? 0;
+  }
 
   function entryForHandle(handle: LevelHandle): SourceEntry | undefined {
     const entry = entriesByHandle.get(handle);
@@ -123,7 +175,8 @@ export function createSourceRegistry(args: {
   }
 
   function paths(): readonly GridPath[] {
-    return Array.from(entries.keys());
+    pathSnapshot ??= Object.freeze(Array.from(entries.keys()));
+    return pathSnapshot;
   }
 
   function source(path: GridPath): LevelDataSource | undefined {
@@ -141,42 +194,80 @@ export function createSourceRegistry(args: {
     return assertHandleLive(handle).state;
   }
 
-  function adaptSnapshot(snapshot: LevelSnapshot): LevelSnapshot {
+  function adaptSnapshot(
+    entry: SourceEntry,
+    snapshot: LevelSnapshot,
+  ): LevelSnapshot {
     // Sources may allocate a new wrapper around unchanged node/footer arrays.
     // Reuse the adapted snapshot so downstream identity comparisons stay quiet.
     const existing = adaptedSourceSnapshots.get(snapshot);
     if (existing) return existing;
     const byNodes = adaptedSnapshotsByNodes.get(snapshot.nodes);
-    if (
-      byNodes &&
-      byNodes.footerRows === snapshot.footerRows &&
-      rowKeyListsEqual(
-        byNodes.treeContextRowKeys,
-        snapshot.treeContextRowKeys,
-      ) &&
-      byNodes.cellWrites === snapshot.cellWrites
-    ) {
+    if (byNodes && restAdaptsAlike(byNodes, snapshot)) {
       adaptedSourceSnapshots.set(snapshot, byNodes.snapshot);
       return byNodes.snapshot;
     }
-    const adapted = snapshotLevelSnapshot(snapshot, adaptedStructuralSnapshots);
+    return rememberAdapted(
+      snapshot,
+      snapshotLevelSnapshot(snapshot, adaptedStructuralSnapshots),
+    );
+  }
+
+  function rememberAdapted(
+    snapshot: LevelSnapshot,
+    adapted: LevelSnapshot,
+  ): LevelSnapshot {
     adaptedSourceSnapshots.set(snapshot, adapted);
     adaptedSnapshotsByNodes.set(snapshot.nodes, {
       footerRows: snapshot.footerRows,
       treeContextRowKeys: snapshot.treeContextRowKeys,
+      grouping: snapshot.grouping,
       cellWrites: snapshot.cellWrites,
+      rowWrites: snapshot.rowWrites,
+      drafts: snapshot.drafts,
+      updating: snapshot.updating,
+      sort: snapshot.sort,
+      epoch: snapshot.epoch,
       snapshot: adapted,
     });
     return adapted;
   }
 
-  function cacheState(entry: SourceEntry, next: LevelSourceState): void {
+  // Caches the source's new state and returns how the cached state's nodes
+  // changed. A ready state's "cells" change from the nodes the registry last
+  // read, with the rest of the snapshot as it was, is checked and patched
+  // (`cacheCellsChange`): row keys and membership stay as they are, and the
+  // change carries on. Anything else, or a change that fails the check, is
+  // adapted and checked in full, row keys included, and is a "reset".
+  function cacheState(entry: SourceEntry, next: LevelSourceState): NodesChange {
+    const read = entry.sourceSnapshot;
+    const readFrozen = entry.sourceNodesFrozen;
+    entry.sourceSnapshot = next.snapshot;
+    entry.sourceNodesFrozen = Object.isFrozen(next.snapshot.nodes);
     try {
-      const adapted = snapshotSourceState(next, adaptSnapshot);
+      // A "cells" change is valid in any phase, within one epoch.
+      if (
+        read !== null &&
+        next.status === entry.state.status &&
+        next.snapshot.epoch === read.epoch
+      ) {
+        const cells = cellsChangeFrom(next.nodesChange ?? RESET, read.nodes);
+        if (cells && restAdaptsAlike(next.snapshot, read)) {
+          const change = cacheCellsChange(
+            entry,
+            next.snapshot,
+            cells,
+            readFrozen,
+          );
+          if (change) return change;
+        }
+      }
+      const adapted = snapshotSourceState(next, (snapshot) =>
+        adaptSnapshot(entry, snapshot),
+      );
       assertUniqueNodeKeys(adapted.snapshot.nodes, entry.path);
-      args.validateNodes?.(entry.path, adapted.snapshot.nodes);
-      if ("previous" in adapted) {
-        assertUniqueNodeKeys(adapted.previous.nodes, entry.path);
+      for (const node of adapted.snapshot.nodes) {
+        args.validateNode?.(entry.path, node);
       }
       entry.state = adapted;
       entry.hasIdentityError = false;
@@ -185,44 +276,126 @@ export function createSourceRegistry(args: {
       // Duplicate or malformed row identity makes lookup and mutation unsafe.
       // Preserve the last usable snapshot as an error state and disable writes.
       const error = errorOf(cause);
-      const previous = entry.state?.snapshot ?? EMPTY_LEVEL_SNAPSHOT;
-      entry.state =
-        previous.nodes.length === 0
-          ? Object.freeze({ status: "initialError", snapshot: previous, error })
-          : Object.freeze({
-              status: "refreshError",
-              snapshot: previous,
-              previous,
-              error,
-            });
+      const previous = entry.state.snapshot;
+      entry.state = Object.freeze({
+        status: hasLoaded(entry.state) ? "refreshError" : "initialError",
+        snapshot: previous,
+        error,
+      });
       entry.hasIdentityError = true;
     }
+    return RESET;
+  }
+
+  // Checks a source's "cells" change (`CellsChange`) from the nodes the
+  // registry last read, `from`, against the nodes it made: `from` was frozen
+  // when read, so it is as it was then; the lengths match; each listed
+  // position is one of the nodes, and its node keeps its row key and every
+  // column outside `colIds` (`assertCellsReplacement`); every unlisted
+  // position holds `from`'s node, a pointer compare over the level. Then
+  // patches the cached nodes with snapshots of the replaced ones and returns
+  // the change of the cached nodes. When a check fails, the source broke the
+  // contract: reports it and returns undefined, and the caller rebuilds.
+  function cacheCellsChange(
+    entry: SourceEntry,
+    snapshot: LevelSnapshot,
+    change: CellsChange,
+    fromFrozen: boolean,
+  ): NodesChange | undefined {
+    const { nodes } = snapshot;
+    const { from, colIds } = change;
+    const listed = new Set(change.at);
+    try {
+      if (!fromFrozen) {
+        throw new Error(
+          "its `from` list was not frozen when the grid read it",
+        );
+      }
+      if (nodes.length !== from.length) {
+        throw new Error(
+          `the change keeps ${from.length} nodes, but there are ${nodes.length}`,
+        );
+      }
+      for (const index of listed) {
+        if (!Number.isInteger(index) || index < 0 || index >= nodes.length) {
+          throw new Error(`position ${index} is not one of the nodes`);
+        }
+        assertCellsReplacement(from[index], nodes[index], colIds);
+      }
+      for (let index = 0; index < nodes.length; index++) {
+        if (nodes[index] !== from[index] && !listed.has(index)) {
+          throw new Error(
+            `the node at position ${index} (row "${from[index].rowKey}") was replaced, but the change does not list it`,
+          );
+        }
+      }
+    } catch (cause) {
+      reportObserverError(
+        new Error(
+          `GridRuntime: the source at path "${entry.path}" published a "cells" nodes change that breaks its contract (${errorOf(cause).message}). The grid rebuilt the level instead.`,
+          { cause },
+        ),
+        args.onObserverError,
+      );
+      return undefined;
+    }
+    const held = entry.state.snapshot;
+    const patched = snapshotPatchedTreeNodes(
+      held.nodes,
+      from,
+      nodes,
+      [...listed],
+      adaptedStructuralSnapshots,
+    );
+    if (patched.nodes !== held.nodes) {
+      for (const index of patched.at) {
+        args.validateNode?.(entry.path, patched.nodes[index]);
+      }
+      entry.state = Object.freeze({
+        ...entry.state,
+        snapshot: rememberAdapted(
+          snapshot,
+          Object.freeze({ ...held, nodes: patched.nodes }),
+        ),
+      });
+    }
+    return Object.freeze({
+      kind: "cells",
+      from: held.nodes,
+      at: patched.at,
+      colIds,
+    });
   }
 
   function updateMembership(entry: SourceEntry, nodes: readonly TreeNode[]) {
     const previous = new Map(entry.membership);
-    const present = new Set(nodes.map((node) => node.rowKey));
+    const present = new Map(nodes.map((node, index) => [node.rowKey, index]));
     for (const [rowKey, membership] of previous) {
       entry.membership.set(rowKey, {
         generation: membership.generation,
-        present: present.has(rowKey),
+        index: present.get(rowKey),
       });
     }
-    for (const rowKey of present) {
+    for (const [rowKey, index] of present) {
       const old = previous.get(rowKey);
       entry.membership.set(rowKey, {
         generation:
-          old?.present === true ? old.generation : ++membershipGeneration,
-        present: true,
+          old?.index !== undefined ? old.generation : ++membershipGeneration,
+        index,
       });
     }
   }
 
-  function refresh(entry: SourceEntry): void {
+  // `next` is the state the source published. Each publish is handled with
+  // its own state, in order, so a "cells" change follows the state it was
+  // made from.
+  function refresh(entry: SourceEntry, next: LevelSourceState): void {
     // Source state is cached before onRefresh runs. Every runtime callback can
-    // therefore re-read this entry and observe the new state.
+    // therefore re-read this entry and observe the new state. A closed
+    // registry caches and stops there.
     if (!entry.active || entries.get(entry.path) !== entry) return;
-    cacheState(entry, entry.source.state());
+    const change = cacheState(entry, next);
+    if (closed) return;
     const status = entry.state.status;
     const statusChanged =
       entry.lastNotifiedStatus === status
@@ -235,7 +408,12 @@ export function createSourceRegistry(args: {
               : {}),
           };
     entry.lastNotifiedStatus = status;
-    args.onRefresh({ handle: entry.handle, state: entry.state, statusChanged });
+    args.onRefresh({
+      handle: entry.handle,
+      state: entry.state,
+      statusChanged,
+      change,
+    });
   }
 
   function register(
@@ -252,10 +430,11 @@ export function createSourceRegistry(args: {
       handle,
       path,
       source,
+      sourceSnapshot: null,
+      sourceNodesFrozen: false,
       membership: new Map(),
       registrationCleanup: new Set(),
       viewListeners: createObserverList(args.onObserverError),
-      reconcileListeners: createObserverList(args.onObserverError),
       state: EMPTY_INITIAL_STATE,
       lastNotifiedStatus: "initialLoading",
       hasIdentityError: false,
@@ -264,6 +443,7 @@ export function createSourceRegistry(args: {
       disposed: false,
     };
     entries.set(path, entry);
+    membershipChanged(path);
     entriesByHandle.set(handle, entry);
     const acquired: Array<() => void> = [];
     try {
@@ -274,23 +454,16 @@ export function createSourceRegistry(args: {
       entry.lastNotifiedStatus = entry.state.status;
       acquired.push(
         source.subscribe(() => {
-          refresh(entry);
+          const next = source.state();
+          args.post(() => refresh(entry, next));
         }),
       );
-      if (source.write) {
-        acquired.push(
-          source.write.onReconcile((event) => {
-            if (!entry.active) return;
-            args.onReconcile(handle, event);
-            entry.reconcileListeners.notify(event);
-          }),
-        );
-      }
       for (const cleanup of acquired) entry.registrationCleanup.add(cleanup);
       return handle;
     } catch (error) {
       entry.active = false;
       entries.delete(path);
+      membershipChanged(path);
       for (const cleanup of acquired.reverse()) cleanupSafely(cleanup);
       disposeEntry(entry);
       throw error;
@@ -319,12 +492,12 @@ export function createSourceRegistry(args: {
     if (!entry) return undefined;
     entry.active = false;
     entries.delete(entry.path);
+    membershipChanged(entry.path);
     for (const cleanup of Array.from(entry.registrationCleanup).reverse()) {
       cleanupSafely(cleanup);
     }
     entry.registrationCleanup.clear();
     entry.viewListeners.clear();
-    entry.reconcileListeners.clear();
     return handle;
   }
 
@@ -344,6 +517,14 @@ export function createSourceRegistry(args: {
     cleanupSafely(() => entry.source.dispose());
     entry.membership.clear();
     entry.view = undefined;
+  }
+
+  // Stops every delivery: `onRefresh` and the `level.data` listeners. Registrations stay, so an operation still settling reads the
+  // cache that `refresh` keeps up to date; `dispose()` releases them later,
+  // the child levels of rows that left since included.
+  function close(): void {
+    closed = true;
+    for (const entry of entries.values()) entry.viewListeners.clear();
   }
 
   function dispose(): void {
@@ -367,14 +548,12 @@ export function createSourceRegistry(args: {
       state: () => stateForHandle(handle),
       subscribe(listener: () => void) {
         assertHandleLive(handle);
-        return addCleanup(handle, entry.viewListeners.subscribe(listener));
+        return addCleanup(
+          handle,
+          args.observe(entry.viewListeners.subscribe, listener),
+        );
       },
       ...(query ? { query } : {}),
-      onReconcile(listener: (event: ReconcileEvent) => void) {
-        assertHandleLive(handle);
-        if (!entry.source.write) return () => {};
-        return addCleanup(handle, entry.reconcileListeners.subscribe(listener));
-      },
     });
     return entry.view;
   }
@@ -428,12 +607,34 @@ export function createSourceRegistry(args: {
             }),
           }
         : {}),
+      ...(sourceQuery.group
+        ? {
+            group: Object.freeze({
+              current: () => {
+                assertHandleLive(handle);
+                return sourceQuery.group!.current();
+              },
+              set: (
+                by: Parameters<
+                  NonNullable<typeof sourceQuery.group>["set"]
+                >[0],
+              ) =>
+                args.runOperation(async () => {
+                  assertHandleLive(handle);
+                  return adaptLoadResult(
+                    entry,
+                    await sourceQuery.group!.set(by),
+                  );
+                }),
+            }),
+          }
+        : {}),
       ...(sourceQuery.refetch
         ? {
-            refetch: () =>
+            refetch: (opts?: { readonly newEpoch?: boolean }) =>
               args.runOperation(async () => {
                 assertHandleLive(handle);
-                return adaptLoadResult(entry, await sourceQuery.refetch!());
+                return adaptLoadResult(entry, await sourceQuery.refetch!(opts));
               }),
           }
         : {}),
@@ -464,9 +665,30 @@ export function createSourceRegistry(args: {
     entry?.viewListeners.notify();
   }
 
+  // Wakes every level's `level.data` listeners, for a change all their reads
+  // share: the runtime faulted, so each read now throws.
+  function notifyViews(): void {
+    for (const entry of entries.values()) {
+      if (entry.active) entry.viewListeners.notify();
+    }
+  }
+
   function membershipGenerationFor(path: GridPath, rowKey: RowKey) {
     const membership = entries.get(path)?.membership.get(rowKey);
-    return membership?.present ? membership.generation : undefined;
+    return membership?.index !== undefined ? membership.generation : undefined;
+  }
+
+  // The cached node of a row the level's snapshot holds, and its position,
+  // from the row's membership: the one lookup of a row by key in the source
+  // snapshot.
+  function locateNode(
+    path: GridPath,
+    rowKey: RowKey,
+  ): { readonly node: TreeNode; readonly index: number } | undefined {
+    const entry = entries.get(path);
+    const index = entry?.membership.get(rowKey)?.index;
+    if (entry === undefined || index === undefined) return undefined;
+    return { node: entry.state.snapshot.nodes[index], index };
   }
 
   function isWritable(path: GridPath): boolean {
@@ -486,6 +708,7 @@ export function createSourceRegistry(args: {
     register,
     has,
     paths,
+    childMembershipVersion,
     handleFor,
     assertHandleLive,
     entryForHandle,
@@ -497,46 +720,54 @@ export function createSourceRegistry(args: {
     deactivate,
     deactivatePath,
     disposeHandle,
+    close,
     dispose,
-    refreshPath(path: GridPath) {
-      const entry = entries.get(path);
-      if (entry) refresh(entry);
-    },
     notifyView,
+    notifyViews,
     membershipGenerationFor,
+    locateNode,
     isWritable,
   };
+}
+
+// The parts of a snapshot besides its nodes that decide how it adapts.
+type SnapshotRest = Pick<
+  LevelSnapshot,
+  | "footerRows"
+  | "treeContextRowKeys"
+  | "grouping"
+  | "cellWrites"
+  | "rowWrites"
+  | "drafts"
+  | "updating"
+  | "sort"
+  | "epoch"
+>;
+
+// Whether two snapshots with the same (or patched) nodes adapt alike.
+function restAdaptsAlike(a: SnapshotRest, b: SnapshotRest): boolean {
+  return (
+    a.footerRows === b.footerRows &&
+    rowKeyListsEqual(a.treeContextRowKeys, b.treeContextRowKeys) &&
+    a.grouping === b.grouping &&
+    a.cellWrites === b.cellWrites &&
+    a.rowWrites === b.rowWrites &&
+    a.drafts === b.drafts &&
+    a.updating === b.updating &&
+    a.sort === b.sort &&
+    a.epoch === b.epoch
+  );
 }
 
 function snapshotSourceState(
   state: LevelSourceState,
   snapshotFor: (snapshot: LevelSnapshot) => LevelSnapshot,
 ): LevelSourceState {
-  const snapshot = snapshotFor(state.snapshot);
-  switch (state.status) {
-    case "initialLoading":
-    case "ready":
-      return Object.freeze({ status: state.status, snapshot });
-    case "initialError":
-      return Object.freeze({
-        status: state.status,
-        snapshot,
-        error: state.error,
-      });
-    case "refreshing":
-      return Object.freeze({
-        status: state.status,
-        snapshot,
-        previous: snapshotFor(state.previous),
-      });
-    case "refreshError":
-      return Object.freeze({
-        status: state.status,
-        snapshot,
-        previous: snapshotFor(state.previous),
-        error: state.error,
-      });
-  }
+  return Object.freeze({
+    status: state.status,
+    snapshot: snapshotFor(state.snapshot),
+    ...(state.error ? { error: state.error } : {}),
+  });
 }
 
 function assertUniqueNodeKeys(
@@ -566,6 +797,7 @@ function errorOf(error: unknown): Error {
 
 const EMPTY_LEVEL_SNAPSHOT: LevelSnapshot = Object.freeze({
   nodes: Object.freeze([]),
+  epoch: 0,
 });
 const EMPTY_INITIAL_STATE: LevelSourceState = Object.freeze({
   status: "initialLoading",
@@ -580,4 +812,8 @@ const EMPTY_INITIAL_STATE: LevelSourceState = Object.freeze({
 //
 // The registry adapts source state before the rest of the runtime sees it. It
 // freezes snapshots, preserves identities, validates row keys, tracks row
-// membership generations, and publishes a readonly runtime source view.
+// membership generations, and publishes a readonly runtime source view. A
+// snapshot whose rows are already frozen is taken without a copy
+// (`immutable-snapshot.ts`). Every source is treated alike: the registry
+// checks row keys on every reset, and checks a source's "cells" change
+// (`cacheCellsChange`) before it passes it on to the runtime.

@@ -149,6 +149,8 @@ async function renderEditor(
     anchor,
     commit: vi.fn(),
     cancel: vi.fn(),
+    setValue: vi.fn(),
+    clearValue: vi.fn(),
     ...overrides,
   };
   const root = createRoot(container);

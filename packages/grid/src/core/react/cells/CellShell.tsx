@@ -3,6 +3,8 @@ import type { CellSelectionStatus } from "../../types/selection";
 import type { ColumnSchema } from "../../types/schema";
 import type { CellWriteState } from "../../data-sources/types";
 import { gridCellIdentityAttrs } from "../internal/dom-targets";
+import { placementAttrs } from "../column-layout/context";
+import type { CellPlacement } from "../column-layout/types";
 
 // Wraps cell content with focus/selection chrome.
 //
@@ -21,9 +23,12 @@ export function CellShell(props: {
   onMouseDown?: (e: MouseEvent) => void;
   onClick?: (e: MouseEvent) => void;
   onDoubleClick?: (e: MouseEvent) => void;
+  /** Track and frozen offset, on levels with a column layout. */
+  placement?: CellPlacement;
 }) {
   return (
     <div
+      {...placementAttrs(props.placement)}
       role={props.rowHeader ? "rowheader" : "gridcell"}
       {...gridCellIdentityAttrs(props.column.id)}
       data-row-header-kind={props.rowHeader ? "column" : undefined}

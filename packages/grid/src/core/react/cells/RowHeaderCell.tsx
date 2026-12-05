@@ -1,85 +1,56 @@
 import type { KeyboardEvent, MouseEvent } from "react";
-import { rowSelectionGestureFromModifiers } from "../../interaction/key-handling";
 import type { GridPath } from "../../types/identity";
-import type { GridPresentation } from "../../types/presentation";
 import type { LevelRow } from "../../types/level-row";
 import { useGridRuntime } from "../GridRuntimeProvider";
-import { runtimeInternalsFor } from "../../runtime/runtime";
+import { ownPointerInputAttrs } from "../internal/dom-targets";
+import { controllerFor } from "../../runtime/runtime-controls";
+import { placementAttrs } from "../column-layout/context";
+import type { CellPlacement } from "../column-layout/types";
 
 export function EmptyRowHeaderCell({
   row,
   path,
   selected,
-  presentation,
+  placement,
 }: {
   row: LevelRow;
   path: GridPath;
   selected: boolean;
-  presentation: GridPresentation;
+  placement?: CellPlacement | null;
 }) {
   const runtime = useGridRuntime();
-  const coordinator = runtimeInternalsFor(runtime).coordinator;
+  const controller = controllerFor(runtime, path);
   // `rowSelectable` is the displayed-row capability used by navigation,
   // operation targeting, and row-selection normalization. Synthetic totals and
   // footers therefore expose the same disabled state in every interaction path.
   const disabled = !row.rowSelectable;
 
   // The structural control has no cell coordinate. It owns DOM focus while
-  // the coordinator clears logical cell focus and applies row selection.
-  // Consuming the event here prevents surrounding row and cell handlers from
-  // starting a second interaction for the same input.
+  // the runtime clears logical cell focus and applies row selection. Its
+  // marker keeps the row from treating the same input as a row gesture, and
+  // a disabled button fires no click.
   function selectFromPointer(event: MouseEvent<HTMLButtonElement>) {
-    event.preventDefault();
-    event.stopPropagation();
-    if (disabled) return;
-    coordinator.navigateCell(
-      path,
-      {
-        type: "rowPressed",
-        target: row.id,
-        origin: { kind: "row-control" },
-        gesture: rowSelectionGestureFromModifiers(event),
-      },
-      presentation,
-    );
+    controller.handleRowSelectorPointer(row.id, {
+      ctrlKey: event.ctrlKey,
+      metaKey: event.metaKey,
+      shiftKey: event.shiftKey,
+    });
   }
 
   // Grid's native listener yields to `row-header-control` before this delegated
   // React handler runs. Stopping propagation here then prevents ancestor grids
-  // from seeing the same input. Plain Space is consumed too: a browser normally
-  // turns Space on a button into a click, which would otherwise select the row
-  // through the pointer path and silently restore the old shortcut.
+  // from seeing the same input. The controller consumes plain Space too, so
+  // the browser does not turn it into a click on the button.
   function selectFromKeyboard(event: KeyboardEvent<HTMLButtonElement>) {
-    if (event.key === " ") {
+    if (controller.handleRowSelectorKey(row.id, event.nativeEvent)) {
       event.preventDefault();
       event.stopPropagation();
-      if (event.shiftKey && !disabled) {
-        coordinator.navigateCell(
-          path,
-          {
-            type: "rowPressed",
-            target: row.id,
-            origin: { kind: "row-control" },
-            gesture: "toggle",
-          },
-          presentation,
-        );
-      }
-      return;
-    }
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      coordinator.navigateCell(
-        path,
-        { type: "clearRowSelection" },
-        presentation,
-      );
     }
   }
 
   return (
     <div
+      {...placementAttrs(placement)}
       role="rowheader"
       data-grid-part="row-header-cell"
       data-row-header-kind="empty-selectable-cell"
@@ -91,6 +62,7 @@ export function EmptyRowHeaderCell({
         aria-pressed={selected}
         disabled={disabled}
         data-grid-part="row-header-control"
+        {...ownPointerInputAttrs()}
         onClick={selectFromPointer}
         onKeyDown={selectFromKeyboard}
       />

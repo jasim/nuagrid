@@ -19,6 +19,8 @@
     );
     position: relative;
     outline: none;
+    /* Each level's own; a nested level does not inherit its parent's. */
+    --nua-grid-frozen-width: 0px;
   }
 
   .root[data-grid-path][data-row-header-kind="empty-selectable-cell"] {
@@ -101,6 +103,40 @@
     min-width: 0;
   }
 
+  /* A refreshing level keeps its stale rows and dims them. The dim waits
+   * 300ms so a fast refresh does not flash, and clears at once when the
+   * refresh settles (the transition lives only on the busy state). Nested
+   * levels are excluded: they have their own sources and dim only when they
+   * refresh themselves. */
+  :where(.root[aria-busy="true"])
+    > [data-grid-part="body"]
+    > :not([data-grid-part="child-level"]) {
+    opacity: 0.6;
+    transition: opacity 150ms ease-out 300ms;
+  }
+
+  /* Virtualized rows: spacers stand in for the rows outside a level's
+   * window. Their heights come from the geometry model. */
+  :where(.root) [data-grid-part="body"] > [data-grid-part="spacer"] {
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
+
+  /* The browser's own scroll anchoring would correct for spacer changes
+   * a second time: the grid anchors in code, from the geometry model. */
+  .root[data-grid-virtualized][data-grid-depth="0"] {
+    overflow-anchor: none;
+  }
+
+  /* A virtualized root keeps its whole header part in view (grid bug G1: a
+   * sticky header row inside a header part exactly as tall as the row does
+   * not stick). Nested levels' headers scroll with their rows. */
+  .root[data-grid-virtualized][data-grid-depth="0"] > [data-grid-part="header"] {
+    position: sticky;
+    top: 0;
+    z-index: var(--nua-z-header, 2);
+  }
+
   :where(.root) [data-grid-part="body"] > [data-grid-part="child-level"] {
     /* Child levels are nested grids. Containing the direct parent-body item keeps
    * their intrinsic track sizing from changing the parent grid's columns. */
@@ -116,6 +152,46 @@
     position: relative;
     overflow: visible;
     min-width: 0;
+  }
+
+  /* Frozen columns (LevelSchema.frozenColumns, and the row-header column):
+   * sticky cells at offsets the level's column layout writes to the root as
+   * --nua-grid-frozen-left-<i> (each cell's inline `left`). They paint above
+   * the scrolling cells, so the preset gives them an opaque background. */
+  :where(.root) [data-frozen="true"] {
+    position: sticky;
+    z-index: var(--nua-z-frozen, 5);
+  }
+
+  :where(.root) [data-frozen="true"][data-cell-status="focus"],
+  :where(.root) [data-frozen="true"][data-cell-status="editing"] {
+    z-index: calc(var(--nua-z-frozen, 5) + 1);
+  }
+
+  /* Frozen cells stay at the x they have at scroll 0. A level that starts
+   * right of the scroll element's edge (a nested level's indent) would let
+   * its scrolling cells show through the gap on its left; the first frozen
+   * cell covers that gap. */
+  :where(.root) [data-frozen-start="true"]::before {
+    background: var(--nua-grid-background, Canvas);
+    bottom: 0;
+    content: "";
+    pointer-events: none;
+    position: absolute;
+    right: 100%;
+    top: 0;
+    width: var(--nua-grid-frozen-origin, 0px);
+  }
+
+  /* A cell scrolled into view keeps clear of the frozen columns and of the
+   * root level's sticky header. */
+  :where(.root) [data-grid-part="cell"]:not([data-frozen="true"]) {
+    scroll-margin-inline-start: var(--nua-grid-frozen-width, 0px);
+  }
+
+  :where(.root) [data-grid-part="cell"],
+  :where(.root) [data-grid-part="row-header-cell"] {
+    scroll-margin-block-start: var(--nua-grid-sticky-header-height, 0px);
   }
 
   :where(.root) [data-grid-part="row-header-control"] {
@@ -199,6 +275,12 @@
     width: 100%;
   }
 
+  /* An editor holding text its column cannot parse, after Enter was refused. */
+  :where(.root) [data-grid-part="editor-input"][aria-invalid="true"] {
+    box-shadow: inset 0 0 0 2px
+      var(--nua-grid-editor-invalid-color, var(--nua-negative, #b42318));
+  }
+
   :where(.root) textarea[data-grid-part="editor-input"] {
     overflow-wrap: anywhere;
     resize: none;
@@ -263,5 +345,32 @@
 
   :where(.root) [data-grid-part="tree-content"] > * {
     max-width: 100%;
+  }
+
+  /* A group row's label reads in full: like a spreadsheet's long text, it
+ * spills over the cells after it, which are empty unless they show an
+ * aggregate. */
+  :where(.root)
+    [data-grid-part="row"][data-row-kind="group"]
+    [data-grid-part="cell-content"]:has(> [data-grid-part="tree-cell"]),
+  :where(.root)
+    [data-grid-part="row"][data-row-kind="group"]
+    :is([data-grid-part="tree-cell"], [data-grid-part="tree-content"]) {
+    overflow: visible;
+  }
+
+  :where(.root) [data-grid-part="row"][data-row-kind="group"] [data-grid-part="tree-cell"] {
+    max-width: none;
+    width: max-content;
+  }
+
+  /* Group rows of a grouped level: the label, then the row count. */
+  :where(.root) [data-grid-part="group-label"] {
+    font-weight: var(--nua-grid-group-label-weight, 600);
+  }
+
+  :where(.root) [data-grid-part="group-count"] {
+    margin-inline-start: var(--nua-grid-group-count-gap, 6px);
+    opacity: var(--nua-grid-group-count-opacity, 0.65);
   }
 }

@@ -13,10 +13,11 @@ export function trackForColumn(
   column: ColumnSchema,
   overrides?: Readonly<Record<ColId, number>>,
   minWidths?: ColumnWidthMinimums,
+  fillFloorPx?: number,
 ): string {
   const override = overrides?.[column.id];
   return override === undefined
-    ? trackForColumnWidth(preset(column)?.layout.width, minWidths)
+    ? trackForColumnWidth(preset(column)?.layout.width, minWidths, fillFloorPx)
     : `${override}px`;
 }
 
@@ -24,6 +25,7 @@ export function templateColumns(
   columns: readonly ColumnSchema[],
   overrides?: ColumnSizingOverrides,
   minWidths?: ColumnWidthMinimums,
+  fillFloors?: Readonly<Record<ColId, number>>,
 ): string {
   return overrides
     ? columnSizingTemplateColumns(
@@ -31,8 +33,11 @@ export function templateColumns(
         overrides,
         DEFAULT_COLUMN_RESIZE_MIN_PX,
         minWidths,
+        fillFloors,
       )
     : columns
-        .map((column) => trackForColumn(column, undefined, minWidths))
+        .map((column) =>
+          trackForColumn(column, undefined, minWidths, fillFloors?.[column.id]),
+        )
         .join(" ");
 }

@@ -11,6 +11,7 @@ import {
   type RowId,
   type RowKey,
 } from "../types/identity";
+import { displayedRowById } from "../types/level-row";
 
 declare const issuedRowOperationTarget: unique symbol;
 
@@ -23,6 +24,9 @@ export type RowOperationTarget<
     }
   : never;
 
+// What a removal did, per row: every row's remove is made at once, and each
+// is answered (`removed`) or refused. A remove whose answer was lost waits
+// until a fetch settles it.
 export type RowRemovalResult =
   | {
       readonly kind: "complete";
@@ -31,8 +35,12 @@ export type RowRemovalResult =
   | {
       readonly kind: "partial";
       readonly removed: readonly RowOperationTarget<"data">[];
+      readonly refused: readonly {
+        readonly target: RowOperationTarget<"data">;
+        readonly reason: string;
+      }[];
+      // The first refused row, and its reason.
       readonly failed: RowOperationTarget<"data">;
-      readonly unattempted: readonly RowOperationTarget<"data">[];
       readonly error: unknown;
     };
 
@@ -44,7 +52,10 @@ export type GridRowOperations = {
   targets(): readonly RowOperationTarget[];
   /** Returns source-backed targets from explicit row selection only. */
   selectedDataTargets(): readonly RowOperationTarget<"data">[];
-  /** Validates, orders, and removes targets until complete or one fails. */
+  /**
+   * Validates and removes the targets: one remove per row, made at once, the
+   * deepest rows first. Settles once every remove is answered or refused.
+   */
   remove(
     targets: readonly RowOperationTarget<"data">[],
   ): Promise<RowRemovalResult>;
@@ -67,8 +78,12 @@ export type RowOperationsPorts = {
     rowKey: RowKey,
   ) => number | undefined;
   readonly isWritable: (path: GridPath) => boolean;
-  readonly removeTarget: (target: RowOperationTarget<"data">) => Promise<void>;
-  readonly settleTouchedPaths: (paths: ReadonlySet<GridPath>) => Promise<void>;
+  // Removes rows of one level, as one input; resolves with each row's
+  // outcome.
+  readonly removeRows: (
+    path: GridPath,
+    rowKeys: readonly RowKey[],
+  ) => Promise<readonly { readonly rowKey: RowKey; readonly outcome: "removed" | "refused"; readonly reason?: string }[]>;
   readonly beginCursorContinuation: (
     targets: readonly RowOperationTarget<"data">[],
   ) => RowRemovalCursorToken;
@@ -104,7 +119,7 @@ export function createRowOperations(
     kind: Kind,
   ): RowOperationTarget<Kind> | undefined {
     assertRowIdPath(path, rowId);
-    const row = ports.displayedRows(path).rowById.get(rowId);
+    const row = displayedRowById(ports.displayedRows(path), rowId);
     if (!row || row.kind !== kind) return undefined;
     const rowKey = rowKeyOfRowId(rowId);
     const generation = ports.membershipGeneration(path, rowKey);
@@ -120,7 +135,7 @@ export function createRowOperations(
     rowId: RowId,
   ): RowOperationTarget | undefined {
     assertRowIdPath(path, rowId);
-    const row = ports.displayedRows(path).rowById.get(rowId);
+    const row = displayedRowById(ports.displayedRows(path), rowId);
     if (!row?.rowSelectable) return undefined;
     const rowKey = rowKeyOfRowId(rowId);
     const target = Object.freeze({ row }) as RowOperationTarget;
@@ -177,42 +192,47 @@ export function createRowOperations(
       if (targets.length === 0) {
         return { kind: "complete", removed: emptyDataTargets };
       }
-
-      const execution = childFirst(targets);
-      // Move the cursor before source writes begin. The visible tree still
+      // Move the cursor before the rows leave. The visible tree still
       // contains every target, so continuation planning has full context.
-      const continuation = ports.beginCursorContinuation(execution);
-      const removed: RowOperationTarget<"data">[] = [];
-      const touched = new Set<GridPath>();
-
-      for (let index = 0; index < execution.length; index += 1) {
-        const target = execution[index];
+      const continuation = ports.beginCursorContinuation(targets);
+      // One input per level, the deepest levels first, so a detail row's
+      // remove is made before its master row's. Within a level, the data
+      // source makes the removes deepest row first.
+      const byPath = new Map<GridPath, RowOperationTarget<"data">[]>();
+      for (const target of targets) {
         const path = pathOfRowId(target.row.id);
-        try {
-          validateTarget(target);
-          touched.add(path);
-          await ports.removeTarget(target);
-          removed.push(target);
-        } catch (error) {
-          // Touched sources may refresh asynchronously after removal. Wait for
-          // them before deciding whether and where cursor correction is needed.
-          await ports.settleTouchedPaths(touched);
-          ports.finishCursorContinuation(continuation, removed, false);
-          return {
-            kind: "partial",
-            removed: Object.freeze(removed.slice()),
-            failed: target,
-            unattempted: Object.freeze(execution.slice(index + 1)),
-            error,
-          };
-        }
+        byPath.set(path, [...(byPath.get(path) ?? []), target]);
       }
-
-      await ports.settleTouchedPaths(touched);
-      ports.finishCursorContinuation(continuation, removed, true);
+      const paths = [...byPath.keys()].sort(
+        (a, b) => decomposePath(b).edges.length - decomposePath(a).edges.length,
+      );
+      const pending = paths.map((path) =>
+        ports.removeRows(
+          path,
+          byPath.get(path)!.map((t) => rowKeyOfRowId(t.row.id)),
+        ),
+      );
+      ports.finishCursorContinuation(continuation, targets, true);
+      const outcomes = await Promise.all(pending);
+      const removed: RowOperationTarget<"data">[] = [];
+      const refused: { target: RowOperationTarget<"data">; reason: string }[] = [];
+      paths.forEach((path, i) => {
+        for (const target of byPath.get(path)!) {
+          const key = rowKeyOfRowId(target.row.id);
+          const o = outcomes[i].find((x) => x.rowKey === key);
+          if (o?.outcome === "refused") refused.push({ target, reason: o.reason ?? "" });
+          else removed.push(target);
+        }
+      });
+      if (refused.length === 0) {
+        return { kind: "complete", removed: Object.freeze(removed) };
+      }
       return {
-        kind: "complete",
-        removed: Object.freeze(removed.slice()),
+        kind: "partial",
+        removed: Object.freeze(removed),
+        refused: Object.freeze(refused),
+        failed: refused[0].target,
+        error: new Error(refused[0].reason),
       };
     });
   }
@@ -245,7 +265,7 @@ export function createRowOperations(
     if (!ports.isRegistered(path)) {
       throw new Error("Grid level is no longer registered.");
     }
-    const current = ports.displayedRows(path).rowById.get(rowId);
+    const current = displayedRowById(ports.displayedRows(path), rowId);
     const generation = ports.membershipGeneration(path, rowKey);
     if (
       !current ||
@@ -261,38 +281,6 @@ export function createRowOperations(
         `GridRuntime: source for path "${path}" is readonly — row removal is not available.`,
       );
     }
-  }
-
-  function childFirst(
-    targets: readonly RowOperationTarget<"data">[],
-  ): RowOperationTarget<"data">[] {
-    // Descendants run before ancestors so removing a parent cannot dispose a
-    // child source before its requested child rows have been removed.
-    const registeredOrder = new Map(
-      ports.registeredPaths().map((path, index) => [path, index] as const),
-    );
-    return targets
-      .map((target, order) => {
-        const rowId = target.row.id;
-        const path = pathOfRowId(rowId);
-        return {
-          target,
-          order,
-          depth: decomposePath(path).edges.length,
-          registeredOrder: registeredOrder.get(path) ?? Number.MAX_SAFE_INTEGER,
-          displayedOrder:
-            ports.displayedRows(path).rowIndexById.get(rowId) ??
-            Number.MAX_SAFE_INTEGER,
-        };
-      })
-      .sort(
-        (a, b) =>
-          b.depth - a.depth ||
-          a.registeredOrder - b.registeredOrder ||
-          a.displayedOrder - b.displayedOrder ||
-          a.order - b.order,
-      )
-      .map(({ target }) => target);
   }
 
   return {

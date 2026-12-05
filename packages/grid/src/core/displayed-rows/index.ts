@@ -6,11 +6,12 @@ export {
 export {
   buildDisplayedRowSequence,
   deriveDisplayedRowsState,
+  patchDisplayedRowsState,
   reuseDisplayedRowSequenceIfUnchanged,
 } from "./compute-displayed-rows";
 export type {
   DisplayedRowsInput,
-  DisplayedRowsInvalidationReason,
   DisplayedRowsState,
+  PatchedDisplayedRowsState,
   DisplayedRowsViewState,
 } from "./types";

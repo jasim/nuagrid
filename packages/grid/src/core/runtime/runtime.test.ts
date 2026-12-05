@@ -2,16 +2,19 @@ import { describe, expect, it, vi } from "vitest";
 import { createGridRuntime, runtimeInternalsFor } from "./runtime";
 import { inMemoryGridDataSource } from "../data-sources/memory/in-memory-grid-source";
 import { inMemoryLevelSource } from "../data-sources/memory/in-memory-level-source";
-import { createPhantomChannel } from "../data-sources/phantom-channel";
+import { RESET } from "../data-sources/nodes-change";
 import type {
+  AdapterLevel,
+  CellEdit,
+  CommitEndpoint,
+  CommitResult,
+  FetchAnswer,
   GridDataSource,
   LevelDataSource,
   LevelSnapshot,
-  LevelSourceState,
-  LevelStatus,
   SourceLoadResult,
-  WriteCapability,
 } from "../data-sources/types";
+import { syncGridDataSource } from "../sync/level";
 import {
   childPath,
   makeLevelRowId,
@@ -19,10 +22,11 @@ import {
   pathOfRowId,
   rootPath,
   rowKeyOfRowId,
+  trailingEdge,
   type GridPath,
   type RowKey,
 } from "../types/identity";
-import type { PhantomRow, TreeNode } from "../types/level-row";
+import type { TreeNode } from "../types/level-row";
 import type { ColumnSchema, GridSchema, LevelSchema } from "../types/schema";
 import {
   CELL_EDITING_GRID,
@@ -33,16 +37,13 @@ import {
   ROW_PRIMARY_MASTER_DETAIL,
   ROW_PRIMARY_MASTER_DETAIL_WITH_ACTIVATION,
 } from "../types/interaction";
+import type { GridInteractionConfig } from "../types/interaction";
 import { rowInteractionStatusFor } from "../types/row-selection";
+import { displayedRowById } from "../types/level-row";
 
 const TestEditor = () => null;
-
-function phantom(
-  rowKey: string,
-  columns: Record<string, unknown> = {},
-): PhantomRow {
-  return { rowKey, columns, state: { kind: "editing" } };
-}
+const rowsRoot = rootPath("rows");
+const reportRoot = rootPath("cat");
 
 async function flushMicrotasks(): Promise<void> {
   for (let i = 0; i < 5; i++) await Promise.resolve();
@@ -213,157 +214,187 @@ function dataSourceWithRoot(source: LevelDataSource): GridDataSource {
   };
 }
 
-function readyState(snapshot: LevelSnapshot): LevelSourceState {
-  return { status: "ready", snapshot };
-}
-
-function unchangedLoadResult(
-  state: LevelSourceState = readyState({
-    nodes: [],
-  }),
-): Promise<SourceLoadResult> {
-  return Promise.resolve({ kind: "unchanged", state });
-}
-
-function stateWithStatus(
-  status: LevelStatus,
-  snapshot: LevelSnapshot,
-): LevelSourceState {
-  switch (status) {
-    case "ready":
-      return { status, snapshot };
-    case "initialLoading":
-      return { status, snapshot };
-    case "refreshing":
-      return {
-        status,
-        snapshot,
-        previous: snapshot,
-      };
-    case "initialError":
-      return {
-        status,
-        snapshot,
-        error: new Error("failed"),
-      };
-    case "refreshError":
-      return {
-        status,
-        snapshot,
-        previous: snapshot,
-        error: new Error("failed"),
-      };
-  }
-}
-
-type TestLevelSnapshot = LevelSnapshot & { status?: LevelStatus };
-type WritableTestSource = LevelDataSource & { write: WriteCapability };
-
-function normalizeTestSnapshot(input: TestLevelSnapshot): {
-  status: LevelStatus;
-  snapshot: LevelSnapshot;
-} {
-  const { status = "ready", ...snapshot } = input;
-  return { status, snapshot };
-}
-
-function writableSourceWithCreate(
-  createNode: WriteCapability["createNode"],
-  nodes: TreeNode[] = [],
-): WritableTestSource {
-  return {
-    state: () =>
-      readyState({
-        nodes,
-      }),
-    subscribe: () => () => {},
-    query: {
-      sort: { current: () => undefined, set: () => unchangedLoadResult() },
-      filter: { current: () => undefined, set: () => unchangedLoadResult() },
-      refetch: () => unchangedLoadResult(),
+// The table's in-memory data source, with the root level's `edit` inputs
+// recorded: a write fires no event when it is made, so tests count these.
+function tableDataSourceWithEdits(schema: GridSchema = tableSchema) {
+  const inner = inMemoryGridDataSource({
+    schema,
+    tree: tableNodes(),
+    levels: {
+      rows: { sortMode: "none", filterMode: "none", paginationMode: "none" },
     },
-    dispose: () => {},
-    write: {
-      applyChanges: () => {},
-      createNode,
-      removeNode: () => {},
-      onReconcile: () => () => {},
-      canAppendRow: () => true,
+  });
+  const edits = vi.fn<(edits: readonly CellEdit[]) => void>();
+  const dataSource: GridDataSource = {
+    ...inner,
+    rootSource: () => {
+      const source = inner.rootSource();
+      const write = source.write!;
+      return {
+        ...source,
+        write: {
+          ...write,
+          edit: (changes) => {
+            edits(changes);
+            write.edit(changes);
+          },
+        },
+      };
     },
   };
+  return { dataSource, edits };
 }
 
-function writableSourceFromSnapshot(
-  snapshot: LevelSnapshot,
-  canAppendRow: () => boolean = () => true,
-): WritableTestSource {
-  return {
-    state: () => readyState(snapshot),
-    subscribe: () => () => {},
-    query: {
-      sort: { current: () => undefined, set: () => unchangedLoadResult() },
-      filter: { current: () => undefined, set: () => unchangedLoadResult() },
-      refetch: () => unchangedLoadResult(),
-    },
-    dispose: () => {},
-    write: {
-      applyChanges: () => {},
-      createNode: async (node, atIndex) => ({
-        node,
-        atIndex: atIndex ?? snapshot.nodes.length,
-      }),
-      removeNode: () => {},
-      onReconcile: () => () => {},
-      canAppendRow,
-    },
-  };
+type TestLevelSnapshot = {
+  readonly status?: "initialLoading" | "ready";
+  readonly nodes: readonly TreeNode[];
+  readonly footerRows?: LevelSnapshot["footerRows"];
+};
+
+function isPromise<T>(value: T | Promise<T>): value is Promise<T> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as Promise<T>).then === "function"
+  );
 }
 
-function mutableWritableSource(initialSnapshot: TestLevelSnapshot): {
-  source: WritableTestSource;
-  publish: (snapshot: TestLevelSnapshot) => void;
-  setCanAppendRow: (canAppendRow: () => boolean) => void;
-} {
-  let current = normalizeTestSnapshot(initialSnapshot);
-  let canAppendRow = () => true;
-  const subscribers = new Set<() => void>();
-  const source: WritableTestSource = {
-    state: () => stateWithStatus(current.status, current.snapshot),
-    subscribe: (fn) => {
-      subscribers.add(fn);
-      return () => {
-        subscribers.delete(fn);
-      };
-    },
-    query: {
-      sort: { current: () => undefined, set: () => unchangedLoadResult() },
-      filter: { current: () => undefined, set: () => unchangedLoadResult() },
-      refetch: () => unchangedLoadResult(),
-    },
-    dispose: () => {
-      subscribers.clear();
-    },
-    write: {
-      applyChanges: () => {},
-      createNode: async (node, atIndex) => ({
-        node,
-        atIndex: atIndex ?? current.snapshot.nodes.length,
-      }),
-      removeNode: () => {},
-      onReconcile: () => () => {},
-      canAppendRow: () => canAppendRow(),
-    },
+// One level path behind an adapter over the data source's kernel. Its fetch
+// answers at once with the rows the test published, or, for a level that
+// starts `initialLoading`, once the first rows are published. Its commit
+// answers an insert with `createNode` (by default the node as it is), and a
+// set or remove at once, keeping what it saved. A write without a promise is
+// answered, fetched again and published in the task it is made in.
+function testLevel(
+  initial: TestLevelSnapshot,
+  options: {
+    readonly canAppendRow?: () => boolean;
+    readonly createNode?: (
+      node: TreeNode,
+      atIndex: number | undefined,
+    ) => TreeNode | Promise<TreeNode>;
+  } = {},
+) {
+  let rows: FetchAnswer = {
+    nodes: initial.nodes,
+    ...(initial.footerRows ? { footerRows: initial.footerRows } : {}),
+  };
+  let firstLoad: ReturnType<typeof deferred<FetchAnswer>> | null =
+    initial.status === "initialLoading" ? deferred<FetchAnswer>() : null;
+  let canAppendRow = options.canAppendRow ?? (() => true);
+  let notify: (() => void) | null = null;
+  const createNode = vi.fn(
+    options.createNode ?? ((node: TreeNode) => node),
+  );
+  // The server keeps what it saves, so the fetch after a write shows it.
+  const save = (nodes: readonly TreeNode[]) => {
+    rows = { ...rows, nodes };
+  };
+  const commit = vi.fn<CommitEndpoint>((ops) => {
+    const answers = ops.map((op): unknown => {
+      try {
+        switch (op.kind) {
+          case "insert": {
+            const answer = createNode(op.node, op.atIndex);
+            const keep = (node: TreeNode) => {
+              save([...rows.nodes, node]);
+              return node;
+            };
+            return isPromise(answer) ? answer.then(keep) : keep(answer);
+          }
+          case "set":
+            save(
+              rows.nodes.map((node) =>
+                node.rowKey === op.rowKey
+                  ? { ...node, columns: { ...node.columns, [op.colId]: op.value } }
+                  : node,
+              ),
+            );
+            return {};
+          case "remove":
+            save(rows.nodes.filter((node) => node.rowKey !== op.rowKey));
+            return {};
+        }
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    });
+    const fulfilled = (value: unknown): CommitResult => ({
+      status: "fulfilled",
+      value: value as TreeNode,
+    });
+    if (!answers.some(isPromise)) return answers.map(fulfilled);
+    return Promise.all(
+      answers.map((answer) =>
+        Promise.resolve(answer).then(fulfilled, (reason): CommitResult => ({
+          status: "rejected",
+          reason,
+        })),
+      ),
+    );
+  });
+  const level: AdapterLevel = {
+    fetch: () => ({ request: {}, answer: firstLoad ? firstLoad.promise : rows }),
+    commit,
+    canAppendRow: () => canAppendRow(),
   };
   return {
-    source,
-    setCanAppendRow: (next) => {
+    level,
+    createNode,
+    commit,
+    setCanAppendRow: (next: () => boolean) => {
       canAppendRow = next;
     },
-    publish: (nextSnapshot) => {
-      current = normalizeTestSnapshot(nextSnapshot);
-      for (const fn of subscribers) fn();
+    // The server's rows change: the level fetches them.
+    publish: (next: TestLevelSnapshot) => {
+      rows = {
+        nodes: next.nodes,
+        ...(next.footerRows ? { footerRows: next.footerRows } : {}),
+      };
+      if (firstLoad) {
+        const load = firstLoad;
+        firstLoad = null;
+        load.resolve(rows);
+        return;
+      }
+      notify?.();
+    },
+    bind: (next: () => void) => {
+      notify = next;
     },
   };
+}
+
+type TestLevel = ReturnType<typeof testLevel>;
+
+// A data source over test levels, one per path.
+function testDataSource(
+  root: GridPath,
+  levels: (path: GridPath) => TestLevel,
+): GridDataSource {
+  const known = new Map<GridPath, TestLevel>();
+  const notifiers = new Set<(path: GridPath) => void>();
+  return syncGridDataSource({
+    rootPath: root,
+    level: (path) => {
+      let level = known.get(path);
+      if (!level) known.set(path, (level = levels(path)));
+      level.bind(() => {
+        for (const notify of notifiers) notify(path);
+      });
+      return level.level;
+    },
+    canHaveChildRows: () => true,
+    refreshDelay: 0,
+    onRowsChanged: (notify) => {
+      notifiers.add(notify);
+      return () => notifiers.delete(notify);
+    },
+  });
+}
+
+function rootTestDataSource(level: TestLevel): GridDataSource {
+  return testDataSource(rowsRoot, () => level);
 }
 
 function reportDataSource(): GridDataSource {
@@ -378,8 +409,6 @@ function reportDataSource(): GridDataSource {
 }
 
 describe("GridRuntime", () => {
-  const rowsRoot = rootPath("rows");
-  const reportRoot = rootPath("cat");
 
   it("rejects cell-grid row headers without independent row selection", () => {
     const rowHeaderSchema: GridSchema = {
@@ -489,6 +518,31 @@ describe("GridRuntime", () => {
     );
   });
 
+  it("drops an open edit on disposal, after which its editor callbacks do nothing", () => {
+    const { dataSource, edits } = tableDataSourceWithEdits();
+    const handler = vi.fn();
+    const rt = createGridRuntime({
+      schema: tableSchema,
+      dataSource,
+      on: { saved: handler },
+    });
+    const c = runtimeInternalsFor(rt).controllerFor(rowsRoot);
+    c.startEdit({ rowId: makeRowId(rowsRoot, "a"), colId: "qty" }, "doubleClick");
+    const callbacks = c.editorCallbacks(c.getState().editing!.id, "tabular");
+    callbacks.setValue(7);
+
+    rt.dispose();
+
+    expect(c.getState().editing).toBe(null);
+    expect(() => {
+      callbacks.setValue(8);
+      callbacks.cancel();
+      callbacks.commit(9);
+    }).not.toThrow();
+    expect(edits).not.toHaveBeenCalled();
+    expect(handler).not.toHaveBeenCalled();
+  });
+
   it("guards retained source views after disposal", async () => {
     const rt = createGridRuntime({
       schema: tableSchema,
@@ -517,9 +571,6 @@ describe("GridRuntime", () => {
     await expect(
       source.query!.sort!.set([{ colId: "qty", direction: "asc" }]),
     ).rejects.toThrow("GridRuntime has been disposed.");
-    expect(() => source.onReconcile(() => {})).toThrow(
-      "GridRuntime has been disposed.",
-    );
   });
 
   it("allows retained source-view unsubscribe after disposal", () => {
@@ -551,24 +602,33 @@ describe("GridRuntime", () => {
     );
   });
 
-  it("writeCell flows through the source and emits mutationCommitted", () => {
-    const mutation = vi.fn();
+  it("writeCell flows through the source and emits saved once the write is answered", () => {
+    const { dataSource, edits } = tableDataSourceWithEdits();
+    const saved = vi.fn();
     const rt = createGridRuntime({
       schema: tableSchema,
-      dataSource: tableDataSource(),
-      on: { mutationCommitted: mutation },
+      dataSource,
+      on: { saved },
     });
     const coord = { rowId: makeRowId(rowsRoot, "a"), colId: "qty" };
-    rt.root.writeCell(coord, 99);
+    expect(rt.root.writeCell(coord, 99)).toBe(true);
     const displayed = rt.root.displayedRows();
-    const updated = displayed.rowById.get(makeRowId(rowsRoot, "a"));
+    const updated = displayedRowById(displayed, makeRowId(rowsRoot, "a"));
     expect(updated?.columns.qty).toBe(99);
-    expect(mutation).toHaveBeenCalledWith({
-      kind: "cell",
+    expect(edits).toHaveBeenCalledWith([
+      { rowKey: "a", colId: "qty", value: 99 },
+    ]);
+    // In memory, the write is answered in the task it is made in.
+    expect(saved).toHaveBeenCalledOnce();
+    expect(saved).toHaveBeenCalledWith({
       path: rowsRoot,
-      coord,
-      oldValue: 1,
-      newValue: 99,
+      op: expect.objectContaining({
+        kind: "set",
+        rowKey: "a",
+        colId: "qty",
+        value: 99,
+      }),
+      value: 99,
     });
   });
 
@@ -579,6 +639,8 @@ describe("GridRuntime", () => {
     });
     const src = rt.root.data;
     expect(src.canWrite).toBe(true);
+    expect("write" in src).toBe(false);
+    expect("edit" in src).toBe(false);
     expect("applyChanges" in src).toBe(false);
     expect("createNode" in src).toBe(false);
     expect("removeNode" in src).toBe(false);
@@ -787,129 +849,85 @@ describe("GridRuntime", () => {
     expect(ticks).toBe(1);
   });
 
-  it("emits cellReconciled when a writable source emits a reconcile event", () => {
-    let reconcileFn:
-      ((e: import("../data-sources/types").ReconcileEvent) => void) | null =
-      null;
-    const fakeWritable: WritableTestSource = {
-      state: () =>
-        readyState({
-          nodes: tableNodes(),
-        }),
-      subscribe: () => () => {},
-      dispose: () => {},
-      write: {
-        applyChanges: () => {},
-        createNode: async (node, atIndex) => ({
-          node,
-          atIndex: atIndex ?? 0,
-        }),
-        removeNode: () => {},
-        onReconcile: (fn) => {
-          reconcileFn = fn;
-          return () => {
-            reconcileFn = null;
-          };
-        },
-        canAppendRow: () => true,
+  it("emits saved and failed as a writable source answers writes", async () => {
+    const level = testLevel(
+      { nodes: tableNodes() },
+      {
+        createNode: (node) =>
+          node.rowKey === "bad"
+            ? Promise.reject(new Error("validation failed"))
+            : node,
       },
-    };
-    const dataSource: GridDataSource = {
-      rootSource: () => fakeWritable,
-      resolveChild() {
-        throw new Error("not used");
-      },
-      canHaveChildRows: () => true,
-      dispose() {},
-    };
-    const handler = vi.fn();
+    );
+    const saved = vi.fn();
+    const failed = vi.fn();
     const rt = createGridRuntime({
       schema: tableSchema,
-      dataSource,
-      on: { cellReconciled: handler },
+      dataSource: rootTestDataSource(level),
+      on: { saved, failed },
     });
-    expect(reconcileFn).not.toBeNull();
-    reconcileFn!({
-      kind: "agreed",
-      rowKey: "a" as RowKey,
-      colId: "qty",
+
+    rt.root.writeCell({ rowId: makeRowId(rowsRoot, "a"), colId: "qty" }, 5);
+    expect(saved).toHaveBeenCalledWith({
+      path: rowsRoot,
+      op: expect.objectContaining({ kind: "set", rowKey: "a", colId: "qty", value: 5 }),
       value: 5,
     });
-    expect(handler).toHaveBeenCalledWith({
+
+    await rt.root
+      .createRow({ rowKey: "bad", levelName: "rows", columns: { name: "Bad" } })
+      .catch(() => {});
+    expect(failed).toHaveBeenCalledWith({
       path: rowsRoot,
-      event: { kind: "agreed", rowKey: "a", colId: "qty", value: 5 },
+      op: expect.objectContaining({ kind: "insert" }),
+      mark: "rejected",
+      reason: "validation failed",
     });
     rt.dispose();
   });
 
-  it("emits levelStatusChanged when a source's status transitions", () => {
-    let status: import("../data-sources/types").LevelStatus = "initialLoading";
-    const subs = new Set<() => void>();
-    const fake: LevelDataSource = {
-      state: () =>
-        stateWithStatus(status, {
-          nodes: [],
-        }),
-      subscribe: (fn) => {
-        subs.add(fn);
-        return () => {
-          subs.delete(fn);
-        };
-      },
-      dispose: () => {},
-    };
-    const dataSource: GridDataSource = {
-      rootSource: () => fake,
-      resolveChild() {
-        throw new Error("not used");
-      },
-      canHaveChildRows: () => true,
-      dispose() {},
-    };
+  it("emits levelStatusChanged when a source's status transitions", async () => {
+    const level = testLevel({ status: "initialLoading", nodes: [] });
     const handler = vi.fn();
     createGridRuntime({
       schema: tableSchema,
-      dataSource,
+      dataSource: rootTestDataSource(level),
       on: { levelStatusChanged: handler },
     });
-    status = "ready";
-    for (const fn of subs) fn();
+    level.publish({ nodes: [] });
+    await flushMicrotasks();
     expect(handler).toHaveBeenCalledWith({ path: rowsRoot, status: "ready" });
   });
 
-  it("keeps displayed rows stable across status-only source emissions", () => {
-    let status: LevelStatus = "initialLoading";
+  it("keeps displayed rows stable across status-only source emissions", async () => {
     const nodes = tableNodes();
     const footerRows = [{ rowKey: "total" as RowKey, columns: { qty: 3 } }];
-    const subs = new Set<() => void>();
-    const fake: LevelDataSource = {
-      state: () =>
-        stateWithStatus(status, {
-          nodes,
-          footerRows,
-        }),
-      subscribe: (fn) => {
-        subs.add(fn);
-        return () => {
-          subs.delete(fn);
-        };
-      },
-      dispose: () => {},
-    };
-    const dataSource: GridDataSource = {
-      rootSource: () => fake,
-      resolveChild() {
-        throw new Error("not used");
-      },
+    const answer = deferred<FetchAnswer>();
+    let fetches = 0;
+    const dataSource = syncGridDataSource({
+      rootPath: rowsRoot,
+      level: () => ({
+        fetch: () => {
+          fetches += 1;
+          return {
+            request: {},
+            answer: fetches === 1 ? { nodes, footerRows } : answer.promise,
+          };
+        },
+      }),
       canHaveChildRows: () => true,
-      dispose() {},
-    };
+    });
     const rt = createGridRuntime({ schema: tableSchema, dataSource });
     const before = rt.root.displayedRows();
 
-    status = "ready";
-    for (const fn of subs) fn();
+    // ready → refreshing → ready, with the same rows.
+    const refetch = rt.root.data.query!.refetch!();
+    expect(rt.root.data.state().status).toBe("refreshing");
+    expect(rt.root.displayedRows()).toBe(before);
+    answer.resolve({ nodes, footerRows });
+    await refetch;
 
+    expect(rt.root.data.state().status).toBe("ready");
     expect(rt.root.displayedRows()).toBe(before);
   });
 
@@ -946,73 +964,63 @@ describe("GridRuntime", () => {
     expect(dataSourceDispose).toHaveBeenCalledTimes(1);
   });
 
-  it("controller commitEdit drives mutationCommitted through the runtime", () => {
+  it("controller commitEdit drives a write through the runtime", () => {
+    const { dataSource, edits } = tableDataSourceWithEdits();
     const handler = vi.fn();
     const rt = createGridRuntime({
       schema: tableSchema,
-      dataSource: tableDataSource(),
-      on: { mutationCommitted: handler },
+      dataSource,
+      on: { saved: handler },
     });
     const internals = runtimeInternalsFor(rt);
     const c = internals.controllerFor(rowsRoot);
     const coord = { rowId: makeRowId(rowsRoot, "a"), colId: "qty" };
-    internals.cursorManager.setCellRange(rowsRoot, coord, coord);
+    internals.cursorManager.setCellRange(rowsRoot, coord, coord, "take");
     c.startEdit(coord, "doubleClick");
     c.commitEdit(42, "stay", "tabular");
+    expect(edits).toHaveBeenCalledWith([
+      { rowKey: "a", colId: "qty", value: 42 },
+    ]);
     expect(handler).toHaveBeenCalledWith(
       expect.objectContaining({
-        kind: "cell",
         path: rowsRoot,
-        coord,
-        oldValue: 1,
-        newValue: 42,
+        op: expect.objectContaining({ kind: "set", rowKey: "a", colId: "qty", value: 42 }),
+        value: 42,
       }),
     );
   });
 
   it("controller commitEdit fans out across a single-column multi-row selection", () => {
-    const handler = vi.fn();
+    const { dataSource, edits } = tableDataSourceWithEdits();
     const rt = createGridRuntime({
       schema: tableSchema,
-      dataSource: tableDataSource(),
-      on: { mutationCommitted: handler },
+      dataSource,
     });
     const internals = runtimeInternalsFor(rt);
     const c = internals.controllerFor(rowsRoot);
     const aQty = { rowId: makeRowId(rowsRoot, "a"), colId: "qty" };
     const bQty = { rowId: makeRowId(rowsRoot, "b"), colId: "qty" };
 
-    internals.cursorManager.setCellRange(rowsRoot, aQty, bQty);
+    internals.cursorManager.setCellRange(rowsRoot, aQty, bQty, "take");
     c.startEdit(aQty, "doubleClick");
     c.commitEdit(42, "stay", "tabular");
 
     expect(rt.root.displayedRow(aQty.rowId)?.columns.qty).toBe(42);
     expect(rt.root.displayedRow(bQty.rowId)?.columns.qty).toBe(42);
     expect(rt.root.displayedRow(aQty.rowId)?.columns.name).toBe("Apple");
-    expect(handler).toHaveBeenCalledWith({
-      kind: "cells",
-      path: rowsRoot,
-      edits: [
-        {
-          coord: aQty,
-          oldValue: 1,
-          newValue: 42,
-        },
-        {
-          coord: bQty,
-          oldValue: 2,
-          newValue: 42,
-        },
-      ],
-    });
+    // One write, of both cells.
+    expect(edits).toHaveBeenCalledOnce();
+    expect(edits).toHaveBeenCalledWith([
+      { rowKey: "a", colId: "qty", value: 42 },
+      { rowKey: "b", colId: "qty", value: 42 },
+    ]);
   });
 
   it("controller commitEdit keeps multi-column selections to one cell", () => {
-    const handler = vi.fn();
+    const { dataSource, edits } = tableDataSourceWithEdits();
     const rt = createGridRuntime({
       schema: tableSchema,
-      dataSource: tableDataSource(),
-      on: { mutationCommitted: handler },
+      dataSource,
     });
     const internals = runtimeInternalsFor(rt);
     const c = internals.controllerFor(rowsRoot);
@@ -1020,27 +1028,23 @@ describe("GridRuntime", () => {
     const aQty = { rowId: makeRowId(rowsRoot, "a"), colId: "qty" };
     const bQty = { rowId: makeRowId(rowsRoot, "b"), colId: "qty" };
 
-    internals.cursorManager.setCellRange(rowsRoot, aName, bQty);
+    internals.cursorManager.setCellRange(rowsRoot, aName, bQty, "take");
     c.startEdit(aQty, "doubleClick");
     c.commitEdit(42, "stay", "tabular");
 
     expect(rt.root.displayedRow(aQty.rowId)?.columns.qty).toBe(42);
     expect(rt.root.displayedRow(bQty.rowId)?.columns.qty).toBe(2);
-    expect(handler).toHaveBeenCalledWith({
-      kind: "cell",
-      path: rowsRoot,
-      coord: aQty,
-      oldValue: 1,
-      newValue: 42,
-    });
+    expect(edits).toHaveBeenCalledOnce();
+    expect(edits).toHaveBeenCalledWith([
+      { rowKey: "a", colId: "qty", value: 42 },
+    ]);
   });
 
   it("controller commitEdit without selection keeps the single-cell write", () => {
-    const handler = vi.fn();
+    const { dataSource, edits } = tableDataSourceWithEdits();
     const rt = createGridRuntime({
       schema: tableSchema,
-      dataSource: tableDataSource(),
-      on: { mutationCommitted: handler },
+      dataSource,
     });
     const c = runtimeInternalsFor(rt).controllerFor(rowsRoot);
     const coord = { rowId: makeRowId(rowsRoot, "a"), colId: "qty" };
@@ -1050,16 +1054,13 @@ describe("GridRuntime", () => {
 
     expect(rt.root.displayedRow(coord.rowId)?.columns.qty).toBe(42);
     expect(rt.root.displayedRow(makeRowId(rowsRoot, "b"))?.columns.qty).toBe(2);
-    expect(handler).toHaveBeenCalledWith({
-      kind: "cell",
-      path: rowsRoot,
-      coord,
-      oldValue: 1,
-      newValue: 42,
-    });
+    expect(edits).toHaveBeenCalledOnce();
+    expect(edits).toHaveBeenCalledWith([
+      { rowKey: "a", colId: "qty", value: 42 },
+    ]);
   });
 
-  it("controller commitEdit fans out to phantom cells without mutation events for those cells", () => {
+  it("controller commitEdit fans out to draft cells, saving only the data cells", () => {
     const handler = vi.fn();
     const phantomRowKey = "draft1";
     const phantomRowId = makeLevelRowId(rowsRoot, "phantom", phantomRowKey);
@@ -1067,38 +1068,27 @@ describe("GridRuntime", () => {
       schema: tableSchema,
       dataSource: tableDataSource(),
       phantomRows: {},
-      phantoms: createPhantomChannel(
-        new Map([
-          [
-            rowsRoot,
-            [phantom(phantomRowKey, { id: "c", name: "", qty: null })],
-          ],
-        ]),
-      ),
-      on: { mutationCommitted: handler },
+      on: { saved: handler },
     });
+    rt.root.drafts.add(phantomRowKey, { id: "c", name: "", qty: null });
     const internals = runtimeInternalsFor(rt);
     const c = internals.controllerFor(rowsRoot);
     const bQty = { rowId: makeRowId(rowsRoot, "b"), colId: "qty" };
     const phantomQty = { rowId: phantomRowId, colId: "qty" };
 
-    internals.cursorManager.setCellRange(rowsRoot, bQty, phantomQty);
+    internals.cursorManager.setCellRange(rowsRoot, bQty, phantomQty, "take");
     c.startEdit(bQty, "doubleClick");
     c.commitEdit(42, "stay", "tabular");
 
     expect(rt.root.displayedRow(makeRowId(rowsRoot, "a"))?.columns.qty).toBe(1);
     expect(rt.root.displayedRow(bQty.rowId)?.columns.qty).toBe(42);
     expect(rt.root.displayedRow(phantomRowId)?.columns.qty).toBe(42);
+    // The data cell's set is saved; the draft's value waits for its save.
+    expect(handler).toHaveBeenCalledOnce();
     expect(handler).toHaveBeenCalledWith({
-      kind: "cells",
       path: rowsRoot,
-      edits: [
-        {
-          coord: bQty,
-          oldValue: 2,
-          newValue: 42,
-        },
-      ],
+      op: expect.objectContaining({ kind: "set", rowKey: "b", colId: "qty", value: 42 }),
+      value: 42,
     });
   });
 
@@ -1138,26 +1128,17 @@ describe("GridRuntime", () => {
       };
     }
 
+    // `handler` records the writes made: the source's `edit` inputs.
     function clearRuntime(options: { readonly writable?: boolean } = {}) {
-      const handler = vi.fn();
+      const tracked = tableDataSourceWithEdits(clearSchema);
+      const handler = tracked.edits;
       const dataSource =
         options.writable === false
           ? dataSourceWithRoot(readonlyClearSource())
-          : inMemoryGridDataSource({
-              schema: clearSchema,
-              tree: tableNodes(),
-              levels: {
-                rows: {
-                  sortMode: "none",
-                  filterMode: "none",
-                  paginationMode: "none",
-                },
-              },
-            });
+          : tracked.dataSource;
       const rt = createGridRuntime({
         schema: clearSchema,
         dataSource,
-        on: { mutationCommitted: handler },
       });
       const internals = runtimeInternalsFor(rt);
       return {
@@ -1174,26 +1155,22 @@ describe("GridRuntime", () => {
 
     it("clears a selection within the column in one mutation", () => {
       const { rt, handler, cursorManager, controller } = clearRuntime();
-      cursorManager.setCellRange(rowsRoot, aQty, bQty);
+      cursorManager.setCellRange(rowsRoot, aQty, bQty, "take");
 
       expect(controller.handleKey(key("Delete"), "tabular")).toBe(true);
 
       expect(rt.root.displayedRow(aQty.rowId)?.columns.qty).toBe(null);
       expect(rt.root.displayedRow(bQty.rowId)?.columns.qty).toBe(null);
       expect(handler).toHaveBeenCalledTimes(1);
-      expect(handler).toHaveBeenCalledWith({
-        kind: "cells",
-        path: rowsRoot,
-        edits: [
-          { coord: aQty, oldValue: 1, newValue: null },
-          { coord: bQty, oldValue: 2, newValue: null },
-        ],
-      });
+      expect(handler).toHaveBeenCalledWith([
+        { rowKey: "a", colId: "qty", value: null },
+        { rowKey: "b", colId: "qty", value: null },
+      ]);
     });
 
     it("clears the focused cell when no range is selected", () => {
       const { rt, cursorManager, controller } = clearRuntime();
-      cursorManager.moveCellCursorTo({ path: rowsRoot, ...aQty });
+      cursorManager.moveCellCursorTo({ path: rowsRoot, ...aQty }, "take");
 
       expect(controller.handleKey(key("Backspace"), "tabular")).toBe(true);
 
@@ -1203,7 +1180,7 @@ describe("GridRuntime", () => {
 
     it("leaves a column that disables clearing unchanged", () => {
       const { rt, handler, cursorManager, controller } = clearRuntime();
-      cursorManager.moveCellCursorTo({ path: rowsRoot, ...aName });
+      cursorManager.moveCellCursorTo({ path: rowsRoot, ...aName }, "take");
 
       expect(controller.handleKey(key("Delete"), "tabular")).toBe(false);
       expect(rt.root.displayedRow(aName.rowId)?.columns.name).toBe("Apple");
@@ -1214,7 +1191,7 @@ describe("GridRuntime", () => {
       const { rt, handler, cursorManager, controller } = clearRuntime({
         writable: false,
       });
-      cursorManager.moveCellCursorTo({ path: rowsRoot, ...aQty });
+      cursorManager.moveCellCursorTo({ path: rowsRoot, ...aQty }, "take");
 
       expect(controller.handleKey(key("Delete"), "tabular")).toBe(false);
       expect(rt.root.displayedRow(aQty.rowId)?.columns.qty).toBe(1);
@@ -1237,13 +1214,21 @@ describe("GridRuntime", () => {
       columns: { id: "c", name: "Cherry", qty: 3 },
     });
 
-    expect(listener).toHaveBeenCalledTimes(1);
+    // The host's row is a draft the host adds, then saved: the sequence
+    // wakes as the draft shows and as it becomes the data row.
+    expect(listener).toHaveBeenCalled();
+    const afterInsertCalls = listener.mock.calls.length;
     const afterInsert = rt.root.displayedRowSequence();
     expect(afterInsert).not.toBe(before);
+    expect(afterInsert.rows.map((row) => row.id)).toEqual([
+      makeRowId(rowsRoot, "a"),
+      makeRowId(rowsRoot, "b"),
+      makeRowId(rowsRoot, "c"),
+    ]);
 
     await rt.root.removeRow("c");
 
-    expect(listener).toHaveBeenCalledTimes(2);
+    expect(listener).toHaveBeenCalledTimes(afterInsertCalls + 1);
     expect(rt.root.displayedRowSequence()).not.toBe(afterInsert);
   });
 
@@ -1267,7 +1252,8 @@ describe("GridRuntime", () => {
       columns: { id: "c", name: "Cherry", qty: 3 },
     });
 
-    expect(listener).toHaveBeenCalledTimes(2);
+    // The host's draft shows, then becomes the saved row.
+    expect(listener.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
   it("subscribeDisplayedRow wakes on a single-cell edit without waking the row sequence", () => {
@@ -1311,7 +1297,7 @@ describe("GridRuntime", () => {
 
     const phantomRow = vi.fn();
     rt.root.subscribeDisplayedRow(phantomId, phantomRow);
-    rt.root.drafts.setCell("draft1", "name", "Y");
+    expect(rt.root.drafts.setCell("draft1", "name", "Y")).toBe(true);
 
     expect(sequence).toHaveBeenCalledTimes(1);
     expect(rt.root.displayedRowSequence()).toBe(afterAdd);
@@ -1403,39 +1389,14 @@ describe("GridRuntime", () => {
     ]);
   });
 
-  it("editing a phantom row stays local and does not emit mutationCommitted", () => {
-    const applyChanges = vi.fn();
-    const mutationCommitted = vi.fn();
-    const source: WritableTestSource = {
-      state: () =>
-        readyState({
-          nodes: [],
-        }),
-      subscribe: () => () => {},
-      dispose: () => {},
-      write: {
-        applyChanges,
-        createNode: async (node, atIndex) => ({
-          node,
-          atIndex: atIndex ?? 0,
-        }),
-        removeNode: () => {},
-        onReconcile: () => () => {},
-        canAppendRow: () => true,
-      },
-    };
+  it("editing a phantom row makes a draft, sending and emitting nothing", () => {
+    const level = testLevel({ nodes: [] });
+    const saved = vi.fn();
     const rt = createGridRuntime({
       schema: tableSchema,
-      dataSource: {
-        rootSource: () => source,
-        resolveChild: () => {
-          throw new Error("not used");
-        },
-        canHaveChildRows: () => true,
-        dispose: () => {},
-      },
+      dataSource: rootTestDataSource(level),
       phantomRows: {},
-      on: { mutationCommitted },
+      on: { saved },
     });
 
     const phantomRow = rt.root.drafts.get()[0];
@@ -1447,8 +1408,8 @@ describe("GridRuntime", () => {
       "New row",
     );
 
-    expect(applyChanges).not.toHaveBeenCalled();
-    expect(mutationCommitted).not.toHaveBeenCalled();
+    expect(level.commit).not.toHaveBeenCalled();
+    expect(saved).not.toHaveBeenCalled();
     expect(rt.root.drafts.get()[0].columns.name).toBe("New row");
   });
 
@@ -1464,7 +1425,7 @@ describe("GridRuntime", () => {
       rowId: makeRowId(rowsRoot, "b"),
       colId: "qty",
     };
-    internals.cursorManager.moveCellCursorTo(lastDataCursor);
+    internals.cursorManager.moveCellCursorTo(lastDataCursor, "take");
 
     internals.coordinator.navigateCell(
       rowsRoot,
@@ -1496,15 +1457,15 @@ describe("GridRuntime", () => {
   });
 
   it("ArrowDown at a non-final page boundary does not create a phantom", () => {
-    const source = writableSourceFromSnapshot(
+    const level = testLevel(
       {
         nodes: tableNodes(),
       },
-      () => false,
+      { canAppendRow: () => false },
     );
     const rt = createGridRuntime({
       schema: tableSchema,
-      dataSource: dataSourceWithRoot(source),
+      dataSource: rootTestDataSource(level),
       phantomRows: {},
     });
     const internals = runtimeInternalsFor(rt);
@@ -1513,7 +1474,7 @@ describe("GridRuntime", () => {
       rowId: makeRowId(rowsRoot, "b"),
       colId: "qty",
     };
-    internals.cursorManager.moveCellCursorTo(lastPageRowCursor);
+    internals.cursorManager.moveCellCursorTo(lastPageRowCursor, "take");
 
     internals.coordinator.navigateCell(
       rowsRoot,
@@ -1533,7 +1494,7 @@ describe("GridRuntime", () => {
   });
 
   it("ArrowDown before a footer requests a loaded-row boundary instead of creating a phantom", () => {
-    const source = writableSourceFromSnapshot(
+    const level = testLevel(
       {
         nodes: [
           {
@@ -1544,14 +1505,16 @@ describe("GridRuntime", () => {
         ],
         footerRows: [{ rowKey: "total", columns: { qty: 2 } }],
       },
-      () => false,
+      { canAppendRow: () => false },
     );
-    const onLoadedRowsBoundary = vi.fn(() =>
-      unchangedLoadResult(source.state()),
+    let rt: ReturnType<typeof createGridRuntime>;
+    const onLoadedRowsBoundary = vi.fn(
+      (): Promise<SourceLoadResult> =>
+        Promise.resolve({ kind: "unchanged", state: rt.root.data.state() }),
     );
-    const rt = createGridRuntime({
+    rt = createGridRuntime({
       schema: tableSchema,
-      dataSource: dataSourceWithRoot(source),
+      dataSource: rootTestDataSource(level),
       phantomRows: {},
       onLoadedRowsBoundary,
     });
@@ -1561,7 +1524,7 @@ describe("GridRuntime", () => {
       rowId: makeRowId(rowsRoot, "b"),
       colId: "qty",
     };
-    internals.cursorManager.moveCellCursorTo(lastDataCursor);
+    internals.cursorManager.moveCellCursorTo(lastDataCursor, "take");
 
     internals.coordinator.navigateCell(
       rowsRoot,
@@ -1587,13 +1550,13 @@ describe("GridRuntime", () => {
   });
 
   it("requestLoadedRowsBoundary returns false while the source snapshot is loading", () => {
-    const mutable = mutableWritableSource({
+    const mutable = testLevel({
       status: "initialLoading",
       nodes: tableNodes(),
     });
     const rt = createGridRuntime({
       schema: tableSchema,
-      dataSource: dataSourceWithRoot(mutable.source),
+      dataSource: rootTestDataSource(mutable),
     });
 
     const accepted = runtimeInternalsFor(rt).requestLoadedRowsBoundary({
@@ -1612,14 +1575,14 @@ describe("GridRuntime", () => {
     expect(accepted).toBe(false);
   });
 
-  it("does not record pending loaded-row boundary navigation while loading", () => {
-    const mutable = mutableWritableSource({
+  it("does not record pending loaded-row boundary navigation while loading", async () => {
+    const mutable = testLevel({
       status: "initialLoading",
       nodes: tableNodes(),
     });
     const rt = createGridRuntime({
       schema: tableSchema,
-      dataSource: dataSourceWithRoot(mutable.source),
+      dataSource: rootTestDataSource(mutable),
     });
 
     expect(
@@ -1646,6 +1609,8 @@ describe("GridRuntime", () => {
         },
       ],
     });
+    await flushMicrotasks();
+    expect(rt.root.data.state().status).toBe("ready");
 
     expect(
       runtimeInternalsFor(rt).cursorManager.currentCellCursor(),
@@ -1653,7 +1618,7 @@ describe("GridRuntime", () => {
   });
 
   it("returns false when the host loaded-row boundary hook declines", () => {
-    const mutable = mutableWritableSource({
+    const mutable = testLevel({
       nodes: [
         {
           rowKey: "b",
@@ -1665,7 +1630,7 @@ describe("GridRuntime", () => {
     const onLoadedRowsBoundary = vi.fn(() => false as const);
     const rt = createGridRuntime({
       schema: tableSchema,
-      dataSource: dataSourceWithRoot(mutable.source),
+      dataSource: rootTestDataSource(mutable),
       onLoadedRowsBoundary,
     });
 
@@ -1683,7 +1648,7 @@ describe("GridRuntime", () => {
   });
 
   it("ready loaded-row boundary navigation records and resolves focus after host load", async () => {
-    const mutable = mutableWritableSource({
+    const mutable = testLevel({
       nodes: [
         {
           rowKey: "b",
@@ -1692,6 +1657,7 @@ describe("GridRuntime", () => {
         },
       ],
     });
+    let rt: ReturnType<typeof createGridRuntime>;
     const onLoadedRowsBoundary = vi.fn(async () => {
       mutable.publish({
         nodes: [
@@ -1702,13 +1668,13 @@ describe("GridRuntime", () => {
           },
         ],
       });
-      const state = mutable.source.state();
+      const state = rt.root.data.state();
       if (state.status !== "ready") throw new Error("expected ready");
       return { kind: "ready" as const, state };
     });
-    const rt = createGridRuntime({
+    rt = createGridRuntime({
       schema: tableSchema,
-      dataSource: dataSourceWithRoot(mutable.source),
+      dataSource: rootTestDataSource(mutable),
       onLoadedRowsBoundary,
     });
 
@@ -1736,7 +1702,7 @@ describe("GridRuntime", () => {
   });
 
   it("ArrowDown at the final datasource row of a paginated source creates a phantom", () => {
-    const source = writableSourceFromSnapshot({
+    const level = testLevel({
       nodes: [
         {
           rowKey: "c",
@@ -1747,7 +1713,7 @@ describe("GridRuntime", () => {
     });
     const rt = createGridRuntime({
       schema: tableSchema,
-      dataSource: dataSourceWithRoot(source),
+      dataSource: rootTestDataSource(level),
       phantomRows: {},
     });
     const internals = runtimeInternalsFor(rt);
@@ -1755,7 +1721,7 @@ describe("GridRuntime", () => {
       path: rowsRoot,
       rowId: makeRowId(rowsRoot, "c"),
       colId: "qty",
-    });
+    }, "take");
 
     internals.coordinator.navigateCell(
       rowsRoot,
@@ -1775,10 +1741,10 @@ describe("GridRuntime", () => {
   });
 
   it("does not eagerly create an empty-path phantom for an empty non-final page", () => {
-    const source = writableSourceFromSnapshot({ nodes: [] }, () => false);
+    const level = testLevel({ nodes: [] }, { canAppendRow: () => false });
     const rt = createGridRuntime({
       schema: tableSchema,
-      dataSource: dataSourceWithRoot(source),
+      dataSource: rootTestDataSource(level),
       phantomRows: {},
     });
 
@@ -1787,13 +1753,13 @@ describe("GridRuntime", () => {
   });
 
   it("creates an empty-path phantom on the first page when total count is unknown", () => {
-    const source = writableSourceFromSnapshot({
+    const level = testLevel({
       nodes: [],
     });
 
     const rt = createGridRuntime({
       schema: tableSchema,
-      dataSource: dataSourceWithRoot(source),
+      dataSource: rootTestDataSource(level),
       phantomRows: {},
     });
 
@@ -1804,7 +1770,7 @@ describe("GridRuntime", () => {
   });
 
   it("removes a blank append phantom when the source leaves the append boundary", () => {
-    const source = mutableWritableSource({
+    const source = testLevel({
       nodes: [
         {
           rowKey: "c",
@@ -1815,7 +1781,7 @@ describe("GridRuntime", () => {
     });
     const rt = createGridRuntime({
       schema: tableSchema,
-      dataSource: dataSourceWithRoot(source.source),
+      dataSource: rootTestDataSource(source),
       phantomRows: {},
     });
     const internals = runtimeInternalsFor(rt);
@@ -1823,7 +1789,7 @@ describe("GridRuntime", () => {
       path: rowsRoot,
       rowId: makeRowId(rowsRoot, "c"),
       colId: "qty",
-    });
+    }, "take");
     internals.coordinator.navigateCell(
       rowsRoot,
       {
@@ -1848,8 +1814,7 @@ describe("GridRuntime", () => {
   });
 
   it("leaving a nonblank phantom row creates one authoritative row", async () => {
-    const mutationCommitted = vi.fn();
-    const phantomRowCommitted = vi.fn();
+    const saved = vi.fn();
     const rt = createGridRuntime({
       schema: tableSchema,
       dataSource: inMemoryGridDataSource({
@@ -1864,10 +1829,7 @@ describe("GridRuntime", () => {
         },
       }),
       phantomRows: {},
-      on: {
-        mutationCommitted,
-        phantomRowCommitted,
-      },
+      on: { saved },
     });
     const internals = runtimeInternalsFor(rt);
     const phantomRow = rt.root.drafts.get()[0];
@@ -1876,78 +1838,92 @@ describe("GridRuntime", () => {
       path: rowsRoot,
       rowId,
       colId: "name",
-    });
-    rt.root.writeCell({ rowId, colId: "id" }, "c");
+    }, "take");
+    expect(rt.root.writeCell({ rowId, colId: "id" }, "c")).toBe(true);
     rt.root.writeCell({ rowId, colId: "name" }, "Cherry");
 
     internals.cursorManager.clearCellCursor();
     await flushMicrotasks();
 
-    expect(rt.root.drafts.get()).toHaveLength(0);
+    // The draft became the data row. What remains is the runtime's blank
+    // entry row, which a value typed into the first one put below it.
+    expect(
+      rt.root.drafts.get().map((draft) => [draft.columns, draft.state]),
+    ).toEqual([[{}, { kind: "editing" }]]);
     expect(
       rt.root.data.state().snapshot.nodes.map((node) => node.columns.id),
     ).toEqual(["c"]);
-    expect(mutationCommitted).toHaveBeenCalledTimes(1);
-    expect(phantomRowCommitted).toHaveBeenCalledTimes(1);
+    // One write, the draft's insert, saved under its own key.
+    expect(saved).toHaveBeenCalledTimes(1);
+    expect(saved).toHaveBeenCalledWith({
+      path: rowsRoot,
+      op: expect.objectContaining({ kind: "insert" }),
+      node: {
+        rowKey: phantomRow.rowKey,
+        levelName: "rows",
+        columns: { id: "c", name: "Cherry" },
+      },
+      draftKey: phantomRow.rowKey,
+    });
   });
 
   it("leaving a nonblank child-level phantom row creates one child row", async () => {
     const booksRoot = rootPath("books");
     const quotesPath = childPath(booksRoot, "book-1", "quotes");
-    const createQuoteNode = vi.fn<WriteCapability["createNode"]>(
-      async (node, atIndex) => ({
-        node: {
+    const books = testLevel({
+      nodes: [
+        {
+          rowKey: "book-1",
+          levelName: "books",
+          columns: { id: "book-1", title: "Dune" },
+        },
+      ],
+    });
+    const quotes = testLevel(
+      {
+        nodes: [
+          {
+            rowKey: "quote-1",
+            levelName: "quotes",
+            columns: { id: "quote-1", text: "Fear is the mind-killer." },
+          },
+          {
+            rowKey: "quote-2",
+            levelName: "quotes",
+            columns: { id: "quote-2", text: "The sleeper must awaken." },
+          },
+        ],
+      },
+      {
+        // The server keys the new quote.
+        createNode: (node) => ({
           rowKey: "quote-3",
           levelName: "quotes",
           columns: { id: "quote-3", ...node.columns },
-        },
-        atIndex: atIndex ?? 2,
-      }),
+        }),
+      },
     );
-    const phantomRowCommitted = vi.fn();
+    const createQuoteNode = quotes.createNode;
+    const saved = vi.fn();
     const rt = createGridRuntime({
       schema: booksSchema,
-      dataSource: {
-        rootSource: () =>
-          writableSourceWithCreate(vi.fn(), [
-            {
-              rowKey: "book-1",
-              levelName: "books",
-              columns: { id: "book-1", title: "Dune" },
-            },
-          ]),
-        resolveChild: (parentPath, parentRowKey, childLevelName) => {
-          expect(parentPath).toBe(booksRoot);
-          expect(parentRowKey).toBe("book-1");
-          expect(childLevelName).toBe("quotes");
-          return writableSourceWithCreate(createQuoteNode, [
-            {
-              rowKey: "quote-1",
-              levelName: "quotes",
-              columns: { id: "quote-1", text: "Fear is the mind-killer." },
-            },
-            {
-              rowKey: "quote-2",
-              levelName: "quotes",
-              columns: { id: "quote-2", text: "The sleeper must awaken." },
-            },
-          ]);
-        },
-        canHaveChildRows: () => true,
-        dispose: () => {},
-      },
+      dataSource: testDataSource(booksRoot, (path) => {
+        if (path === booksRoot) return books;
+        expect(path).toBe(quotesPath);
+        return quotes;
+      }),
       phantomRows: {},
-      on: { phantomRowCommitted },
+      on: { saved },
     });
     rt.root.childLevels!.toggle(makeRowId(booksRoot, "book-1"));
     const internals = runtimeInternalsFor(rt);
-    const quotes = rt.level(quotesPath);
+    const quotesLevel = rt.level(quotesPath);
 
     internals.cursorManager.moveCellCursorTo({
       path: quotesPath,
       rowId: makeRowId(quotesPath, "quote-2"),
       colId: "text",
-    });
+    }, "take");
     internals.coordinator.navigateCell(
       quotesPath,
       {
@@ -1960,7 +1936,7 @@ describe("GridRuntime", () => {
     );
 
     expect(rt.root.drafts.get()).toHaveLength(0);
-    const quotePhantoms = quotes.drafts.get();
+    const quotePhantoms = quotesLevel.drafts.get();
     expect(quotePhantoms).toHaveLength(1);
     const phantomRow = quotePhantoms[0];
     const phantomRowId = makeLevelRowId(
@@ -1973,9 +1949,9 @@ describe("GridRuntime", () => {
       rowId: phantomRowId,
       colId: "text",
     });
-    expect(quotes.displayedRow(phantomRowId)?.kind).toBe("phantom");
+    expect(quotesLevel.displayedRow(phantomRowId)?.kind).toBe("phantom");
 
-    quotes.writeCell(
+    quotesLevel.writeCell(
       { rowId: phantomRowId, colId: "text" },
       "The mystery of life isn't a problem to solve.",
     );
@@ -1993,10 +1969,10 @@ describe("GridRuntime", () => {
       },
       undefined,
     );
-    expect(quotes.drafts.get()).toHaveLength(0);
-    expect(phantomRowCommitted).toHaveBeenCalledWith({
+    expect(quotesLevel.drafts.get()).toHaveLength(0);
+    expect(saved).toHaveBeenCalledWith({
       path: quotesPath,
-      rowKey: phantomRow.rowKey,
+      op: expect.objectContaining({ kind: "insert" }),
       node: {
         rowKey: "quote-3",
         levelName: "quotes",
@@ -2005,21 +1981,20 @@ describe("GridRuntime", () => {
           text: "The mystery of life isn't a problem to solve.",
         },
       },
-      atIndex: 2,
+      draftKey: phantomRow.rowKey,
     });
+    expect(
+      quotesLevel.displayedRows().rows.map((row) => row.id),
+    ).toContain(makeRowId(quotesPath, "quote-3"));
   });
 
   it("double commitPhantomRow reuses the pending create", async () => {
-    const created = deferred<{
-      node: TreeNode;
-      atIndex: number;
-    }>();
-    const createNode = vi.fn<WriteCapability["createNode"]>(
-      () => created.promise,
-    );
+    const created = deferred<TreeNode>();
+    const level = testLevel({ nodes: [] }, { createNode: () => created.promise });
+    const createNode = level.createNode;
     const rt = createGridRuntime({
       schema: tableSchema,
-      dataSource: dataSourceWithRoot(writableSourceWithCreate(createNode)),
+      dataSource: rootTestDataSource(level),
       phantomRows: {},
     });
     rt.root.drafts.add("draft1", { id: "c", name: "Cherry" });
@@ -2027,7 +2002,7 @@ describe("GridRuntime", () => {
     const first = rt.root.drafts.commit("draft1");
     const second = rt.root.drafts.commit("draft1");
 
-    expect(second).toBe(first);
+    // The second call waits on the insert already out.
     expect(createNode).toHaveBeenCalledTimes(1);
 
     const serverNode: TreeNode = {
@@ -2035,21 +2010,19 @@ describe("GridRuntime", () => {
       levelName: "rows",
       columns: { id: "c", name: "Cherry" },
     };
-    created.resolve({ node: serverNode, atIndex: 0 });
-    await expect(first).resolves.toEqual({ node: serverNode, atIndex: 0 });
+    created.resolve(serverNode);
+    await expect(first).resolves.toEqual({ node: serverNode });
+    await expect(second).resolves.toEqual({ node: serverNode });
+    expect(createNode).toHaveBeenCalledTimes(1);
   });
 
   it("cursor leave plus direct commit does not create a phantom twice", async () => {
-    const created = deferred<{
-      node: TreeNode;
-      atIndex: number;
-    }>();
-    const createNode = vi.fn<WriteCapability["createNode"]>(
-      () => created.promise,
-    );
+    const created = deferred<TreeNode>();
+    const level = testLevel({ nodes: [] }, { createNode: () => created.promise });
+    const createNode = level.createNode;
     const rt = createGridRuntime({
       schema: tableSchema,
-      dataSource: dataSourceWithRoot(writableSourceWithCreate(createNode)),
+      dataSource: rootTestDataSource(level),
       phantomRows: {},
     });
     const internals = runtimeInternalsFor(rt);
@@ -2059,34 +2032,29 @@ describe("GridRuntime", () => {
       path: rowsRoot,
       rowId,
       colId: "name",
-    });
+    }, "take");
     rt.root.writeCell({ rowId, colId: "id" }, "c");
 
     internals.cursorManager.clearCellCursor();
     const direct = rt.root.drafts.commit(phantomRow.rowKey);
 
     expect(createNode).toHaveBeenCalledTimes(1);
-    created.resolve({
-      node: { rowKey: "c", levelName: "rows", columns: { id: "c" } },
-      atIndex: 0,
-    });
+    created.resolve({ rowKey: "c", levelName: "rows", columns: { id: "c" } });
     await expect(direct).resolves.toEqual({
       node: { rowKey: "c", levelName: "rows", columns: { id: "c" } },
-      atIndex: 0,
     });
+    expect(createNode).toHaveBeenCalledTimes(1);
   });
 
-  it("committing a phantom snapshots columns and rejects edits while saving", async () => {
-    const created = deferred<{
-      node: TreeNode;
-      atIndex: number;
-    }>();
-    const createNode = vi.fn<WriteCapability["createNode"]>(
-      () => created.promise,
-    );
+  // A saving draft takes edits: they are sets queued behind its insert,
+  // which goes out with the values the draft had when it was saved.
+  it("committing a phantom snapshots columns and queues edits made while saving behind the insert", async () => {
+    const created = deferred<TreeNode>();
+    const level = testLevel({ nodes: [] }, { createNode: () => created.promise });
+    const createNode = level.createNode;
     const rt = createGridRuntime({
       schema: tableSchema,
-      dataSource: dataSourceWithRoot(writableSourceWithCreate(createNode)),
+      dataSource: rootTestDataSource(level),
       phantomRows: {},
     });
     rt.root.drafts.add("draft1", { id: "c", name: "Cherry" });
@@ -2094,13 +2062,11 @@ describe("GridRuntime", () => {
 
     const promise = rt.root.drafts.commit("draft1");
 
-    expect(() =>
-      rt.root.writeCell({ rowId, colId: "name" }, "Changed"),
-    ).toThrow(/is saving and cannot be edited/);
+    expect(rt.root.writeCell({ rowId, colId: "name" }, "Changed")).toBe(true);
     expect(
       rt.root.drafts.get().find((draft) => draft.rowKey === "draft1")?.columns
         .name,
-    ).toBe("Cherry");
+    ).toBe("Changed");
     expect(createNode).toHaveBeenCalledWith(
       {
         rowKey: "draft1",
@@ -2110,52 +2076,55 @@ describe("GridRuntime", () => {
       undefined,
     );
 
-    expect(() =>
+    expect(
       rt.root.drafts.setCell("draft1", "name", "Direct channel edit"),
-    ).toThrow(/is saving and cannot be edited/);
+    ).toBe(true);
+    expect(
+      rt.root.drafts.get().find((draft) => draft.rowKey === "draft1")?.columns
+        .name,
+    ).toBe("Direct channel edit");
+    // Only the insert is out; the edits wait behind it.
+    expect(level.commit).toHaveBeenCalledTimes(1);
+
     created.resolve({
-      node: {
-        rowKey: "c",
-        levelName: "rows",
-        columns: { id: "c", name: "Cherry" },
-      },
-      atIndex: 0,
+      rowKey: "c",
+      levelName: "rows",
+      columns: { id: "c", name: "Cherry" },
     });
     await promise;
+    await flushMicrotasks();
     expect(createNode.mock.calls[0][0].columns.name).toBe("Cherry");
+    // The queued edit goes out as a set on the saved row.
+    const sets = level.commit.mock.calls
+      .slice(1)
+      .flatMap(([ops]) => ops)
+      .filter((op) => op.kind === "set");
+    expect(sets.at(-1)).toMatchObject({
+      kind: "set",
+      rowKey: "c",
+      colId: "name",
+      value: "Direct channel edit",
+    });
+    expect(rt.root.displayedRow(makeRowId(rowsRoot, "c"))?.columns.name).toBe(
+      "Direct channel edit",
+    );
   });
 
   it("failed phantom row creates keep the phantom with failure state", async () => {
-    const createFailed = vi.fn();
-    const source: WritableTestSource = {
-      state: () =>
-        readyState({
-          nodes: [],
-        }),
-      subscribe: () => () => {},
-      dispose: () => {},
-      write: {
-        applyChanges: () => {},
-        createNode: async () => {
+    const failed = vi.fn();
+    const level = testLevel(
+      { nodes: [] },
+      {
+        createNode: () => {
           throw new Error("validation failed");
         },
-        removeNode: () => {},
-        onReconcile: () => () => {},
-        canAppendRow: () => true,
       },
-    };
+    );
     const rt = createGridRuntime({
       schema: tableSchema,
-      dataSource: {
-        rootSource: () => source,
-        resolveChild: () => {
-          throw new Error("not used");
-        },
-        canHaveChildRows: () => true,
-        dispose: () => {},
-      },
+      dataSource: rootTestDataSource(level),
       phantomRows: {},
-      on: { phantomRowCreateFailed: createFailed },
+      on: { failed },
     });
     const internals = runtimeInternalsFor(rt);
     const phantomRow = rt.root.drafts.get()[0];
@@ -2164,26 +2133,43 @@ describe("GridRuntime", () => {
       path: rowsRoot,
       rowId,
       colId: "name",
-    });
+    }, "take");
     rt.root.writeCell({ rowId, colId: "name" }, "Cherry");
 
     internals.cursorManager.clearCellCursor();
     await flushMicrotasks();
 
-    expect(rt.root.drafts.get()).toHaveLength(1);
-    expect(rt.root.drafts.get()[0].state).toEqual({
+    const draft = () =>
+      rt.root.drafts.get().find((row) => row.rowKey === phantomRow.rowKey)!;
+    // The refused draft stays, above the blank entry row.
+    expect(rt.root.drafts.get().map((row) => row.rowKey)[0]).toBe(
+      phantomRow.rowKey,
+    );
+    expect(draft().state).toEqual({
       kind: "failed",
       reason: "validation failed",
     });
-    expect(createFailed).toHaveBeenCalledWith({
+    expect(failed).toHaveBeenCalledWith({
       path: rowsRoot,
-      rowKey: phantomRow.rowKey,
+      op: expect.objectContaining({
+        kind: "insert",
+        node: expect.objectContaining({ rowKey: phantomRow.rowKey }),
+      }),
+      mark: "rejected",
       reason: "validation failed",
     });
 
+    // Editing the refused draft keeps the refusal beside it until it is
+    // saved again; saving again sends the values on screen.
     rt.root.writeCell({ rowId, colId: "name" }, "Cherry retry");
-    expect(rt.root.drafts.get()[0].state).toEqual({ kind: "editing" });
-    expect(rt.root.drafts.get()[0].columns.name).toBe("Cherry retry");
+    expect(draft().state).toEqual({
+      kind: "failed",
+      reason: "validation failed",
+    });
+    expect(draft().columns.name).toBe("Cherry retry");
+    await rt.root.drafts.commit(phantomRow.rowKey).catch(() => {});
+    expect(level.createNode).toHaveBeenCalledTimes(2);
+    expect(level.createNode.mock.calls[1][0].columns.name).toBe("Cherry retry");
   });
 
   it("a cell write on a different path does not invalidate sibling pipelines", () => {
@@ -2201,114 +2187,37 @@ describe("GridRuntime", () => {
     expect(rt.level(itemsPath).displayedRows()).toBe(beforeChild);
   });
 
-  it("createRow and removeRow are runtime verbs and emit mutationCommitted", async () => {
-    const mutation = vi.fn();
+  it("createRow and removeRow are runtime verbs and emit saved", async () => {
+    const saved = vi.fn();
     const rt = createGridRuntime({
       schema: tableSchema,
       dataSource: tableDataSource(),
-      on: { mutationCommitted: mutation },
+      on: { saved },
     });
     const node: TreeNode = {
       rowKey: "c",
       levelName: "rows",
       columns: { id: "c", name: "Cherry", qty: 3 },
     };
-    await rt.root.createRow(node);
+    await expect(rt.root.createRow(node)).resolves.toEqual({ node });
     expect(
       rt.root.data.state().snapshot.nodes.map((n) => n.columns.id),
     ).toEqual(["a", "b", "c"]);
-    expect(mutation).toHaveBeenLastCalledWith({
-      kind: "insert",
+    expect(saved).toHaveBeenLastCalledWith({
       path: rowsRoot,
+      op: { kind: "insert", node },
       node,
-      atIndex: 2,
+      draftKey: "c",
     });
 
     await rt.root.removeRow("b");
     expect(
       rt.root.data.state().snapshot.nodes.map((n) => n.columns.id),
     ).toEqual(["a", "c"]);
-    expect(mutation).toHaveBeenLastCalledWith({
-      kind: "remove",
+    expect(saved).toHaveBeenLastCalledWith({
       path: rowsRoot,
-      node: {
-        rowKey: "b",
-        levelName: "rows",
-        columns: { id: "b", name: "Banana", qty: 2 },
-      },
-      atIndex: 1,
+      op: { kind: "remove", rowKey: "b" },
     });
-  });
-
-  it("addSavedRow adds a saved row without saving it or emitting mutationCommitted", () => {
-    const mutation = vi.fn();
-    const mutable = mutableWritableSource({ nodes: tableNodes() });
-    const addSavedNode: NonNullable<WriteCapability["addSavedNode"]> = (
-      node,
-      atIndex = 0,
-    ) => {
-      const nodes = mutable.source.state().snapshot.nodes.slice();
-      nodes.splice(atIndex, 0, node);
-      mutable.publish({ nodes });
-      return { node, atIndex };
-    };
-    const createNode = vi.spyOn(mutable.source.write, "createNode");
-    const source: WritableTestSource = {
-      ...mutable.source,
-      write: { ...mutable.source.write, addSavedNode },
-    };
-    const rt = createGridRuntime({
-      schema: tableSchema,
-      dataSource: dataSourceWithRoot(source),
-      on: { mutationCommitted: mutation },
-    });
-    const node: TreeNode = {
-      rowKey: "c",
-      levelName: "rows",
-      columns: { id: "c", name: "Cherry", qty: 3 },
-    };
-
-    expect(rt.root.addSavedRow(node, 0)).toBe(true);
-    expect(
-      rt.root.data.state().snapshot.nodes.map((n) => n.columns.id),
-    ).toEqual(["c", "a", "b"]);
-    expect(createNode).not.toHaveBeenCalled();
-    expect(mutation).not.toHaveBeenCalled();
-
-    expect(() => rt.root.addSavedRow(node)).toThrow(
-      'GridRuntime.addSavedRow: duplicate TreeNode.rowKey "c"',
-    );
-  });
-
-  it("addSavedRow returns false for a source that cannot add a saved row", () => {
-    const node: TreeNode = {
-      rowKey: "c",
-      levelName: "rows",
-      columns: { id: "c", name: "Cherry", qty: 3 },
-    };
-    // A writable source without `write.addSavedNode`.
-    const withoutAddSaved = createGridRuntime({
-      schema: tableSchema,
-      dataSource: tableDataSource(),
-    });
-    expect(withoutAddSaved.root.addSavedRow(node)).toBe(false);
-
-    const memory = inMemoryLevelSource({
-      initialNodes: tableNodes(),
-      columns: tableSchema.levels.rows.columns,
-      sortMode: "none",
-      filterMode: "none",
-      paginationMode: "none",
-    });
-    const readonly = createGridRuntime({
-      schema: tableSchema,
-      dataSource: dataSourceWithRoot({
-        state: memory.state,
-        subscribe: memory.subscribe,
-        dispose: memory.dispose,
-      }),
-    });
-    expect(readonly.root.addSavedRow(node)).toBe(false);
   });
 
   it("plans and applies cursor continuation before a row removal", async () => {
@@ -2329,7 +2238,7 @@ describe("GridRuntime", () => {
       path: rowsRoot,
       rowId: b,
       colId: "qty",
-    });
+    }, "take");
     internals.controllerFor(rowsRoot).flushEffects();
 
     const continuation = internals.planCursorContinuationForRowRemoval([
@@ -2384,6 +2293,439 @@ describe("GridRuntime", () => {
     expect(internals.coordinator.getState().rowSelectionLead).toBe(null);
   });
 
+  describe("Shift gestures on row selection", () => {
+    // Rows r1..r15 in key order. `qty` is the sort key; by default it follows
+    // the key order.
+    function fifteenRows(
+      qtyOf: (n: number) => number = (n) => n,
+      interaction: GridInteractionConfig = ROW_MULTISELECT_LIST,
+    ) {
+      const rt = createGridRuntime({
+        schema: tableSchema,
+        dataSource: inMemoryGridDataSource({
+          schema: tableSchema,
+          tree: Array.from({ length: 15 }, (_, i) => ({
+            rowKey: `r${i + 1}`,
+            levelName: "rows",
+            columns: { id: `r${i + 1}`, name: `r${i + 1}`, qty: qtyOf(i + 1) },
+          })),
+          levels: {
+            rows: {
+              sortMode: "client",
+              // The filter value is the list of row ids to hide.
+              filterMode: "client",
+              compileFilter: (hidden: readonly string[] | undefined) =>
+                hidden
+                  ? (columns) => !hidden.includes(String(columns.id))
+                  : undefined,
+              paginationMode: "none",
+            },
+          },
+        }),
+        interaction,
+      });
+      const internals = runtimeInternalsFor(rt);
+      const shiftArrow = (direction: "up" | "down") =>
+        internals.coordinator.navigateRow(rowsRoot, {
+          type: "moveActiveRow",
+          direction,
+          extend: true,
+        });
+      return { rt, internals, shiftArrow };
+    }
+    const id = (n: number) => makeRowId(rowsRoot, `r${n}`);
+    const ids = (...ns: number[]) => ns.map(id);
+    const span = (from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, i) => id(from + i));
+
+    it("keeps the anchor when a range is extended upward", () => {
+      const { rt } = fifteenRows();
+
+      rt.root.selectRow(id(10));
+      rt.root.extendRowSelectionTo(id(5));
+      expect(rt.root.selectedRowIds()).toEqual(span(5, 10));
+
+      // Shift-extending again moves the head, so the selection now runs from
+      // the original anchor at row 10 down to row 12.
+      rt.root.extendRowSelectionTo(id(12));
+      expect(rt.root.selectedRowIds()).toEqual(span(10, 12));
+    });
+
+    it("Shift+Up grows past two rows and Shift+Down shrinks it back", () => {
+      const { rt, internals, shiftArrow } = fifteenRows();
+      internals.cursorManager.moveRowCursorTo(
+        { path: rowsRoot, rowId: id(10) },
+        "take",
+      );
+
+      shiftArrow("up");
+      shiftArrow("up");
+      shiftArrow("up");
+      expect(rt.root.selectedRowIds()).toEqual(span(7, 10));
+
+      shiftArrow("down");
+      expect(rt.root.selectedRowIds()).toEqual(span(8, 10));
+    });
+
+    it("Shift-tick adds the range to rows ticked before it", () => {
+      const { rt } = fifteenRows();
+
+      rt.root.toggleRowSelection(id(3));
+      rt.root.toggleRowSelection(id(7));
+      rt.root.extendRowSelectionTo(id(10));
+
+      expect(rt.root.selectedRowIds()).toEqual([id(3), ...span(7, 10)]);
+    });
+
+    it("moving the cursor anchors the next Shift+arrow and keeps ticks", () => {
+      const { rt, internals, shiftArrow } = fifteenRows();
+
+      rt.root.toggleRowSelection(id(2));
+      rt.root.toggleRowSelection(id(5));
+      internals.cursorManager.moveRowCursorTo(
+        { path: rowsRoot, rowId: id(10) },
+        "take",
+      );
+      shiftArrow("down");
+
+      expect(rt.root.selectedRowIds()).toEqual(ids(2, 5, 10, 11));
+    });
+
+    it("a sort keeps exactly the rows that were selected", async () => {
+      // Sorted by qty, r2 moves to the end, out from between r1 and r3.
+      const { rt } = fifteenRows((n) => (n === 2 ? 100 : n));
+
+      rt.root.selectRow(id(1));
+      rt.root.extendRowSelectionTo(id(3));
+      await rt.root.data.query!.sort!.set([{ colId: "qty", direction: "asc" }]);
+
+      // r2 is still selected, now displayed last; no row between r1 and r3
+      // in the new order was added.
+      expect(rt.root.selectedRowIds()).toEqual(ids(1, 3, 2));
+    });
+
+    it("clearing the selection ends the Shift gesture", () => {
+      const { rt } = fifteenRows();
+
+      rt.root.selectRow(id(10));
+      rt.root.extendRowSelectionTo(id(5));
+      rt.root.clearRowSelection();
+      rt.root.extendRowSelectionTo(id(12));
+
+      expect(rt.root.selectedRowIds()).toEqual(ids(12));
+    });
+
+    it("a host-set selection ends the Shift gesture", () => {
+      const { rt } = fifteenRows();
+
+      rt.root.selectRow(id(10));
+      rt.root.setRowSelection(new Set(ids(1, 2)));
+      rt.root.extendRowSelectionTo(id(12));
+
+      expect(rt.root.selectedRowIds()).toEqual(ids(12));
+    });
+
+    it("a keyboard Shift extension records its head row as the lead", () => {
+      const { internals, shiftArrow } = fifteenRows();
+
+      internals.cursorManager.moveRowCursorTo(
+        { path: rowsRoot, rowId: id(5) },
+        "take",
+      );
+      shiftArrow("down");
+      shiftArrow("down");
+
+      expect(internals.coordinator.getState().rowSelectionLead).toEqual({
+        path: rowsRoot,
+        rowId: id(7),
+      });
+    });
+
+    it("a tick dropped while hidden does not come back on the next Shift", async () => {
+      const { rt } = fifteenRows();
+
+      rt.root.toggleRowSelection(id(3));
+      rt.root.toggleRowSelection(id(7));
+      await rt.root.data.query!.filter!.set(["r3"]);
+      await rt.root.data.query!.filter!.set(undefined);
+      rt.root.extendRowSelectionTo(id(10));
+
+      expect(rt.root.selectedRowIds()).toEqual(span(7, 10));
+    });
+
+    it("hiding the anchor row ends the Shift gesture, even once shown again", async () => {
+      const { rt } = fifteenRows();
+
+      rt.root.toggleRowSelection(id(3));
+      rt.root.toggleRowSelection(id(7));
+      await rt.root.data.query!.filter!.set(["r7"]);
+      await rt.root.data.query!.filter!.set(undefined);
+      rt.root.extendRowSelectionTo(id(10));
+
+      expect(rt.root.selectedRowIds()).toEqual(ids(10));
+    });
+
+    it("a Shift move that only moves the cursor still moves the anchor", () => {
+      const { rt, internals } = fifteenRows(undefined, {
+        ...ROW_MULTISELECT_LIST,
+        activeRow: {
+          ...ROW_MULTISELECT_LIST.activeRow,
+          keyboard: {
+            ...ROW_MULTISELECT_LIST.activeRow.keyboard,
+            shiftArrows: "move-active-row",
+          },
+        },
+      });
+
+      internals.cursorManager.moveRowCursorTo(
+        { path: rowsRoot, rowId: id(2) },
+        "take",
+      );
+      internals.cursorManager.extendRowSelectionToCursor({
+        path: rowsRoot,
+        rowId: id(8),
+      }, "take");
+      rt.root.extendRowSelectionTo(id(10));
+
+      expect(rt.root.selectedRowIds()).toEqual(span(8, 10));
+    });
+
+    it("a tick inside an earlier range survives reversing direction", () => {
+      const { rt } = fifteenRows();
+
+      rt.root.toggleRowSelection(id(5));
+      rt.root.toggleRowSelection(id(3));
+      rt.root.extendRowSelectionTo(id(7));
+      expect(rt.root.selectedRowIds()).toEqual(span(3, 7));
+
+      // Storing the previous head and undoing the old range would drop r5.
+      rt.root.extendRowSelectionTo(id(1));
+      expect(rt.root.selectedRowIds()).toEqual(ids(1, 2, 3, 5));
+    });
+
+    it("a plain click after ticks starts a fresh range", () => {
+      const { rt } = fifteenRows();
+
+      rt.root.toggleRowSelection(id(3));
+      rt.root.selectRow(id(10));
+      rt.root.extendRowSelectionTo(id(12));
+
+      expect(rt.root.selectedRowIds()).toEqual(span(10, 12));
+    });
+
+    it("Shift after unticking the anchor still selects the range", () => {
+      const { rt } = fifteenRows();
+
+      rt.root.toggleRowSelection(id(1));
+      rt.root.toggleRowSelection(id(3));
+      rt.root.toggleRowSelection(id(5));
+      rt.root.toggleRowSelection(id(5));
+      // There is no range-deselect gesture: Shift always selects.
+      rt.root.extendRowSelectionTo(id(7));
+
+      expect(rt.root.selectedRowIds()).toEqual(ids(1, 3, 5, 6, 7));
+    });
+
+    it("in range mode a Shift gesture selects one unbroken run", () => {
+      const { rt } = fifteenRows(undefined, {
+        ...ROW_MULTISELECT_LIST,
+        selectedRows: { ...ROW_MULTISELECT_LIST.selectedRows, mode: "range" },
+      });
+
+      rt.root.toggleRowSelection(id(3));
+      rt.root.toggleRowSelection(id(7));
+      expect(rt.root.selectedRowIds()).toEqual(ids(7));
+      rt.root.extendRowSelectionTo(id(10));
+
+      expect(rt.root.selectedRowIds()).toEqual(span(7, 10));
+    });
+
+    it("in single mode a Shift gesture selects only the head", () => {
+      const { rt } = fifteenRows(undefined, {
+        ...ROW_MULTISELECT_LIST,
+        selectedRows: { ...ROW_MULTISELECT_LIST.selectedRows, mode: "single" },
+      });
+
+      rt.root.selectRow(id(3));
+      rt.root.extendRowSelectionTo(id(7));
+
+      expect(rt.root.selectedRowIds()).toEqual(ids(7));
+    });
+
+    it("changing the host's set after setRowSelection does not change the selection", () => {
+      const { rt } = fifteenRows();
+      const hostSet = new Set(ids(1));
+
+      rt.root.setRowSelection(hostSet);
+      hostSet.add(id(2));
+
+      expect(rt.root.selectedRowIds()).toEqual(ids(1));
+    });
+  });
+
+  describe("Shift gestures across levels (bug 21)", () => {
+    // Root rows o1..o5, each with lines o<n>-1..o<n>-3. o1 is expanded.
+    function nestedOrders(
+      interaction: GridInteractionConfig = CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION,
+    ) {
+      const lines = (key: string): TreeNode[] =>
+        [1, 2, 3].map((n) => ({
+          rowKey: `${key}-${n}`,
+          levelName: "items",
+          columns: { name: `${key}-${n}` },
+        }));
+      const none = {
+        sortMode: "none",
+        filterMode: "none",
+        paginationMode: "none",
+      } as const;
+      const rt = createGridRuntime({
+        schema: reportSchema,
+        dataSource: inMemoryGridDataSource({
+          schema: reportSchema,
+          tree: ["o1", "o2", "o3", "o4", "o5"].map((key) => ({
+            rowKey: key,
+            levelName: "cat",
+            columns: { name: key },
+            children: { items: lines(key) },
+          })),
+          levels: { cat: none, items: none },
+        }),
+        interaction,
+      });
+      rt.root.childLevels!.expand(makeRowId(reportRoot, "o1"));
+      const linesPath = childPath(reportRoot, "o1", "items");
+      return {
+        rt,
+        o: (key: string) => makeRowId(reportRoot, key),
+        linesPath,
+        line: (n: number) => makeRowId(linesPath, `o1-${n}`),
+      };
+    }
+
+    it("a tick in a child level keeps the root's ticks and anchor for the next Shift-tick there", () => {
+      const { rt, o, linesPath, line } = nestedOrders();
+      rt.root.toggleRowSelection(o("o1"));
+      rt.root.toggleRowSelection(o("o2"));
+      rt.level(linesPath).toggleRowSelection(line(1));
+      rt.root.extendRowSelectionTo(o("o4"));
+
+      // The run starts at o2, the root's own last tick, and o1 stays ticked.
+      expect(rt.root.selectedRowIds()).toEqual(
+        ["o1", "o2", "o3", "o4"].map(o),
+      );
+      expect(rt.level(linesPath).selectedRowIds()).toEqual([line(1)]);
+    });
+
+    it("a tick in the root keeps a child level's anchor for the next Shift-tick there", () => {
+      const { rt, o, linesPath, line } = nestedOrders();
+      rt.level(linesPath).toggleRowSelection(line(1));
+      rt.root.toggleRowSelection(o("o3"));
+      rt.level(linesPath).extendRowSelectionTo(line(3));
+
+      expect(rt.level(linesPath).selectedRowIds()).toEqual(
+        [1, 2, 3].map(line),
+      );
+      expect(rt.root.selectedRowIds()).toEqual([o("o3")]);
+    });
+
+    it("a host write to a child level's selection leaves the root's Shift anchor in place", () => {
+      const { rt, o, linesPath, line } = nestedOrders();
+      rt.root.toggleRowSelection(o("o2"));
+      rt.level(linesPath).setRowSelection(new Set([line(2)]));
+      rt.root.extendRowSelectionTo(o("o4"));
+
+      expect(rt.root.selectedRowIds()).toEqual(["o2", "o3", "o4"].map(o));
+    });
+
+    it("in a row list, Shift+Down from a child level into the root extends from the root's own anchor", () => {
+      const { rt, o, linesPath, line } = nestedOrders(ROW_MULTISELECT_LIST);
+      const cursorManager = runtimeInternalsFor(rt).cursorManager;
+      cursorManager.moveRowCursorTo({ path: reportRoot, rowId: o("o1") }, "take");
+      cursorManager.moveRowCursorTo({ path: linesPath, rowId: line(3) }, "take");
+      cursorManager.extendRowSelectionToCursor(
+        { path: reportRoot, rowId: o("o2") },
+        "take",
+      );
+
+      // The root's anchor is o1, where the cursor last stood in the root.
+      expect(rt.root.selectedRowIds()).toEqual([o("o1"), o("o2")]);
+    });
+
+    // Root rows o1 and o2 from a source the test publishes again, each with
+    // lines o<n>-1..o<n>-5. o1 is expanded.
+    function ordersPublishedAgain() {
+      const order = (key: string): TreeNode => ({
+        rowKey: key,
+        levelName: "cat",
+        columns: { name: key },
+      });
+      let orders = [order("o1"), order("o2")];
+      const notifiers = new Set<(path: GridPath) => void>();
+      const rt = createGridRuntime({
+        schema: reportSchema,
+        dataSource: syncGridDataSource({
+          rootPath: reportRoot,
+          level: (path) => ({
+            fetch: () => {
+              if (path === reportRoot)
+                return { request: {}, answer: { nodes: orders } };
+              const parentRowKey = trailingEdge(path)!.parentRowKey;
+              return {
+                request: {},
+                answer: {
+                  nodes: [1, 2, 3, 4, 5].map((n) => ({
+                    rowKey: `${parentRowKey}-${n}`,
+                    levelName: "items",
+                    columns: { name: `${parentRowKey}-${n}` },
+                  })),
+                },
+              };
+            },
+          }),
+          canHaveChildRows: () => true,
+          onRowsChanged: (notify) => {
+            notifiers.add(notify);
+            return () => notifiers.delete(notify);
+          },
+        }),
+        interaction: CELL_GRID_WITH_INDEPENDENT_ROW_SELECTION,
+      });
+      const o = (key: string) => makeRowId(reportRoot, key);
+      rt.root.childLevels!.expand(o("o1"));
+      const linesPath = childPath(reportRoot, "o1", "items");
+      return {
+        rt,
+        o,
+        linesPath,
+        line: (n: number) => makeRowId(linesPath, `o1-${n}`),
+        // The server's orders change: the root level fetches them, and the
+        // fetch lands in the same task.
+        publish: (keys: readonly string[]) => {
+          orders = keys.map(order);
+          for (const notify of notifiers) notify(reportRoot);
+        },
+      };
+    }
+
+    for (const tickElsewhere of [false, true]) {
+      it(`a level that leaves and comes back starts without its old Shift anchor${tickElsewhere ? ", also after a tick in another level" : ""}`, () => {
+        const { rt, o, linesPath, line, publish } = ordersPublishedAgain();
+        rt.level(linesPath).toggleRowSelection(line(1));
+        rt.level(linesPath).toggleRowSelection(line(3));
+        if (tickElsewhere) rt.root.toggleRowSelection(o("o2"));
+
+        publish(["o2"]);
+        publish(["o1", "o2"]);
+        rt.root.childLevels!.expand(o("o1"));
+        expect(rt.level(linesPath).selectedRowIds()).toEqual([]);
+        rt.level(linesPath).extendRowSelectionTo(line(4));
+
+        expect(rt.level(linesPath).selectedRowIds()).toEqual([line(4)]);
+      });
+    }
+  });
+
   it("skips an expanded child subtree when its parent row is removed", () => {
     const rt = createGridRuntime({
       schema: reportSchema,
@@ -2412,7 +2754,7 @@ describe("GridRuntime", () => {
       path: itemsPath,
       rowId: makeRowId(itemsPath, "Apple"),
       colId: "name",
-    });
+    }, "take");
 
     expect(
       internals.planCursorContinuationForRowRemoval([
@@ -2439,7 +2781,7 @@ describe("GridRuntime", () => {
         path: rowsRoot,
         rowId: makeRowId(rowsRoot, "a"),
         colId: "name",
-      }),
+      }, "take"),
     ).toThrow(/cell-grid interaction/);
     expect(runtimeInternalsFor(rowList).coordinator.getState().cellCursor).toBe(
       null,
@@ -2454,7 +2796,7 @@ describe("GridRuntime", () => {
       runtimeInternalsFor(cellGrid).cursorManager.extendRowSelectionToCursor({
         path: rowsRoot,
         rowId: makeRowId(rowsRoot, "a"),
-      }),
+      }, "take"),
     ).toThrow(/row-list interaction/);
     expect(runtimeInternalsFor(cellGrid).coordinator.getState().rowCursor).toBe(
       null,
@@ -2485,15 +2827,11 @@ describe("GridRuntime", () => {
       interaction: ROW_MULTISELECT_LIST,
       on: { rowSelectionChanged },
     });
-    const selection = {
-      kind: "single" as const,
-      rowId: makeRowId(rowsRoot, "a"),
-    };
-
-    rt.root.setRowSelection(selection);
+    rt.root.setRowSelection(new Set([makeRowId(rowsRoot, "a")]));
     rowSelectionChanged.mockClear();
     const internals = runtimeInternalsFor(rt);
-    internals.invalidateDisplayedRows(rowsRoot, { type: "view" });
+    const selection = internals.controllerFor(rowsRoot).getState().rowSelection;
+    internals.invalidateDisplayedRows(rowsRoot, RESET);
 
     expect(internals.controllerFor(rowsRoot).getState().rowSelection).toBe(
       selection,
@@ -2517,7 +2855,7 @@ describe("GridRuntime", () => {
       path: rowsRoot,
       rowId: makeRowId(rowsRoot, "a"),
       colId: "name",
-    });
+    }, "take");
 
     expect(rt.root.activeRow()).toBe(rt.root.activeRow());
     expect(rt.root.selectedRows()).toBe(rt.root.selectedRows());
@@ -2540,7 +2878,7 @@ describe("GridRuntime", () => {
     runtimeInternalsFor(rt).cursorManager.moveRowCursorTo({
       path: rowsRoot,
       rowId,
-    });
+    }, "take");
 
     expect(rt.activeRow()).toEqual(
       expect.objectContaining({
@@ -2574,7 +2912,7 @@ describe("GridRuntime", () => {
     runtimeInternalsFor(rt).cursorManager.moveRowCursorTo({
       path: rowsRoot,
       rowId,
-    });
+    }, "take");
     const controller = runtimeInternalsFor(rt).controllerFor(rowsRoot);
     const enter = {
       key: "Enter",
@@ -2640,7 +2978,7 @@ describe("GridRuntime", () => {
     });
   });
 
-  it("activates a focusable structural row in cell-grid mode", () => {
+  it("does not activate a focusable structural row in cell-grid mode", () => {
     const rt = createGridRuntime({
       schema: tableSchema,
       dataSource: inMemoryGridDataSource({
@@ -2679,7 +3017,7 @@ describe("GridRuntime", () => {
       path: rowsRoot,
       rowId,
       colId: "name",
-    });
+    }, "take");
     const handled = runtimeInternalsFor(rt)
       .controllerFor(rowsRoot)
       .handleKey(
@@ -2693,13 +3031,70 @@ describe("GridRuntime", () => {
         "tabular",
       );
 
-    expect(handled).toBe(true);
-    expect(activated).toHaveBeenCalledWith({
-      activeRow: expect.objectContaining({
-        row: expect.objectContaining({ kind: "subtotal", id: rowId }),
+    // A subtotal is no record, so it never activates, as in a row list.
+    expect(handled).toBe(false);
+    expect(activated).not.toHaveBeenCalled();
+    expect(rt.activeRow()?.row.id).toBe(rowId);
+  });
+
+  it("does not put the row cursor on a structural row in row-list mode", () => {
+    const rt = createGridRuntime({
+      schema: tableSchema,
+      dataSource: inMemoryGridDataSource({
+        schema: tableSchema,
+        tree: [
+          { rowKey: "a", levelName: "rows", columns: { name: "A", qty: 1 } },
+          {
+            kind: "subtotal",
+            rowKey: "total",
+            levelName: "rows",
+            columns: { name: "Total", qty: 1 },
+          },
+        ],
+        levels: {
+          rows: { sortMode: "none", filterMode: "none", paginationMode: "none" },
+        },
       }),
-      trigger: { kind: "keyboard", gesture: "enter" },
+      interaction: {
+        ...ROW_PRIMARY_MASTER_DETAIL,
+        activeRow: {
+          ...ROW_PRIMARY_MASTER_DETAIL.activeRow,
+          activation: { startsOn: ["click"] },
+        },
+      },
     });
+    const activated = vi.fn();
+    rt.on("rowActivated", activated);
+    const internals = runtimeInternalsFor(rt);
+    const subtotal = makeLevelRowId(rowsRoot, "subtotal", "total");
+
+    const handled = internals.controllerFor(rowsRoot).handleRowPointer(
+      subtotal,
+      {
+        gesture: "click",
+        button: 0,
+        altKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        shiftKey: false,
+      },
+    );
+
+    expect(handled).toBe(false);
+    expect(activated).not.toHaveBeenCalled();
+    expect(rt.activeRow()).toBe(null);
+    expect(() =>
+      internals.cursorManager.moveRowCursorTo({
+        path: rowsRoot,
+        rowId: subtotal,
+      }, "take"),
+    ).toThrow(/not a displayed row that can hold the row cursor/);
+    expect(() =>
+      internals.cursorManager.moveRowCursorTo({
+        path: rowsRoot,
+        rowId: makeRowId(rowsRoot, "missing"),
+      }, "take"),
+    ).toThrow(/not a displayed row that can hold the row cursor/);
   });
 
   it("gives cell editing precedence over conflicting row activation", () => {
@@ -2809,7 +3204,7 @@ describe("GridRuntime", () => {
       path: rowsRoot,
       rowId,
       colId: "name",
-    });
+    }, "take");
 
     expect(
       runtimeInternalsFor(rt)
@@ -2839,14 +3234,11 @@ describe("GridRuntime", () => {
     const b = makeRowId(rowsRoot, "b");
     const c = makeRowId(rowsRoot, "c");
 
-    runtimeInternalsFor(rt).rowInteraction.setRowCursor({
+    runtimeInternalsFor(rt).cursorManager.moveRowCursorTo({
       path: rowsRoot,
       rowId: a,
-    });
-    rt.root.setRowSelection({
-      kind: "set",
-      rowIds: new Set([a, b]),
-    });
+    }, "take");
+    rt.root.setRowSelection(new Set([a, b]));
 
     const snapshot = rt.root.rowInteractionSnapshot();
     expect(snapshot.activeRowId).toBe(a);
@@ -2868,7 +3260,7 @@ describe("GridRuntime", () => {
     runtimeInternalsFor(rt).cursorManager.setCellRange(
       rowsRoot,
       { rowId: a, colId: "name" },
-      { rowId: b, colId: "qty" },
+      { rowId: b, colId: "qty" }, "take",
     );
 
     expect(
@@ -2894,12 +3286,9 @@ describe("GridRuntime", () => {
     runtimeInternalsFor(rt).cursorManager.setCellRange(
       rowsRoot,
       { rowId: a, colId: "name" },
-      { rowId: a, colId: "qty" },
+      { rowId: a, colId: "qty" }, "take",
     );
-    rt.root.setRowSelection({
-      kind: "single",
-      rowId: b,
-    });
+    rt.root.setRowSelection(new Set([b]));
 
     expect(
       rt.rowOperations.targets().map((target) => ({
@@ -2922,7 +3311,7 @@ describe("GridRuntime", () => {
     runtimeInternalsFor(rt).cursorManager.setCellRange(
       itemsPath,
       { rowId: makeRowId(itemsPath, "Apple"), colId: "name" },
-      { rowId: makeRowId(itemsPath, "Banana"), colId: "name" },
+      { rowId: makeRowId(itemsPath, "Banana"), colId: "name" }, "take",
     );
 
     expect(
@@ -2936,7 +3325,7 @@ describe("GridRuntime", () => {
     ]);
   });
 
-  it("selectedRows preserves selection shape when projected row ids match", () => {
+  it("selectedRows does not notify when a new set has the same rows", () => {
     const rt = createGridRuntime({
       schema: tableSchema,
       dataSource: tableDataSource(),
@@ -2945,11 +3334,8 @@ describe("GridRuntime", () => {
     const a = makeRowId(rowsRoot, "a");
     const b = makeRowId(rowsRoot, "b");
 
-    rt.root.setRowSelection({
-      kind: "range",
-      anchor: a,
-      head: b,
-    });
+    rt.root.setRowSelection(new Set([a, b]));
+    const before = rt.root.selectedRows();
 
     const selectedRowsChanged = vi.fn();
     const selectedRowIdsChanged = vi.fn();
@@ -2958,17 +3344,11 @@ describe("GridRuntime", () => {
     rt.root.subscribeSelectedRowIds(selectedRowIdsChanged);
     rt.root.subscribeRowInteractionSnapshot(rowInteractionChanged);
 
-    rt.root.setRowSelection({
-      kind: "set",
-      rowIds: new Set([a, b]),
-    });
+    rt.root.setRowSelection(new Set([b, a]));
 
-    expect(rt.root.selectedRows()).toEqual({
-      kind: "set",
-      rowIds: new Set([a, b]),
-    });
+    expect(rt.root.selectedRows()).toBe(before);
     expect(rt.root.selectedRowIds()).toEqual([a, b]);
-    expect(selectedRowsChanged).toHaveBeenCalledTimes(1);
+    expect(selectedRowsChanged).not.toHaveBeenCalled();
     expect(selectedRowIdsChanged).not.toHaveBeenCalled();
     expect(rowInteractionChanged).not.toHaveBeenCalled();
   });
@@ -2994,10 +3374,7 @@ describe("GridRuntime", () => {
     const selectedRowsChanged = vi.fn();
     const selectedRowIdsChanged = vi.fn();
 
-    rt.root.setRowSelection({
-      kind: "set",
-      rowIds: new Set([a, b]),
-    });
+    rt.root.setRowSelection(new Set([a, b]));
     expect(rt.root.selectedRowIds()).toEqual([a, b]);
 
     rt.root.subscribeSelectedRows(selectedRowsChanged);
@@ -3005,10 +3382,7 @@ describe("GridRuntime", () => {
 
     await rt.root.data.query!.sort!.set([{ colId: "qty", direction: "desc" }]);
 
-    expect(rt.root.selectedRows()).toEqual({
-      kind: "set",
-      rowIds: new Set([a, b]),
-    });
+    expect(rt.root.selectedRows()).toEqual(new Set([a, b]));
     expect(rt.root.selectedRowIds()).toEqual([b, a]);
     expect(selectedRowsChanged).not.toHaveBeenCalled();
     expect(selectedRowIdsChanged).toHaveBeenCalledTimes(1);
@@ -3034,7 +3408,7 @@ describe("GridRuntime", () => {
       path: reportRoot,
       rowId: makeRowId(reportRoot, "Fruit"),
       colId: "name",
-    });
+    }, "take");
     expect(rootActive).toHaveBeenCalledTimes(1);
     expect(childActive).not.toHaveBeenCalled();
     expect(globalActive).toHaveBeenCalledTimes(1);
@@ -3043,7 +3417,7 @@ describe("GridRuntime", () => {
       path: itemsPath,
       rowId: makeRowId(itemsPath, "Apple"),
       colId: "name",
-    });
+    }, "take");
     expect(rootActive).toHaveBeenCalledTimes(2);
     expect(childActive).toHaveBeenCalledTimes(1);
     expect(globalActive).toHaveBeenCalledTimes(2);

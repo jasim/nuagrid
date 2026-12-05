@@ -1,4 +1,8 @@
-import type { CellTextContext, ColumnSchema } from "../core/types/schema";
+import type {
+  CellTextContext,
+  ColumnSchema,
+  ParseResult,
+} from "../core/types/schema";
 import type { LevelRow } from "../core/types/level-row";
 import type {
   BuiltInColumnPresetKind,
@@ -102,6 +106,16 @@ export type ColumnPreset =
   | ForeignKeyPreset
   | CustomPreset;
 
+export function isSelectPreset(preset: ColumnPreset): preset is SelectPreset {
+  return preset.kind === "select";
+}
+
+export function isLookupPreset(
+  preset: ColumnPreset,
+): preset is LookupPreset | ForeignKeyPreset {
+  return preset.kind === "foreignKey" || preset.kind === "lookupValue";
+}
+
 export function preset(column: ColumnSchema): ColumnPreset | undefined {
   return presetRuntime(column)?.preset;
 }
@@ -126,7 +140,7 @@ export function width(column: ColumnSchema): ColumnWidth | undefined {
 
 export function parse(
   column: ColumnSchema,
-): ((value: string, context: CellTextContext) => unknown) | undefined {
+): ((value: string, context: CellTextContext) => ParseResult) | undefined {
   return presetRuntime(column)?.valueCodec.parse;
 }
 

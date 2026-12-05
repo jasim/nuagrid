@@ -1,10 +1,13 @@
 // @vitest-environment happy-dom
+//
+// These grids render with `virtualization: false`: happy-dom has no layout,
+// so a virtualized grid (the default) would mount no data columns.
 
 import { act, createElement, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { inMemoryGridDataSource } from "../../data-sources/memory/in-memory-grid-source";
-import { createGridRuntime } from "../../runtime/runtime";
+import { createGridRuntime, runtimeInternalsFor } from "../../runtime/runtime";
 import { makeLevelRowId, makeRowId, rootPath } from "../../types/identity";
 import type { FooterRow, TreeNode } from "../../types/level-row";
 import type { ColumnSchema, GridSchema } from "../../types/schema";
@@ -102,7 +105,7 @@ async function renderTree(
   const container = await render(
     createElement(GridRuntimeProvider, {
       runtime,
-      children: createElement(GridLevel, { path, presentation }),
+      children: createElement(GridLevel, { virtualization: false, path, presentation }),
     }),
   );
   return { runtime, container };
@@ -219,5 +222,59 @@ describe("tree rendering", () => {
         .querySelector('[data-grid-part="tree-cell"]')
         ?.getAttribute("data-tree-depth"),
     ).toBe("1");
+  });
+});
+
+describe("the chevron handles its own pointer input", () => {
+  it("opens no editor on a double-click, in a column that edits on double-click", async () => {
+    const editable: GridSchema = {
+      ...schema,
+      levels: {
+        accounts: {
+          ...schema.levels.accounts!,
+          columns: [
+            withTreeColumn({
+              ...textColumn("name", "Account"),
+              edit: { editor: () => null, startsOn: ["doubleClick"] },
+            }),
+            textColumn("description", "Description"),
+          ],
+        },
+      },
+    };
+    const runtime = createGridRuntime({
+      schema: editable,
+      dataSource: inMemoryGridDataSource({
+        schema: editable,
+        tree: nodes,
+        levels: {
+          accounts: {
+            sortMode: "none",
+            filterMode: "none",
+            paginationMode: "none",
+          },
+        },
+      }),
+    });
+    const container = await render(
+      createElement(GridRuntimeProvider, {
+        runtime,
+        children: createElement(GridLevel, { virtualization: false, path, presentation: "tabular" }),
+      }),
+    );
+    const chevron = rowElement(container, "1").querySelector(
+      '[data-grid-part="tree-chevron"]',
+    );
+    if (!(chevron instanceof HTMLButtonElement)) {
+      throw new Error("expected a chevron button");
+    }
+
+    await act(async () => {
+      chevron.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    });
+
+    expect(
+      runtimeInternalsFor(runtime).controllerFor(path).getState().editing,
+    ).toBe(null);
   });
 });

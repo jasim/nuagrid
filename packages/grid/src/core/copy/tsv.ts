@@ -13,10 +13,20 @@ export function tsvRow(values: readonly unknown[]): string {
   return values.map((value) => tsvEscape(cellToCsvString(value))).join("\t");
 }
 
+// Copied text ends every row with a line break, the header line included, as
+// spreadsheets do, and reading drops one trailing line break, so text from an
+// app that does not end its last row reads the same. Together they keep a
+// copied range whose last row is empty: two rows "xy" and "" copy as
+// "xy\n\n" and read back as two rows. Joining rows with line breaks would copy
+// them as "xy\n", which reads as one row.
+export function clipboardLines(lines: readonly string[]): string {
+  return lines.map((line) => `${line}\n`).join("");
+}
+
 /**
  * Splits clipboard text into rows of fields. For example,
- * `"a\tb\n1\t2\n"` becomes `[["a", "b"], ["1", "2"]]`. A single trailing
- * line break is ignored, because spreadsheets end a copied range with one.
+ * `"a\tb\n1\t2\n"` becomes `[["a", "b"], ["1", "2"]]`. See `clipboardLines`
+ * for the trailing line break.
  */
 export function parseClipboardTable(text: string): string[][] {
   const rows: string[][] = [];

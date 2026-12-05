@@ -44,9 +44,14 @@ export function createLoadedBoundaryRuntime(args: {
 }) {
   // Only one landing intent can be current. The token prevents an older async
   // completion from moving a cursor after a newer request replaced it.
+  // `answered` turns true when the load's own promise settles ready: only
+  // then may the intent land. A ready snapshot published before that (a host
+  // write, a filter, or the load's own rows ahead of its promise) is not the
+  // load's result and leaves the cursor where it is.
   let pending: {
     readonly event: LoadedRowsBoundaryEvent;
     readonly token: number;
+    answered: boolean;
   } | null = null;
   let nextToken = 0;
 
@@ -56,7 +61,7 @@ export function createLoadedBoundaryRuntime(args: {
     if (pending && intentEqual(pending.event, event)) return true;
     if (!args.sourceExists(event.loadPath)) return false;
     if (args.sourceState(event.loadPath).status !== "ready") return false;
-    const request = Object.freeze({ event, token: ++nextToken });
+    const request = { event, token: ++nextToken, answered: false };
     pending = request;
     let load: Promise<SourceLoadResult> | false | undefined;
     try {
@@ -73,8 +78,12 @@ export function createLoadedBoundaryRuntime(args: {
     void load.then(
       (result) => {
         if (pending?.token !== request.token) return;
-        if (result.kind === "ready") resolve(event.loadPath);
-        else pending = null;
+        if (result.kind !== "ready") {
+          pending = null;
+          return;
+        }
+        request.answered = true;
+        resolve(event.loadPath);
       },
       (error: unknown) => {
         if (pending?.token === request.token) pending = null;
@@ -87,8 +96,9 @@ export function createLoadedBoundaryRuntime(args: {
   function resolve(path: GridPath): void {
     const request = pending;
     if (!request || request.event.loadPath !== path) return;
+    if (!request.answered) return;
     const state = args.sourceState(path);
-    // A source notification can arrive before its load promise settles. Keep
+    // Another load of the path may be in flight when this one answers. Keep
     // the intent until the state is stable and ready.
     if (state.status === "initialLoading" || state.status === "refreshing")
       return;
@@ -134,12 +144,16 @@ export function createLoadedBoundaryRuntime(args: {
   ): RowCursor | null {
     const rows = args.displayedRows(event.loadPath).rows;
     if (event.direction === "after") {
-      const row = rows.find((candidate) => candidate.rowSelectable);
+      const row = rows.find(
+        (candidate) => capabilitiesFor(candidate.kind).rowCursor,
+      );
       return row ? { path: event.loadPath, rowId: row.id } : null;
     }
     for (let index = rows.length - 1; index >= 0; index -= 1) {
       const row = rows[index];
-      if (row.rowSelectable) return { path: event.loadPath, rowId: row.id };
+      if (capabilitiesFor(row.kind).rowCursor) {
+        return { path: event.loadPath, rowId: row.id };
+      }
     }
     return null;
   }

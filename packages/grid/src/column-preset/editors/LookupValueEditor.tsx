@@ -1,8 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Check } from "lucide-react";
 import type { CellEditorProps } from "../../core/types/schema";
-import { Combobox, editorComboboxClassNames } from "../primitives/combobox";
+import {
+  Combobox,
+  editorComboboxClassNames,
+  editorComboboxRootProps,
+} from "../primitives/combobox";
 import parts from "../parts.module.css";
+import { cancelOnBlur } from "./cancel-on-blur";
 import {
   isLookupValue,
   lookupValueEquals,
@@ -75,13 +80,7 @@ export function LookupValueEditor(props: CellEditorProps) {
     <div
       ref={rootRef}
       className={parts.comboboxEditor}
-      onBlurCapture={() => {
-        window.setTimeout(() => {
-          if (!rootRef.current?.contains(document.activeElement)) {
-            props.cancel();
-          }
-        }, 0);
-      }}
+      onBlurCapture={() => cancelOnBlur(rootRef, props.cancel)}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           e.preventDefault();
@@ -90,6 +89,7 @@ export function LookupValueEditor(props: CellEditorProps) {
       }}
     >
       <Combobox.Root
+        {...editorComboboxRootProps}
         items={options}
         value={selectedEntry}
         onValueChange={(entry) => {
@@ -97,6 +97,12 @@ export function LookupValueEditor(props: CellEditorProps) {
         }}
         inputValue={searchText}
         onInputValueChange={setSearchText}
+        // The highlighted entry is the pending choice; Tab commits it. The
+        // arrow keys can land on a disabled entry, which is never a choice.
+        onItemHighlighted={(entry) => {
+          if (entry && !entry.disabled) props.setValue(entry.value);
+          else props.clearValue();
+        }}
         isItemEqualToValue={(entry, selected) =>
           lookupValueEquals(entry.value, selected.value)
         }

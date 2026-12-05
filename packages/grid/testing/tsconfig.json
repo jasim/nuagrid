@@ -1,0 +1,8 @@
+{
+  // The debug bridge and its tests: browser code for the property-test
+  // fixture, type-checked like the package's sources (no Node globals).
+  "extends": "../tsconfig.json",
+  // The bridge imports grid types, which reach CSS modules; the declaration
+  // for those lives in src.
+  "include": [".", "../src/vite-env.d.ts"]
+}

@@ -30,10 +30,12 @@ export type {
   ColumnSchema,
   ColumnSortKey,
   GridCopyColumn,
+  GridColumnCopy,
   GridColumnCopyBehavior,
   CellEditGesture,
   NonTypedCellEditGesture,
   CellEditBehavior,
+  CellEditor,
   CellActivationGesture,
   CellActivation,
   CellActivationContext,
@@ -48,11 +50,17 @@ export type {
   CellRenderProps,
   CellEditorProps,
   CellTextContext,
+  ParseResult,
   RowHeaderColumn,
   LevelSchema,
   LevelTreeConfig,
+  LevelGroupingConfig,
+  ColumnGroupBehavior,
+  ColumnAggregate,
   GridSchema,
 } from "./schema";
+export type { SnapshotGroup, SnapshotGrouping, GroupRowFacts } from "./group";
+export { isGroupable } from "./group";
 export {
   DEFAULT_CELL_EDIT_GESTURES,
   editStartsOn,
@@ -78,6 +86,7 @@ export type {
   DisplayedRows,
 } from "./level-row";
 export {
+  displayedRowById,
   isTreeBackedRow,
   treeNodeForRow,
   isFooterRow,
@@ -121,6 +130,7 @@ export type {
   ColPolicy,
   RowDirection,
   CellNavigationIntent,
+  CellRowSelectionIntent,
   RowNavigationIntent,
 } from "./action";
 export type * from "./interaction";
@@ -143,16 +153,14 @@ export type {
   LevelStatus,
   LevelSnapshot,
   CellChange,
-  ReconcileEvent,
   LevelDataSource,
   GridDataSource,
-  PhantomChannel,
   FetchPageRequest,
   FetchPageResponse,
-  PatchCellRequest,
-  PatchCellResponse,
-  InsertNodeRequest,
-  RemoveNodeRequest,
+  CommitOp,
+  CommitResult,
+  CommitEndpoint,
+  WriteAnswer,
   AncestorEntry,
   AncestorChain,
 } from "../data-sources";

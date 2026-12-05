@@ -105,12 +105,17 @@ export function columnSizingTemplateColumns(
   overrides: ColumnSizingOverrides,
   minPx = DEFAULT_COLUMN_RESIZE_MIN_PX,
   minWidths?: ColumnWidthMinimums,
+  fillFloors?: Readonly<Record<ColId, number>>,
 ): string {
   return schema
     .map((column) => {
       const width = overrides[column.id];
       if (width === undefined)
-        return trackForColumnWidth(preset(column)?.layout.width, minWidths);
+        return trackForColumnWidth(
+          preset(column)?.layout.width,
+          minWidths,
+          fillFloors?.[column.id],
+        );
       return `${clampColumnPixelWidth(width, minPx)}px`;
     })
     .join(" ");
@@ -175,17 +180,45 @@ const NAMED_WIDTH_TRACKS: Record<
   foreignKey: { min: 144, max: 220 },
 };
 
+/**
+ * The CSS track for a preset width. `fillFloorPx` raises the floor of a
+ * `fill` track (one whose ceiling is `1fr`), so it never shrinks below its
+ * header (`header-floor.ts`); other tracks ignore it.
+ */
 export function trackForColumnWidth(
   width: ColumnWidth | undefined,
   minWidths?: ColumnWidthMinimums,
+  fillFloorPx = 0,
 ): string {
-  if (!width) return "minmax(0, 1fr)";
+  if (!width) return fillTrack(0, fillFloorPx);
   if (typeof width === "object" && "track" in width) return width.track;
   if (typeof width === "object") {
     const min = width.min ?? 0;
     const max = width.max ?? width.ideal;
-    return `minmax(${min}px, ${max === undefined ? "1fr" : `${max}px`})`;
+    return max === undefined
+      ? `minmax(${Math.max(min, fillFloorPx)}px, 1fr)`
+      : `minmax(${min}px, ${max}px)`;
   }
+  const { min, max } = namedWidthBounds(width, minWidths);
+  if (max === "1fr") return fillTrack(min ?? 0, fillFloorPx);
+  const maxTrack = typeof max === "number" ? `${max}px` : max;
+  if (min === null) return maxTrack;
+  return `minmax(${min === 0 ? "0" : `${min}px`}, ${maxTrack})`;
+}
+
+function fillTrack(min: number, floor: number): string {
+  const px = Math.max(min, floor);
+  return `minmax(${px === 0 ? "0" : `${px}px`}, 1fr)`;
+}
+
+/**
+ * The floor and ceiling a named width resolves to, after an app's floors:
+ * the numbers behind `trackForColumnWidth`'s track.
+ */
+export function namedWidthBounds(
+  width: NamedColumnWidth,
+  minWidths?: ColumnWidthMinimums,
+): { min: number | null; max: number | "max-content" | "1fr" } {
   const track = NAMED_WIDTH_TRACKS[width];
   const floor = minWidths?.[width];
   const min =
@@ -194,9 +227,7 @@ export function trackForColumnWidth(
       : Math.max(track.min ?? 0, Math.round(floor));
   const max =
     typeof track.max === "number" ? Math.max(track.max, min ?? 0) : track.max;
-  const maxTrack = typeof max === "number" ? `${max}px` : max;
-  if (min === null) return maxTrack;
-  return `minmax(${min === 0 ? "0" : `${min}px`}, ${maxTrack})`;
+  return { min, max };
 }
 
 function readLocalStorage(key: string): string | null {

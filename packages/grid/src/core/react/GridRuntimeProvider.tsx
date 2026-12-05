@@ -1,12 +1,14 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useMemo,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { useStore } from "zustand";
-import { runtimeInternalsFor, type GridRuntime } from "../runtime/runtime";
+import type { GridRuntime } from "../runtime/runtime";
+import { controllerFor, cursorManagerFor } from "../runtime/runtime-controls";
 import type { GridActiveRow } from "../runtime/grid-active-row";
 import type { LevelSnapshot, LevelSourceState } from "../data-sources/types";
 import type { CellCursor, Coord, GridPath, RowId } from "../types/identity";
@@ -27,6 +29,10 @@ import {
   resolveCellSelectionRectangle,
   type CellSelectionRectangle,
 } from "../types/selection";
+import {
+  presentationColumnOrder,
+  type GridPresentation,
+} from "../types/presentation";
 
 const RuntimeContext = createContext<GridRuntime | null>(null);
 
@@ -132,39 +138,38 @@ export function useDisplayedRowSequence(path: GridPath): DisplayedRowSequence {
 export function useDisplayedRow(path: GridPath, rowId: RowId): LevelRow {
   const runtime = useGridRuntime();
   const level = runtime.level(path);
-  return useSyncExternalStore(
-    (cb) => level.subscribeDisplayedRow(rowId, cb),
-    () => {
-      const row = level.displayedRow(rowId);
-      if (!row) {
-        throw new Error(
-          `GridRuntime: displayed row "${rowId}" no longer exists at path "${path}".`,
-        );
-      }
-      return row;
-    },
-    () => {
-      const row = level.displayedRow(rowId);
-      if (!row) {
-        throw new Error(
-          `GridRuntime: displayed row "${rowId}" no longer exists at path "${path}".`,
-        );
-      }
-      return row;
-    },
+  // Kept while the level and the row stay the same: a new subscribe function
+  // makes React drop the row's subscription and take it again, which a row's
+  // every render (a cursor move onto it, a write) would otherwise do.
+  const subscribe = useCallback(
+    (onChange: () => void) => level.subscribeDisplayedRow(rowId, onChange),
+    [level, rowId],
   );
+  const read = () => {
+    const row = level.displayedRow(rowId);
+    if (!row) {
+      throw new Error(
+        `GridRuntime: displayed row "${rowId}" no longer exists at path "${path}".`,
+      );
+    }
+    return row;
+  };
+  return useSyncExternalStore(subscribe, read, read);
 }
 
 export function useActiveCell(): CellCursor | null {
-  const runtime = useGridRuntime();
-  const internals = runtimeInternalsFor(runtime);
-  return useStore(internals.coordinator, (s) => s.cellCursor);
+  const cursor = cursorManagerFor(useGridRuntime());
+  return useSyncExternalStore(
+    cursor.subscribe,
+    cursor.currentCellCursor,
+    cursor.currentCellCursor,
+  );
 }
 
 export function useActiveCellForPath(path: GridPath): Coord | null {
   const runtime = useGridRuntime();
   return useStore(
-    runtimeInternalsFor(runtime).controllerFor(path),
+    controllerFor(runtime, path),
     (s: ControllerState) => s.liveCellFocus,
   );
 }
@@ -172,7 +177,7 @@ export function useActiveCellForPath(path: GridPath): Coord | null {
 export function useCellSelection(path: GridPath): CellSelectionState | null {
   const runtime = useGridRuntime();
   return useStore(
-    runtimeInternalsFor(runtime).controllerFor(path),
+    controllerFor(runtime, path),
     (s: ControllerState) => s.cellSelection,
   );
 }
@@ -189,9 +194,14 @@ export function useCellSelection(path: GridPath): CellSelectionState | null {
  * The returned object keeps its identity until the stored range, displayed
  * rows, or level registration changes, so composing components can use it as
  * React input without mirroring grid state.
+ *
+ * `presentation` is the one the level is drawn in, as passed to `GridLevel`:
+ * the range covers the columns between its ends in the order it draws them
+ * (in `"cards"` the title field comes first).
  */
 export function useCellSelectionRectangle(
   path: GridPath,
+  presentation: GridPresentation,
 ): CellSelectionRectangle | null {
   const runtime = useGridRuntime();
   const level = runtime.level(path);
@@ -208,10 +218,10 @@ export function useCellSelectionRectangle(
         ? resolveCellSelectionRectangle(
             selection,
             displayed,
-            level.schema.columns,
+            presentationColumnOrder(level.schema.columns, presentation),
           )
         : null,
-    [displayed, level, selection],
+    [displayed, level, selection, presentation],
   );
 }
 
